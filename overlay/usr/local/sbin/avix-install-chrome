@@ -1,0 +1,25 @@
+#!/bin/bash
+# Ставит Google Chrome с официального сайта Google.
+# Пакет Chrome сам подключает репозиторий Google, дальше Chrome обновляется вместе с системой.
+set -euo pipefail
+if [ -x /usr/bin/google-chrome-stable ]; then
+    echo "Google Chrome уже установлен."
+    exit 0
+fi
+[ "$(id -u)" -eq 0 ] || exec sudo "$0" "$@"
+URL="https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+echo "Скачиваю Google Chrome..."
+curl -fL --retry 5 --connect-timeout 20 -o "$TMP/google-chrome.deb" "$URL"
+chmod 644 "$TMP/google-chrome.deb"
+echo "Обновляю список пакетов..."
+apt-get -o DPkg::Lock::Timeout=600 update || true
+echo "Устанавливаю..."
+DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y "$TMP/google-chrome.deb"
+# Значок "Установить Chrome" больше не нужен
+if [ -f /usr/share/applications/avix-install-chrome.desktop ]; then
+    grep -q '^NoDisplay=' /usr/share/applications/avix-install-chrome.desktop || \
+        echo 'NoDisplay=true' >> /usr/share/applications/avix-install-chrome.desktop
+fi
+echo "Готово: Google Chrome установлен и будет обновляться автоматически."

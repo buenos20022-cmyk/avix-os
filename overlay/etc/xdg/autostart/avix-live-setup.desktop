@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=AVIX: живой режим
+Exec=/usr/local/bin/avix-live-setup
+NoDisplay=true
+OnlyShowIn=XFCE;

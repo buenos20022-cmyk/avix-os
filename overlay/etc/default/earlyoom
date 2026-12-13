@@ -1,0 +1,2 @@
+# Если память совсем закончилась, сначала закрывается вкладка браузера, а не вся система
+EARLYOOM_ARGS="-m 4 -s 8 -r 0 --prefer (QtWebEngineProc|chrome) --avoid (Xorg|xfwm4|xfce4-panel|xfdesktop|lightdm|systemd|sshd)"

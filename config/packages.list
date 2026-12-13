@@ -1,0 +1,73 @@
+# Пакеты системы. Ставятся без "рекомендованных", поэтому список полный и явный.
+# --- основа
+sudo locales language-pack-ru language-pack-ru-base language-pack-gnome-ru language-pack-en
+tzdata console-setup keyboard-configuration kbd bash-completion nano less
+zstd curl wget ca-certificates gnupg rsync zip unzip 7zip file pciutils usbutils lshw
+apt-utils netbase iproute2 iputils-ping procps kmod udev systemd-timesyncd
+dbus-user-session dbus-x11 polkitd pkexec policykit-1-gnome udisks2 upower thermald
+unattended-upgrades openssh-client
+# --- ядро, загрузка, живой режим
+linux-generic linux-headers-generic linux-firmware intel-microcode amd64-microcode
+casper initramfs-tools plymouth plymouth-theme-spinner plymouth-label librsvg2-common grub-efi-amd64 grub-efi-amd64-bin efibootmgr
+# --- сеть (в том числе Wi-Fi Broadcom, который стоит в большинстве Mac)
+network-manager network-manager-gnome wpasupplicant wireless-regdb iw
+dkms bcmwl-kernel-source
+# --- железо Mac: управление вентиляторами
+mbpfan
+# --- графика
+xorg xserver-xorg-input-libinput xserver-xorg-video-all libgl1-mesa-dri libglx-mesa0 mesa-vulkan-drivers
+# --- рабочий стол Xfce
+xfce4 xfce4-terminal xfce4-whiskermenu-plugin xfce4-pulseaudio-plugin xfce4-power-manager
+xfce4-power-manager-plugins xfce4-notifyd xfce4-screenshooter xfce4-taskmanager xfce4-xkb-plugin
+thunar thunar-archive-plugin thunar-volman gvfs gvfs-backends gvfs-fuse tumbler
+mousepad ristretto file-roller galculator parole gstreamer1.0-plugins-good gstreamer1.0-libav
+lightdm lightdm-gtk-greeter gnome-keyring libpam-gnome-keyring seahorse
+xdg-user-dirs xdg-user-dirs-gtk xdg-utils desktop-file-utils shared-mime-info at-spi2-core
+greybird-gtk-theme elementary-xfce-icon-theme adwaita-icon-theme gnome-themes-extra
+fonts-noto-core fonts-noto-ui-core fonts-noto-color-emoji fonts-dejavu-core fonts-liberation
+# --- звук и bluetooth
+pipewire pipewire-pulse pipewire-alsa wireplumber pavucontrol alsa-utils
+bluez blueman
+# --- служебные программы
+gnome-disk-utility gparted synaptic
+# --- установщик
+calamares
+
+# --- AVIX Браузер: Python и системные библиотеки для Qt WebEngine (Chromium)
+python3-venv
+libnss3
+libxkbcommon-x11-0
+libxcb-cursor0
+libxcb-icccm4
+libxcb-keysyms1
+libxcb-image0
+libxcb-render-util0
+libxcb-shape0
+libxcb-xinerama0
+libxcb-xkb1
+libegl1
+libgl1
+libopengl0
+libxcomposite1
+libxdamage1
+libxrandr2
+libxtst6
+libxkbfile1
+libasound2t64
+libfontconfig1
+libgbm1
+libxshmfence1
+libcups2t64
+
+# --- слабое железо: сжатая память и защита от зависания
+systemd-zram-generator
+earlyoom
+
+# --- загрузка на старых компьютерах и серверах без UEFI
+grub-pc-bin
+
+# --- виртуальные машины: VirtualBox (размер экрана, общий буфер, мышь) и KVM-серверы
+virtualbox-guest-utils
+virtualbox-guest-x11
+qemu-guest-agent
+spice-vdagent

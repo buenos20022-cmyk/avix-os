@@ -1,0 +1,11 @@
+[Unit]
+Description=Обновление движка AVIX Браузера
+After=network-online.target
+Wants=network-online.target
+ConditionKernelCommandLine=!boot=casper
+
+[Service]
+Type=oneshot
+Nice=15
+IOSchedulingClass=idle
+ExecStart=/usr/local/sbin/avix-browser-update

@@ -1,0 +1,25 @@
+#!/bin/bash
+# Безопасное обновление движка AVIX Браузера (PyQt6-WebEngine с PyPI).
+# Новая версия ставится рядом, проверяется и только потом заменяет старую.
+set -euo pipefail
+[ "$(id -u)" -eq 0 ] || exec sudo "$0" "$@"
+B=/opt/avix-browser
+NEW="$B/venv.new"
+rm -rf "$NEW"
+python3 -m venv "$NEW"
+"$NEW/bin/pip" install --quiet --disable-pip-version-check --upgrade pip >/dev/null 2>&1 || true
+"$NEW/bin/pip" install --quiet --disable-pip-version-check --only-binary=:all: \
+    "PyQt6>=6.9,<7" "PyQt6-WebEngine>=6.9,<7"
+PQ="$(echo "$NEW"/lib/python3*/site-packages/PyQt6)"
+"$B/trim-qt.sh" "$PQ" >/dev/null
+old="$("$B/venv/bin/python3" -I -c 'from PyQt6.QtWebEngineCore import qWebEngineChromiumSecurityPatchVersion as v; print(v())' 2>/dev/null || echo 0)"
+new="$("$NEW/bin/python3" -I -c 'from PyQt6.QtWebEngineCore import qWebEngineChromiumSecurityPatchVersion as v; print(v())')"
+if [ "$new" = "$old" ]; then
+    echo "Обновлений нет (Chromium, исправления до $old)."
+    rm -rf "$NEW"; exit 0
+fi
+rm -rf "$B/venv.old"
+mv "$B/venv" "$B/venv.old"
+mv "$NEW" "$B/venv"
+rm -rf "$B/venv.old"
+echo "AVIX Браузер обновлён: исправления безопасности Chromium до $new (было $old)."

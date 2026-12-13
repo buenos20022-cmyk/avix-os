@@ -1,0 +1,43 @@
+# Тема меню загрузки AVIX OS
+title-text: ""
+desktop-image: "background.png"
+desktop-color: "#14183a"
+terminal-font: "AVIX Sans Regular 16"
+terminal-box: ""
+
++ boot_menu {
+    left = 28%
+    top = 44%
+    width = 44%
+    height = 38%
+    item_font = "AVIX Sans Regular 22"
+    selected_item_font = "AVIX Sans Bold 26"
+    item_color = "#c9c3ee"
+    selected_item_color = "#ffffff"
+    item_height = 48
+    item_padding = 18
+    item_spacing = 10
+    selected_item_pixmap_style = "select_*.png"
+    scrollbar = false
+}
+
++ label {
+    id = "__timeout__"
+    left = 0
+    top = 86%
+    width = 100%
+    align = "center"
+    font = "AVIX Sans Regular 16"
+    color = "#9f97d6"
+    text = "Запуск через %d с"
+}
+
++ label {
+    left = 0
+    top = 91%
+    width = 100%
+    align = "center"
+    font = "AVIX Sans Regular 16"
+    color = "#7c74b8"
+    text = "Выберите пункт стрелками и нажмите Enter"
+}

@@ -1,0 +1,11 @@
+[Unit]
+Description=Еженедельная проверка обновлений AVIX Браузера
+
+[Timer]
+OnBootSec=15min
+OnUnitActiveSec=1w
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

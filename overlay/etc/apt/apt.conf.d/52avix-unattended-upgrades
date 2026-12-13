@@ -1,0 +1,5 @@
+// AVIX OS сама ставит обновления: безопасность, обычные обновления Ubuntu и Google Chrome
+Unattended-Upgrade::Origins-Pattern {
+        "origin=Ubuntu,archive=${distro_codename}-updates";
+        "origin=Google LLC,archive=stable";
+};

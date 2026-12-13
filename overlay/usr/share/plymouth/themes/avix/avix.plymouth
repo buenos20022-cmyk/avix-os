@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=AVIX OS
+Description=Заставка AVIX OS: логотип и полоса загрузки
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/avix
+ScriptFile=/usr/share/plymouth/themes/avix/avix.script

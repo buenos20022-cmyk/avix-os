@@ -1,0 +1,155 @@
+name: Build AVIX OS ISO
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  build-iso:
+    name: Build ISO on Ubuntu 24.04
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      LOG_DIR: ${{ github.workspace }}/logs
+      OUT_DIR: ${{ github.workspace }}/out
+      BUILD_LOG: ${{ github.workspace }}/logs/build.log
+      BUILD_STATUS: ${{ github.workspace }}/logs/build-status.txt
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Show runner disk space before cleanup
+        run: |
+          echo '== Disk before cleanup =='
+          df -hT /
+          echo
+          echo '== Temporary filesystem =='
+          df -hT /tmp || true
+          echo
+          echo '== Biggest mounted filesystems =='
+          df -hT | sort -k6
+
+      - name: Free safe space on runner
+        run: |
+          set -euxo pipefail
+          sudo rm -rf /usr/local/lib/android /opt/hostedtoolcache/CodeQL /opt/az /opt/google/chrome /usr/share/dotnet || true
+          sudo apt-get clean
+          sudo rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/* /var/cache/apt/*.bin || true
+          docker image prune -af || true
+          docker builder prune -af || true
+          echo '== Disk after cleanup =='
+          df -hT /
+          echo
+          echo '== Temporary filesystem after cleanup =='
+          df -hT /tmp || true
+
+      - name: Install build dependencies
+        run: |
+          set -euxo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            debootstrap squashfs-tools xorriso grub-efi-amd64-bin grub-pc-bin \
+            mtools dosfstools python3-pip curl rsync util-linux mount \
+            libarchive-tools gettext
+          sudo python3 -m pip install --upgrade pip
+
+      - name: Verify required tools and free space
+        run: |
+          set -euxo pipefail
+          for tool in debootstrap mksquashfs xorriso grub-mkrescue mformat curl rsync mount chroot; do
+            command -v "$tool"
+          done
+          test -x ./build.sh
+          free_kb=$(df -Pk . | awk 'NR==2 {print $4}')
+          tmp_kb=$(df -Pk /tmp | awk 'NR==2 {print $4}')
+          echo "Free space in workspace: ${free_kb} KB"
+          echo "Free space in /tmp: ${tmp_kb} KB"
+          # Требуется не меньше ~15 ГБ, оставляем запас на временные файлы и ISO.
+          if [ "$free_kb" -lt 20000000 ] || [ "$tmp_kb" -lt 10000000 ]; then
+            echo 'Недостаточно места для сборки AVIX OS.'
+            echo 'Текущего runner недостаточно: нужен runner с заметно большим диском или self-hosted runner.'
+            exit 1
+          fi
+
+      - name: Create log directory
+        run: mkdir -p "$LOG_DIR"
+
+      - name: Build ISO
+        run: |
+          set -o pipefail
+          {
+            echo '== Starting AVIX OS build =='
+            date -u
+            echo '== build.sh output =='
+            sudo ./build.sh
+          } 2>&1 | tee "$BUILD_LOG"
+          echo 'success' > "$BUILD_STATUS"
+
+      - name: Validate build outputs
+        if: success()
+        run: |
+          set -euxo pipefail
+          shopt -s nullglob
+          iso_files=(out/*.iso)
+          sha_files=(out/*.sha256)
+          if [ ${#iso_files[@]} -ne 1 ]; then
+            echo "Expected exactly one ISO in out/, found ${#iso_files[@]}"
+            ls -lah out || true
+            exit 1
+          fi
+          if [ ${#sha_files[@]} -lt 1 ]; then
+            echo 'SHA256 file not found in out/'
+            ls -lah out || true
+            exit 1
+          fi
+          test -s "${iso_files[0]}"
+          sha256sum -c "${sha_files[0]}"
+          grub-mkrescue --version
+          echo '== ISO contents check =='
+          xorriso -indev "${iso_files[0]}" -report_el_torito as_mkisofs >/dev/null
+          xorriso -indev "${iso_files[0]}" -find / -type f -name 'grub.cfg' >/dev/null
+          xorriso -indev "${iso_files[0]}" -find / -type f -name 'filesystem.squashfs' >/dev/null
+          echo "ISO: ${iso_files[0]}"
+          echo "SHA: ${sha_files[0]}"
+
+      - name: Upload ISO and SHA256 artifact
+        if: always() && hashFiles('out/*.iso') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: AVIX-OS-1.0-ISO
+          path: |
+            out/*.iso
+            out/*.sha256
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Upload build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: AVIX-OS-1.0-ISO-logs
+          path: |
+            logs/build.log
+            logs/build-status.txt
+          retention-days: 7
+          if-no-files-found: warn
+
+      - name: Publish GitHub Release for version tags
+        if: success() && startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            out/*.iso
+            out/*.sha256
+          draft: false
+          prerelease: false
+          generate_release_notes: true

@@ -1,0 +1,6 @@
+[Default Applications]
+text/html=avix-browser.desktop
+application/xhtml+xml=avix-browser.desktop
+x-scheme-handler/http=avix-browser.desktop
+x-scheme-handler/https=avix-browser.desktop
+x-scheme-handler/about=avix-browser.desktop

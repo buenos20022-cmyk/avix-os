@@ -1,0 +1,14 @@
+#!/bin/bash
+# Только в живом режиме: значки "Установить AVIX OS" и "Google Chrome" на рабочем столе.
+grep -qw 'boot=casper' /proc/cmdline || exit 0
+xdg-user-dirs-update
+DESK="$(xdg-user-dir DESKTOP)"
+mkdir -p "$DESK"
+for f in /usr/share/applications/avix-installer.desktop; do
+    [ -f "$f" ] || continue
+    t="$DESK/$(basename "$f")"
+    cp "$f" "$t"
+    chmod +x "$t"
+    # Xfce запускает значок без вопроса "доверять ли", если записана его контрольная сумма
+    gio set -t string "$t" metadata::xfce-exe-checksum "$(sha256sum "$t" | cut -d' ' -f1)" 2>/dev/null || true
+done

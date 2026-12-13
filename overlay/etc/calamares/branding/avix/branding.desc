@@ -1,0 +1,33 @@
+---
+componentName:  avix
+welcomeStyleCalamares:   false
+welcomeExpandingLogo:   true
+windowExpanding:    normal
+windowSize: 960px,640px
+windowPlacement: center
+sidebar: widget
+navigation: widget
+strings:
+    productName:         "AVIX OS"
+    shortProductName:    "AVIX"
+    version:             "1.0"
+    shortVersion:        "1.0"
+    versionedName:       "AVIX OS 1.0"
+    shortVersionedName:  "AVIX 1.0"
+    bootloaderEntryName: "AVIX OS"
+    productUrl:          ""
+    supportUrl:          ""
+    knownIssuesUrl:      ""
+    releaseNotesUrl:     ""
+    donateUrl:           ""
+images:
+    productIcon:         "icon.png"
+    productLogo:         "logo.png"
+    productWelcome:      "welcome.png"
+style:
+   SidebarBackground:        "#14183a"
+   SidebarText:              "#FFFFFF"
+   SidebarTextCurrent:       "#FFFFFF"
+   SidebarBackgroundCurrent: "#6a4be0"
+slideshow:               "show.qml"
+slideshowAPI: 2

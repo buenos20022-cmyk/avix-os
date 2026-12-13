@@ -1,0 +1,10 @@
+#!/bin/bash
+# Открывает Google Chrome. Если Chrome ещё не установлен, сначала ставит его.
+if command -v google-chrome-stable >/dev/null; then
+    exec google-chrome-stable "$@"
+fi
+xfce4-terminal --title "Установка Google Chrome" --hide-menubar -x bash -c \
+  'echo "Google Chrome ещё не установлен. Сейчас поставлю (нужен интернет)."; echo;
+   sudo /usr/local/sbin/avix-install-chrome && exit 0;
+   echo; read -rp "Не получилось. Проверьте интернет и нажмите Enter." _'
+command -v google-chrome-stable >/dev/null && exec google-chrome-stable "$@"

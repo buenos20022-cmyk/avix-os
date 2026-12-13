@@ -1,0 +1,3 @@
+#!/bin/sh
+# AVIX Браузер (движок Chromium через Qt WebEngine)
+exec /opt/avix-browser/venv/bin/python3 -I /opt/avix-browser/avix_browser.py "$@"

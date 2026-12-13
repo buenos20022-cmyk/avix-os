@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=AVIX: настройка Retina-экрана
+Exec=/usr/local/bin/avix-hidpi
+NoDisplay=true
+OnlyShowIn=XFCE;

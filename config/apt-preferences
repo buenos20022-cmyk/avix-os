@@ -1,0 +1,4 @@
+# Без snap: система остаётся лёгкой и обновляется только через apt
+Package: snapd firefox thunderbird chromium-browser
+Pin: release *
+Pin-Priority: -1

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Установить AVIX OS
+Comment=Установить систему на диск этого компьютера
+Exec=sudo -E calamares
+Icon=avix-logo
+Terminal=false
+Categories=System;
