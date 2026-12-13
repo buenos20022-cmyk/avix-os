@@ -21,11 +21,14 @@ jobs:
       LOG_DIR: ${{ github.workspace }}/logs
       OUT_DIR: ${{ github.workspace }}/out
       BUILD_LOG: ${{ github.workspace }}/logs/build.log
-      BUILD_STATUS: ${{ github.workspace }}/logs/build-status.txt
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
+
+      # Папка логов создаётся первой: при падении на любом шаге в артефакт попадёт его вывод.
+      - name: Create log directory
+        run: mkdir -p "$LOG_DIR"
 
       - name: Show runner disk space before cleanup
         run: |
@@ -53,18 +56,25 @@ jobs:
           df -hT /tmp || true
 
       - name: Install build dependencies
+        # pip не обновляем: в Ubuntu 24.04 системный Python закрыт для pip (PEP 668),
+        # а build.sh ставит PyQt6 в отдельное venv внутри chroot.
         run: |
-          set -euxo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            debootstrap squashfs-tools xorriso grub-efi-amd64-bin grub-pc-bin \
-            mtools dosfstools python3-pip curl rsync util-linux mount \
-            libarchive-tools gettext
-          sudo python3 -m pip install --upgrade pip
+          set -euo pipefail
+          {
+            set -x
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends \
+              debootstrap squashfs-tools xorriso grub-efi-amd64-bin grub-pc-bin \
+              grub-common mtools dosfstools python3-pip curl rsync util-linux mount \
+              libarchive-tools gettext
+            python3 -m pip --version
+          } 2>&1 | tee "$LOG_DIR/deps.log"
 
       - name: Verify required tools and free space
         run: |
-          set -euxo pipefail
+          set -euo pipefail
+          exec > >(tee "$LOG_DIR/verify.log") 2>&1
+          set -x
           for tool in debootstrap mksquashfs xorriso grub-mkrescue mformat curl rsync mount chroot; do
             command -v "$tool"
           done
@@ -80,9 +90,6 @@ jobs:
             exit 1
           fi
 
-      - name: Create log directory
-        run: mkdir -p "$LOG_DIR"
-
       - name: Build ISO
         run: |
           set -o pipefail
@@ -92,12 +99,13 @@ jobs:
             echo '== build.sh output =='
             sudo ./build.sh
           } 2>&1 | tee "$BUILD_LOG"
-          echo 'success' > "$BUILD_STATUS"
 
       - name: Validate build outputs
         if: success()
         run: |
-          set -euxo pipefail
+          set -euo pipefail
+          exec > >(tee "$LOG_DIR/validate.log") 2>&1
+          set -x
           shopt -s nullglob
           iso_files=(out/*.iso)
           sha_files=(out/*.sha256)
@@ -111,19 +119,47 @@ jobs:
             ls -lah out || true
             exit 1
           fi
-          test -s "${iso_files[0]}"
-          sha256sum -c "${sha_files[0]}"
-          grub-mkrescue --version
-          echo '== ISO contents check =='
-          xorriso -indev "${iso_files[0]}" -report_el_torito as_mkisofs >/dev/null
-          xorriso -indev "${iso_files[0]}" -find / -type f -name 'grub.cfg' >/dev/null
-          xorriso -indev "${iso_files[0]}" -find / -type f -name 'filesystem.squashfs' >/dev/null
-          echo "ISO: ${iso_files[0]}"
-          echo "SHA: ${sha_files[0]}"
+          iso="${iso_files[0]}"
+          sha="${sha_files[0]}"
+          # Имя ISO задаёт build.sh из config/os.conf: <OS_ID>-os-<OS_VERSION>-amd64.iso
+          . config/os.conf
+          expected="${OS_ID}-os-${OS_VERSION}-amd64.iso"
+          [ "$(basename "$iso")" = "$expected" ] || { echo "ISO name $(basename "$iso") != $expected"; exit 1; }
+          # Настоящий образ весит гигабайты; меньше 500 МБ — значит, система в него не попала
+          size=$(stat -c %s "$iso")
+          echo "ISO size: $size bytes"
+          [ "$size" -gt 500000000 ] || { echo 'ISO is too small'; exit 1; }
+          (cd out && sha256sum -c "$(basename "$sha")")
+
+          echo '== Boot records (El Torito) =='
+          xorriso -indev "$iso" -report_el_torito plain 2>/dev/null | tee "$LOG_DIR/eltorito.txt"
+          grep -q 'BIOS' "$LOG_DIR/eltorito.txt" || { echo 'No BIOS boot record'; exit 1; }
+          grep -q 'UEFI' "$LOG_DIR/eltorito.txt" || { echo 'No UEFI boot record'; exit 1; }
+
+          echo '== Required files inside ISO =='
+          # -ls завершается ошибкой, если файла нет (в отличие от -find)
+          for f in /boot/grub/grub.cfg /casper/vmlinuz /casper/initrd \
+                   /casper/filesystem.squashfs /casper/filesystem.manifest; do
+            xorriso -indev "$iso" -ls "$f" 2>/dev/null | grep -q . || { echo "Missing in ISO: $f"; exit 1; }
+            echo "ok $f"
+          done
+
+          echo '== Live system contents =='
+          tmp=$(mktemp -d)
+          xorriso -osirrox on -indev "$iso" \
+            -extract /boot/grub/grub.cfg "$tmp/grub.cfg" \
+            -extract /casper/filesystem.manifest "$tmp/manifest" 2>/dev/null
+          if grep -q '@OS_NAME@' "$tmp/grub.cfg"; then echo 'grub.cfg not filled in'; exit 1; fi
+          for p in casper calamares grub-efi-amd64 xfce4 bcmwl-kernel-source; do
+            grep -q "^$p " "$tmp/manifest" || { echo "Package missing in live system: $p"; exit 1; }
+            echo "ok package $p"
+          done
+          echo "ISO: $iso"
+          echo "SHA: $(cat "$sha")"
 
       - name: Upload ISO and SHA256 artifact
-        if: always() && hashFiles('out/*.iso') != ''
-        uses: actions/upload-artifact@v4
+        if: success()
+        uses: actions/upload-artifact@v6
         with:
           name: AVIX-OS-1.0-ISO
           path: |
@@ -134,12 +170,12 @@ jobs:
 
       - name: Upload build logs on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: AVIX-OS-1.0-ISO-logs
           path: |
-            logs/build.log
-            logs/build-status.txt
+            logs/
+            work/chroot/debootstrap/debootstrap.log
           retention-days: 7
           if-no-files-found: warn
 

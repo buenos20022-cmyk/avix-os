@@ -1,2 +1,6 @@
 out/
 cache/
+work/
+logs/
+.DS_Store
+__pycache__/
