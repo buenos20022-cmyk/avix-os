@@ -7,8 +7,71 @@ on:
       - 'v*'
 
 jobs:
+  # Лёгкие приложения на Tauri: Codex Mint и IMEX (.deb для Ubuntu 24.04)
+  build-apps:
+    name: Build Tauri apps (.deb)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Install build dependencies
+        run: |
+          set -euxo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev librsvg2-bin \
+            libssl-dev build-essential pkg-config file patchelf python3 curl
+          cargo --version
+          rustc --version
+          node --version
+
+      - name: Build .deb packages
+        run: |
+          set -o pipefail
+          mkdir -p logs
+          bash ./apps/build-debs.sh "$GITHUB_WORKSPACE/apps/dist" 2>&1 | tee logs/apps-build.log
+
+      - name: Check packages
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          debs=(apps/dist/*.deb)
+          [ ${#debs[@]} -eq 2 ] || { echo "Expected 2 .deb, found ${#debs[@]}"; ls -la apps/dist; exit 1; }
+          names=$(for d in "${debs[@]}"; do dpkg-deb -f "$d" Package; done | sort | tr '\n' ' ')
+          echo "Packages: $names"
+          [ "$names" = "codex-mint imex " ] || { echo "Unexpected package names"; exit 1; }
+          for d in "${debs[@]}"; do
+            echo "== $d"; dpkg-deb -f "$d" Package Version Depends Installed-Size
+            dpkg-deb -c "$d" | awk '{print $NF}' | grep -E 'usr/bin/|\.desktop$'
+          done
+
+      - name: Upload .deb packages
+        uses: actions/upload-artifact@v6
+        with:
+          name: avix-apps-deb
+          path: apps/dist/*.deb
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Upload app build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: avix-apps-logs
+          path: logs/
+          retention-days: 7
+          if-no-files-found: warn
+
   build-iso:
     name: Build ISO on Ubuntu 24.04
+    needs: build-apps
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     permissions:
@@ -29,6 +92,12 @@ jobs:
       # Папка логов создаётся первой: при падении на любом шаге в артефакт попадёт его вывод.
       - name: Create log directory
         run: mkdir -p "$LOG_DIR"
+
+      - name: Download Tauri app packages
+        uses: actions/download-artifact@v5
+        with:
+          name: avix-apps-deb
+          path: apps/dist
 
       - name: Show runner disk space before cleanup
         run: |
@@ -97,7 +166,7 @@ jobs:
             echo '== Starting AVIX OS build =='
             date -u
             echo '== build.sh output =='
-            sudo ./build.sh
+            sudo APPS_REQUIRED=yes ./build.sh
           } 2>&1 | tee "$BUILD_LOG"
 
       - name: Validate build outputs
@@ -150,10 +219,36 @@ jobs:
             -extract /boot/grub/grub.cfg "$tmp/grub.cfg" \
             -extract /casper/filesystem.manifest "$tmp/manifest" 2>/dev/null
           if grep -q '@OS_NAME@' "$tmp/grub.cfg"; then echo 'grub.cfg not filled in'; exit 1; fi
-          for p in casper calamares grub-efi-amd64 xfce4 bcmwl-kernel-source; do
+          for p in casper calamares grub-efi-amd64 xfce4 bcmwl-kernel-source dosfstools cryptsetup \
+                   plank python3-gi gir1.2-gtk-3.0 xscreensaver papirus-icon-theme breeze-cursor-theme libreoffice-writer \
+                   codex-mint imex libwebkit2gtk-4.1-0 libayatana-appindicator3-1 \
+                   rustdesk; do
             grep -q "^$p " "$tmp/manifest" || { echo "Package missing in live system: $p"; exit 1; }
             echo "ok package $p"
           done
+          grep -qE '^plank .*avix1' "$tmp/manifest" || { echo 'plank is not the AVIX build'; exit 1; }
+
+          echo '== Files in live system =='
+          mkdir -p "$tmp/mnt"
+          sudo mount -o loop,ro "$iso" "$tmp/mnt"
+          sq="$tmp/mnt/casper/filesystem.squashfs"
+          sudo unsquashfs -ll "$sq" | awk '{print $1, $6}' > "$tmp/files"
+          for f in usr/local/bin/picom usr/local/bin/avix-compositor usr/local/bin/avix-apps-menu \
+                   usr/local/bin/avix-dock usr/local/libexec/avix-remote-gate etc/xrdp/reconnectwm.sh \
+                   usr/libexec/xrdp/xrdp-sesexec; do
+            grep -qE "^-rwxr-xr-x squashfs-root/$f\$" "$tmp/files" || { echo "Missing or not executable: $f"; exit 1; }
+            echo "ok $f"
+          done
+          for f in etc/xdg/picom.conf etc/sysctl.d/60-avix-remote.conf etc/xrdp/gfx.toml; do
+            grep -q " squashfs-root/$f\$" "$tmp/files" || { echo "Missing: $f"; exit 1; }
+            echo "ok $f"
+          done
+          # закрытые ключи RDP не должны попадать в образ: каждый компьютер создаёт свои
+          if grep -E ' squashfs-root/(etc/xrdp/rsakeys\.ini|etc/ssl/private/.+\.key)$' "$tmp/files"; then
+            echo 'Private key inside the image'; exit 1
+          fi
+          sudo unsquashfs -cat "$sq" etc/xrdp/startwm.sh | grep -q avix-remote-gate || { echo 'RDP gate missing'; exit 1; }
+          sudo umount "$tmp/mnt"
           echo "ISO: $iso"
           echo "SHA: $(cat "$sha")"
 

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Обои
+Name[en]=Wallpaper
+Comment=Выбрать фон рабочего стола или поставить своё фото
+Comment[en]=Choose the desktop background or use your own photo
+Exec=avix-wallpaper
+Icon=preferences-desktop-wallpaper
+Terminal=false
+Categories=Settings;DesktopSettings;X-XFCE-SettingsDialog;X-XFCE-PersonalSettings;
+Keywords=обои;фон;рабочий стол;картинка;wallpaper;background;desktop;
+StartupNotify=true

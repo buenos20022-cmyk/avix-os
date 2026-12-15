@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=AVIX: док
+Exec=/usr/local/bin/avix-dock
+NoDisplay=true
+OnlyShowIn=XFCE;
+X-GNOME-Autostart-Delay=2

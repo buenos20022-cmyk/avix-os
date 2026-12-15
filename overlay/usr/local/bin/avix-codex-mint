@@ -1,0 +1,12 @@
+#!/bin/sh
+# Codex Mint.
+# Движок выбирается словом в ~/.config/avix/codex-mint-engine или /etc/avix/codex-mint-engine:
+#   chromium — окно на движке AVIX Браузера, по умолчанию: в нём работает выбор рабочей
+#              папки на диске (File System Access API), которого нет в WebKitGTK;
+#   tauri    — лёгкое окно на Tauri (/usr/bin/codex-mint, движок WebKitGTK), без выбора папки.
+engine=$(cat "$HOME/.config/avix/codex-mint-engine" 2>/dev/null || cat /etc/avix/codex-mint-engine 2>/dev/null || echo chromium)
+if [ "$engine" = tauri ] && [ -x /usr/bin/codex-mint ]; then
+    exec /usr/bin/codex-mint
+fi
+exec /usr/local/bin/avix-webapp --id codex-mint --name "Codex Mint" --icon codex-mint \
+    --url https://app.glun.uk/ --popup-hosts accounts.google.com,google.com,googleapis.com,gstatic.com

@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+# AVIX: меню «Приложения» из дока.
+# Whisker Menu открывается у указателя мыши. Внизу экрана он упирается в край монитора
+# и ложится поверх дока. Здесь меню открывается как обычно, а как только окно появилось,
+# его поднимают так, чтобы низ стоял над доком (по краю рабочей области, _NET_WORKAREA).
+import subprocess
+import sys
+import time
+
+try:
+    from Xlib import X, Xatom, display, protocol
+except ImportError:
+    sys.exit(subprocess.call(["xfce4-popup-whiskermenu", "--pointer"]))
+
+d = display.Display()
+root = d.screen().root
+A = {n: d.intern_atom(n) for n in (
+    "_NET_CLIENT_LIST", "_NET_WORKAREA", "_NET_MOVERESIZE_WINDOW", "_NET_WM_WINDOW_TYPE", "_NET_WM_WINDOW_TYPE_MENU")}
+
+
+def clients():
+    p = root.get_full_property(A["_NET_CLIENT_LIST"], Xatom.WINDOW)
+    return set(p.value) if p else set()
+
+
+def is_menu(wid):
+    try:
+        w = d.create_resource_object("window", wid)
+        t = w.get_full_property(A["_NET_WM_WINDOW_TYPE"], Xatom.ATOM)
+        cls = w.get_wm_class() or ()
+        return bool(t) and A["_NET_WM_WINDOW_TYPE_MENU"] in t.value and "wrapper-2.0" in cls
+    except Exception:
+        return False
+
+
+# зазор между меню и доком, пикселей
+GAP = 16
+
+
+def where(w):
+    g = w.get_geometry()
+    pos = root.translate_coords(w, 0, 0)
+    return pos.x, pos.y, g.width, g.height
+
+
+def lift(wid):
+    # Меню само ставит себя на место уже после появления (иногда в два приёма). Ждём, пока
+    # положение перестанет меняться, и только тогда поднимаем; если меню вернулось — ещё раз.
+    w = d.create_resource_object("window", wid)
+    wa = root.get_full_property(A["_NET_WORKAREA"], Xatom.CARDINAL)
+    if not wa:
+        return
+    top, bottom = wa.value[1], wa.value[1] + wa.value[3]
+    last, tries = None, 0
+    end = time.monotonic() + 0.6
+    while time.monotonic() < end and tries < 3:
+        try:
+            cur = where(w)
+        except Exception:
+            return
+        if cur == last and cur[1] + cur[3] > bottom - GAP:
+            # только по вертикали, через оконный менеджер (_NET_MOVERESIZE_WINDOW: y, северо-запад)
+            flags = 1 | (1 << 9) | (2 << 12)
+            ev = protocol.event.ClientMessage(window=w, client_type=A["_NET_MOVERESIZE_WINDOW"],
+                                              data=(32, [flags, 0, max(top, bottom - GAP - cur[3]), 0, 0]))
+            root.send_event(ev, event_mask=X.SubstructureRedirectMask | X.SubstructureNotifyMask)
+            d.sync()
+            tries += 1
+            last = None
+        else:
+            last = cur
+        time.sleep(0.015)
+
+
+before = clients()
+root.change_attributes(event_mask=X.PropertyChangeMask)
+d.sync()
+subprocess.Popen(["xfce4-popup-whiskermenu", "--pointer"])
+
+# если меню уже было открыто, команда его закрывает — тогда нового окна не будет
+deadline = time.monotonic() + 2.0
+while time.monotonic() < deadline:
+    while d.pending_events():
+        ev = d.next_event()
+        if ev.type == X.PropertyNotify and ev.atom == A["_NET_CLIENT_LIST"]:
+            for wid in clients() - before:
+                if is_menu(wid):
+                    lift(wid)
+                    sys.exit(0)
+    time.sleep(0.005)

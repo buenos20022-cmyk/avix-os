@@ -1,0 +1,41 @@
+#!/bin/bash
+# AVIX: композитор окон — picom с анимациями (открытие, закрытие, сворачивание, разворачивание).
+# Встроенный композитор Xfce анимаций не умеет, поэтому он выключается и работает picom.
+# В облегчённом режиме композитора нет совсем. Если picom нет, работает композитор Xfce.
+#   avix-compositor          — запустить для своего экрана (автозапуск)
+#   avix-compositor --stop   — остановить picom на своём экране
+exec 9>"${XDG_RUNTIME_DIR:-/tmp}/avix-compositor-$(id -u)-${DISPLAY//[^0-9]/_}.lock"
+
+my_picom() {
+    local p
+    for p in $(pgrep -x -u "$(id -u)" picom); do
+        tr '\0' '\n' <"/proc/$p/environ" 2>/dev/null | grep -qxF "DISPLAY=$DISPLAY" && echo "$p"
+    done
+}
+
+xfwm_compositing() {
+    xfconf-query -c xfwm4 -p /general/use_compositing -n -t bool -s "$1" 2>/dev/null
+}
+
+if [ "$1" = "--stop" ]; then
+    p=$(my_picom); [ -n "$p" ] && kill $p
+    exit 0
+fi
+
+flock -n 9 || exit 0
+
+if [ -e "$HOME/.config/avix/lite-mode" ]; then
+    xfwm_compositing false
+    exit 0
+fi
+
+if ! command -v picom >/dev/null; then
+    xfwm_compositing true
+    exit 0
+fi
+
+[ -n "$(my_picom)" ] && exit 0
+xfwm_compositing false
+sleep 0.5
+# если picom упадёт (нет нужных функций у видеодрайвера) — вернуть тени Xfce
+picom --config /etc/xdg/picom.conf || xfwm_compositing true

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Облегчённый режим
+Comment=Проще оформление — быстрее работа на слабом компьютере
+Exec=/usr/local/bin/avix-lite-mode
+Icon=avix-lite-mode
+Terminal=false
+Categories=Settings;DesktopSettings;X-XFCE-SettingsDialog;X-XFCE-PersonalSettings;
+Keywords=быстро;слабый;производительность;эффекты;прозрачность;lite;performance;

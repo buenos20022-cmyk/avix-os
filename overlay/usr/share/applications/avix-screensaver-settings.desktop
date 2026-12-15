@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Заставка
+Name[en]=Screensaver
+Comment=Какую заставку показывать и через сколько минут
+Comment[en]=Choose the screensaver and when it starts
+Exec=avix-screensaver-settings
+Icon=preferences-desktop-screensaver
+Terminal=false
+Categories=Settings;DesktopSettings;X-XFCE-SettingsDialog;X-XFCE-PersonalSettings;
+Keywords=заставка;хранитель экрана;волны;матрица;screensaver;
+StartupNotify=true

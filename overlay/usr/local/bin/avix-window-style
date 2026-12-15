@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+"""Вид окон AVIX OS: кнопки как в macOS или как в Windows.
+
+  macOS   — цветные кнопки слева (закрыть, свернуть, развернуть), заголовок по центру.
+  Windows — кнопки справа (свернуть, развернуть, закрыть), заголовок слева.
+Меняются рамки окон (xfwm4) и кнопки в окнах программ GTK с собственным заголовком.
+Без аргументов открывает окно выбора; avix-window-style mac|windows|status — из терминала.
+"""
+import os
+import subprocess
+import sys
+
+STYLES = {
+    "mac": {"title": "Как в macOS", "note": "Цветные кнопки слева, заголовок по центру",
+            "layout": "CHM|", "align": "center", "gtk": "close,minimize,maximize:"},
+    "windows": {"title": "Как в Windows", "note": "Кнопки справа, заголовок слева",
+                "layout": "|HMC", "align": "left", "gtk": "menu:minimize,maximize,close"},
+}
+PREVIEW = "/usr/share/avix/window-style/{}.png"
+
+
+def xq(*args):
+    try:
+        r = subprocess.run(["xfconf-query", *args], capture_output=True, text=True, timeout=10)
+        return r.stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def hidpi():
+    return xq("-c", "xsettings", "-p", "/Gdk/WindowScalingFactor") == "2"
+
+
+def current():
+    theme = xq("-c", "xfwm4", "-p", "/general/theme")
+    return "windows" if theme.startswith("AVIX-windows") else "mac"
+
+
+def apply(style):
+    s = STYLES[style]
+    theme = f"AVIX-{style}" + ("-xhdpi" if hidpi() else "")
+    xq("-c", "xfwm4", "-p", "/general/theme", "-n", "-t", "string", "-s", theme)
+    xq("-c", "xfwm4", "-p", "/general/button_layout", "-n", "-t", "string", "-s", s["layout"])
+    xq("-c", "xfwm4", "-p", "/general/title_alignment", "-n", "-t", "string", "-s", s["align"])
+    xq("-c", "xsettings", "-p", "/Gtk/DecorationLayout", "-n", "-t", "string", "-s", s["gtk"])
+
+
+def window():
+    import gi
+    gi.require_version("Gtk", "3.0")
+    gi.require_version("GdkPixbuf", "2.0")
+    from gi.repository import GdkPixbuf, Gtk
+
+    win = Gtk.Window(title="Вид окон")
+    win.set_icon_name("preferences-desktop-theme")
+    win.set_border_width(18)
+    win.set_resizable(False)
+    win.set_position(Gtk.WindowPosition.CENTER)
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+    head = Gtk.Label(xalign=0)
+    head.set_markup("<b>Кнопки окон</b>\nВыберите, как привычнее. Меняется сразу, перезагрузка не нужна.")
+    box.pack_start(head, False, False, 0)
+    row = Gtk.Box(spacing=18)
+    group = None
+    now = current()
+    for key in ("mac", "windows"):
+        s = STYLES[key]
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        try:
+            pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(PREVIEW.format(key), 300, -1, True)
+            card.pack_start(Gtk.Image.new_from_pixbuf(pb), False, False, 0)
+        except Exception:  # noqa: BLE001 — без картинки окно всё равно работает
+            pass
+        rb = Gtk.RadioButton.new_with_label_from_widget(group, s["title"])
+        group = group or rb
+        rb.set_active(key == now)
+        rb.connect("toggled", lambda b, k=key: b.get_active() and apply(k))
+        note = Gtk.Label(label=s["note"], xalign=0)
+        note.get_style_context().add_class("dim-label")
+        card.pack_start(rb, False, False, 0)
+        card.pack_start(note, False, False, 0)
+        row.pack_start(card, False, False, 0)
+    box.pack_start(row, False, False, 0)
+    win.add(box)
+    win.connect("destroy", Gtk.main_quit)
+    win.show_all()
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    arg = sys.argv[1] if len(sys.argv) > 1 else ""
+    if arg in STYLES:
+        apply(arg)
+    elif arg == "status":
+        print(current())
+    else:
+        window()

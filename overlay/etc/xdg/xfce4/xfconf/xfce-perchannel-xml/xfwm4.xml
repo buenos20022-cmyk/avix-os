@@ -1,11 +1,15 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <channel name="xfwm4" version="1.0">
   <property name="general" type="empty">
-    <property name="theme" type="string" value="Greybird"/>
+    <!-- По умолчанию кнопки как в macOS; сменить: Настройки → Вид окон (avix-window-style) -->
+    <property name="theme" type="string" value="AVIX-mac"/>
+    <property name="button_layout" type="string" value="CHM|"/>
     <property name="title_font" type="string" value="Noto Sans Bold 10"/>
     <property name="title_alignment" type="string" value="center"/>
     <property name="workspace_count" type="int" value="2"/>
-    <property name="use_compositing" type="bool" value="true"/>
-    <property name="show_dock_shadow" type="bool" value="true"/>
+    <property name="use_compositing" type="bool" value="false"/>
+    <!-- окно дока Plank во всю ширину экрана (запас на увеличение значков): тень под ним
+         рисуется серой полосой над доком, поэтому тень под доками выключена -->
+    <property name="show_dock_shadow" type="bool" value="false"/>
   </property>
 </channel>

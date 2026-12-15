@@ -1,0 +1,142 @@
+#!/bin/bash
+# Удалённый доступ AVIX OS: включает и выключает RDP (xrdp) и AVIX Connect, хранит облачный пароль.
+# Запускается от root через pkexec из окна «Настройки → Удалённый доступ».
+#
+#   avix-remote-access status           rdp=on|off connect=on|off cloud=set|unset
+#   avix-remote-access rdp on|off       вход по IP-адресу из Windows App / «Подключения к удалённому столу»
+#   avix-remote-access connect on|off   подключение по номеру (AVIX Connect)
+#   avix-remote-access cloud-set        облачный пароль вызвавшего пользователя (читается из stdin)
+#   avix-remote-access cloud-clear
+#
+# Облачный пароль — второй пароль только для удалённого входа: за самим компьютером вход
+# обычный. Хранится не сам пароль, а его отпечаток scrypt: /var/lib/avix/remote/<имя>,
+# читать его может только root и сам пользователь (его спрашивает avix-remote-gate).
+set -euo pipefail
+STORE=/var/lib/avix/remote
+FLAGS=/etc/avix
+
+die() { echo "avix-remote-access: $*" >&2; exit 1; }
+
+# кто вызвал: pkexec передаёт PKEXEC_UID, sudo — SUDO_UID
+CALLER_UID="${PKEXEC_UID:-${SUDO_UID:-}}"
+CALLER=""
+if [ -n "$CALLER_UID" ]; then
+    CALLER="$(getent passwd "$CALLER_UID" | cut -d: -f1)"
+elif [ "$(id -u)" != 0 ]; then
+    CALLER="$(id -un)"       # «status» без pkexec — от самого пользователя
+fi
+
+have_systemd() { [ -d /run/systemd/system ]; }
+
+rdp_state() {
+    if have_systemd; then
+        systemctl is-enabled --quiet xrdp 2>/dev/null && echo on || echo off
+    else
+        pgrep -x xrdp >/dev/null && echo on || echo off
+    fi
+}
+
+connect_state() {
+    if have_systemd; then
+        systemctl is-enabled --quiet rustdesk 2>/dev/null && echo on || echo off
+    else
+        [ -e "$FLAGS/connect-disabled" ] && echo off || echo on
+    fi
+}
+
+cloud_state() {
+    [ -n "$CALLER" ] && [ -s "$STORE/$CALLER" ] && echo set || echo unset
+}
+
+# Ключи шифрования RDP создаются на этом компьютере при первом включении. В образ системы
+# они не входят: иначе у всех установок был бы один и тот же закрытый ключ.
+ensure_rdp_keys() {
+    [ -e "$FLAGS/rdp-keys" ] && [ -s /etc/ssl/private/ssl-cert-snakeoil.key ] && [ -s /etc/xrdp/rsakeys.ini ] && return 0
+    make-ssl-cert generate-default-snakeoil --force-overwrite || die "не удалось создать сертификат"
+    rm -f /etc/xrdp/rsakeys.ini
+    (umask 077; xrdp-keygen xrdp /etc/xrdp/rsakeys.ini >/dev/null) || die "не удалось создать ключи RDP"
+    chown root:xrdp /etc/xrdp/rsakeys.ini; chmod 640 /etc/xrdp/rsakeys.ini
+    ln -sf /etc/ssl/certs/ssl-cert-snakeoil.pem /etc/xrdp/cert.pem
+    ln -sf /etc/ssl/private/ssl-cert-snakeoil.key /etc/xrdp/key.pem
+    touch "$FLAGS/rdp-keys"
+}
+
+case "${1:-}" in
+status)
+    echo "rdp=$(rdp_state) connect=$(connect_state) cloud=$(cloud_state)"
+    ;;
+rdp)
+    [ "$(id -u)" = 0 ] || die "нужны права администратора"
+    case "${2:-}" in
+    on)
+        [ "$(cloud_state)" = set ] || die "сначала задайте облачный пароль"
+        install -d -m 755 "$FLAGS"; ensure_rdp_keys; touch "$FLAGS/rdp-enabled"
+        if have_systemd; then
+            systemctl enable --now xrdp-sesman xrdp
+            systemctl restart fail2ban 2>/dev/null || true
+        else
+            # стенд в Docker: без systemd запускаем службы сами
+            pgrep -x xrdp-sesman >/dev/null || /usr/sbin/xrdp-sesman
+            pgrep -x xrdp >/dev/null || XRDP_GFX_FRAMES_IN_FLIGHT=8 /usr/sbin/xrdp
+        fi
+        ;;
+    off)
+        rm -f "$FLAGS/rdp-enabled"
+        if have_systemd; then
+            systemctl disable --now xrdp xrdp-sesman
+        else
+            pkill -x xrdp || true; pkill -x xrdp-sesman || true
+        fi
+        ;;
+    *) die "rdp on|off" ;;
+    esac
+    ;;
+connect)
+    [ "$(id -u)" = 0 ] || die "нужны права администратора"
+    case "${2:-}" in
+    on)
+        rm -f "$FLAGS/connect-disabled"
+        if have_systemd; then systemctl enable --now rustdesk; fi
+        ;;
+    off)
+        install -d -m 755 "$FLAGS"; touch "$FLAGS/connect-disabled"
+        if have_systemd; then
+            systemctl disable --now rustdesk
+        else
+            pkill -f 'rustdesk --server' || true
+        fi
+        ;;
+    *) die "connect on|off" ;;
+    esac
+    ;;
+cloud-set)
+    [ "$(id -u)" = 0 ] || die "нужны права администратора"
+    [ -n "$CALLER" ] && [ "$CALLER_UID" != 0 ] || die "запускайте от своего пользователя через pkexec"
+    install -d -m 755 "$STORE"
+    tmp="$(mktemp "$STORE/.new.XXXXXX")"
+    # пароль приходит через stdin и не попадает ни в аргументы, ни в журнал
+    python3 -I -c '
+import base64, hashlib, os, sys
+pw = sys.stdin.buffer.read().rstrip(b"\n")
+if len(pw) < 8:
+    sys.exit("облачный пароль должен быть не короче 8 символов")
+salt = os.urandom(16)
+n, r, p = 2 ** 15, 8, 1
+h = hashlib.scrypt(pw, salt=salt, n=n, r=r, p=p, maxmem=64 * 1024 * 1024, dklen=32)
+print(f"scrypt${n}${r}${p}${base64.b64encode(salt).decode()}${base64.b64encode(h).decode()}")
+' > "$tmp" || { rm -f "$tmp"; exit 1; }
+    chown "root:$(id -gn "$CALLER")" "$tmp"
+    chmod 640 "$tmp"
+    mv -f "$tmp" "$STORE/$CALLER"
+    echo "Облачный пароль сохранён."
+    ;;
+cloud-clear)
+    [ "$(id -u)" = 0 ] || die "нужны права администратора"
+    [ -n "$CALLER" ] || die "запускайте от своего пользователя через pkexec"
+    rm -f "$STORE/$CALLER"
+    ;;
+*)
+    sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
+    exit 2
+    ;;
+esac

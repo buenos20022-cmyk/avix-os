@@ -1,0 +1,39 @@
+# Тема дока AVIX: тёмное стекло с тонкой светлой кромкой
+[PlankTheme]
+TopRoundness=14
+BottomRoundness=14
+LineWidth=1
+OuterStrokeColor=120;;150;;255;;90
+FillStartColor=22;;34;;92;;175
+FillEndColor=10;;16;;52;;200
+InnerStrokeColor=255;;255;;255;;38
+
+[PlankDockTheme]
+# Отступы Plank считает в долях размера значка, а не в пикселях. Большие значения
+# (было ItemPadding=10, BottomPadding=6) не помещаются на экран меньше ~1200 пикселей:
+# Plank зависает или поднимает док над краем. Проверено на 800–1920 пикселей.
+HorizPadding=4
+TopPadding=-8
+BottomPadding=1.5
+ItemPadding=3
+IndicatorSize=4
+IconShadowSize=2
+# прыжок значка: ниже и медленнее, чем у Plank по умолчанию — меньше сдвиг между кадрами, без рывков.
+# Запас над доком Plank делает ровно в UrgentBounceHeight. В него должны поместиться увеличенный
+# значок (увеличение 160% = +0.6) и прыжок при запуске (0.45), иначе значок обрезается сверху.
+UrgentBounceHeight=1.15
+LaunchBounceHeight=0.45
+FadeOpacity=1
+ClickTime=300
+UrgentBounceTime=900
+LaunchBounceTime=900
+ActiveTime=300
+SlideTime=300
+FadeTime=250
+HideTime=150
+GlowSize=30
+GlowTime=10000
+GlowPulseTime=2000
+UrgentHueShift=150
+ItemMoveTime=450
+CascadeHide=true

@@ -6,3 +6,5 @@ Exec=sudo -E calamares
 Icon=avix-logo
 Terminal=false
 Categories=System;
+# в меню не показываем: установщик стоит в доке живого режима, Chrome — по желанию через avix-chrome
+NoDisplay=true

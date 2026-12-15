@@ -45,7 +45,8 @@ mount_chroot() {
         rm -f "$CHROOT/etc/resolv.conf"
         cp -L /etc/resolv.conf "$CHROOT/etc/resolv.conf"
     fi
-    for d in dev dev/pts proc sys run; do mkdir -p "$CHROOT/$d"; done
+    local m
+    for m in dev dev/pts proc sys run; do mkdir -p "$CHROOT/$m"; done
     mountpoint -q "$CHROOT/dev"     || mount --bind /dev "$CHROOT/dev"
     mountpoint -q "$CHROOT/dev/pts" || mount --bind /dev/pts "$CHROOT/dev/pts"
     mountpoint -q "$CHROOT/proc"    || mount -t proc proc "$CHROOT/proc"
@@ -59,8 +60,9 @@ umount_chroot() {
         rm -f "$CHROOT/etc/resolv.conf"
         cp -L /etc/resolv.conf "$CHROOT/etc/resolv.conf"
     fi
-    for d in run sys proc dev/pts dev; do
-        mountpoint -q "$CHROOT/$d" && umount -l "$CHROOT/$d" || true
+    local m
+    for m in run sys proc dev/pts dev; do
+        mountpoint -q "$CHROOT/$m" && umount -l "$CHROOT/$m" || true
     done
 }
 trap umount_chroot EXIT
@@ -113,6 +115,12 @@ stage_packages() {
     # shellcheck disable=SC2046
     in_chroot apt-get install -y -o Dpkg::Options::=--force-confold \
         $(grep -v '^\s*#' "$HERE/config/packages.list" | tr '\n' ' ')
+    # необязательные пакеты по одному: отсутствие любого из них сборку не останавливает
+    local p
+    for p in $(grep -v '^\s*#' "$HERE/config/packages-optional.list" 2>/dev/null || true); do
+        in_chroot apt-get install -y -o Dpkg::Options::=--force-confold "$p" \
+            || echo "ВНИМАНИЕ: необязательный пакет $p не установлен"
+    done
 }
 
 stage_chrome() {
@@ -150,13 +158,15 @@ stage_browser() {
     mkdir -p "$CHROOT/opt/avix-browser" "$CHROOT/tmp/wheels"
     cp "$wh"/*.whl "$CHROOT/tmp/wheels/"
     install -m644 "$HERE/browser/avix_browser.py" "$CHROOT/opt/avix-browser/avix_browser.py"
+    install -m644 "$HERE/browser/avix_webapp.py" "$CHROOT/opt/avix-browser/avix_webapp.py"
     install -m755 "$HERE/browser/trim-qt.sh" "$CHROOT/opt/avix-browser/trim-qt.sh"
     in_chroot python3 -m venv /opt/avix-browser/venv
     in_chroot /opt/avix-browser/venv/bin/pip install --quiet --disable-pip-version-check \
         --no-index --find-links /tmp/wheels "PyQt6==$BROWSER_PYQT6" "PyQt6-WebEngine==$BROWSER_WEBENGINE"
     in_chroot bash -c '/opt/avix-browser/trim-qt.sh /opt/avix-browser/venv/lib/python3*/site-packages/PyQt6'
     rm -rf "$CHROOT/tmp/wheels"
-    in_chroot /opt/avix-browser/venv/bin/python3 -I -m compileall -q /opt/avix-browser/avix_browser.py
+    in_chroot /opt/avix-browser/venv/bin/python3 -I -m compileall -q /opt/avix-browser/avix_browser.py \
+        /opt/avix-browser/avix_webapp.py
     # проверка: все библиотеки движка на месте
     if in_chroot bash -c 'cd /opt/avix-browser/venv/lib/python3*/site-packages/PyQt6/Qt6 &&
         for f in lib/*.so* libexec/QtWebEngineProcess ../*.so; do
@@ -170,12 +180,33 @@ stage_browser() {
         'from PyQt6.QtWebEngineCore import qWebEngineChromiumVersion as v; print("Chromium", v())'
 }
 
+# Лёгкие приложения на Tauri (Codex Mint, IMEX): готовые .deb из apps/dist (или $APPS_DIST).
+# Их собирает apps/build-debs.sh (в GitHub Actions — отдельной задачей перед сборкой ISO).
+# Без пакетов система всё равно получает обе программы: ярлыки откроют их
+# в окне на движке AVIX Браузера.
+stage_apps() {
+    local dist="${APPS_DIST:-$HERE/apps/dist}" f
+    if ! ls "$dist"/*.deb >/dev/null 2>&1; then
+        [ "${APPS_REQUIRED:-no}" = "yes" ] && die "нет пакетов приложений в $dist"
+        log "Пакетов Tauri-приложений нет в $dist: Codex Mint и IMEX откроются на движке AVIX Браузера"
+        return 0
+    fi
+    log "Приложения Tauri: $(cd "$dist" && ls ./*.deb | tr '\n' ' ')"
+    build_apt_guard
+    mount_chroot
+    rm -rf "$CHROOT/tmp/apps"; mkdir -p "$CHROOT/tmp/apps"
+    for f in "$dist"/*.deb; do cp "$f" "$CHROOT/tmp/apps/"; done
+    in_chroot bash -c 'apt-get install -y -o Dpkg::Options::=--force-confold /tmp/apps/*.deb'
+    rm -rf "$CHROOT/tmp/apps"
+}
+
 # Дополнительные компоненты (например, сервер удалённого доступа AVIX):
 # каждая папка в extras/ (или в $EXTRAS_DIR) может содержать
 #   *.deb        — пакеты, ставятся через apt со всеми зависимостями
 #   overlay/     — файлы, которые кладутся в систему как есть
 #   install.sh   — скрипт, выполняется внутри системы после копирования
 stage_extras() {
+    # (циклы в mount_chroot/umount_chroot идут по local m, иначе они перезаписали бы d)
     local base="${EXTRAS_DIR:-$HERE/extras}" d
     [ -d "$base" ] || { log "Дополнительных компонентов нет (папка $base пуста)"; return 0; }
     for d in "$base"/*/; do
@@ -242,10 +273,10 @@ stage_iso() {
 
 need_host_tools
 STAGES=("$@")
-[ ${#STAGES[@]} -eq 0 ] && STAGES=(bootstrap packages browser chrome extras configure squashfs iso)
+[ ${#STAGES[@]} -eq 0 ] && STAGES=(bootstrap packages browser chrome apps extras configure squashfs iso)
 for s in "${STAGES[@]}"; do
     case "$s" in
-        bootstrap|packages|browser|chrome|extras|configure|squashfs|iso) "stage_$s" ;;
+        bootstrap|packages|browser|chrome|apps|extras|configure|squashfs|iso) "stage_$s" ;;
         *) die "неизвестный шаг: $s" ;;
     esac
 done

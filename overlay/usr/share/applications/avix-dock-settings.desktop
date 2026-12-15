@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Док
+Name[en]=Dock
+Comment=Простой вид или с увеличением значков, размер, автоскрытие
+Comment[en]=Simple or magnifying dock, icon size, autohide
+Exec=avix-dock-settings
+Icon=preferences-desktop
+Terminal=false
+Categories=Settings;DesktopSettings;X-XFCE-SettingsDialog;X-XFCE-PersonalSettings;
+Keywords=док;панель;plank;dock;значки;увеличение;
+StartupNotify=true

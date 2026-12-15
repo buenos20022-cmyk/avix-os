@@ -1,0 +1,15 @@
+{
+  "productName": "IMEX",
+  "mainBinaryName": "imex",
+  "identifier": "uk.inspired20000.imex",
+  "bundle": {
+    "shortDescription": "IMEX: мессенджер",
+    "longDescription": "Окно мессенджера IMEX для AVIX OS. Ключи и переписка хранятся только на этом компьютере.",
+    "icon": [
+      "icons/imex/32x32.png",
+      "icons/imex/128x128.png",
+      "icons/imex/128x128@2x.png",
+      "icons/imex/icon.png"
+    ]
+  }
+}

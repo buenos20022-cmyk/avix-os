@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=AVIX: часы на рабочем столе
+Exec=/usr/local/bin/avix-clock
+NoDisplay=true
+OnlyShowIn=XFCE;

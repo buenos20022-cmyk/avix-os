@@ -1,6 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=Терминал
-Exec=xfce4-terminal
-Icon=org.xfce.terminalemulator
-Terminal=false

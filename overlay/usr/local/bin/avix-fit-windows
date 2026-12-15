@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""AVIX: окна не бывают больше экрана.
+
+Программы запоминают размер окна. После смены разрешения (например, при подключении
+через RustDesk с ноутбука с меньшим экраном) окно открывается выше экрана, и его кнопки
+оказываются под краем: так было с окном выбора папки. Эта служба следит за новыми окнами
+и за сменой разрешения и уменьшает окна, которые не помещаются в рабочую область,
+ставя их по центру. Окна, которые помещаются, но после смены разрешения оказались за краем
+(заголовок под панелью, кнопку «Закрыть» не достать), сдвигает обратно в рабочую область.
+Развёрнутые и полноэкранные окна не трогает.
+Нужен только python3-xlib; в простое процесс спит в ожидании событий X.
+"""
+import select
+import sys
+import time
+
+from Xlib import X, Xatom, display, error
+from Xlib.protocol import event
+
+d = display.Display()
+root = d.screen().root
+A = {n: d.intern_atom(n) for n in (
+    "_NET_CLIENT_LIST", "_NET_WORKAREA", "_NET_CURRENT_DESKTOP", "_NET_FRAME_EXTENTS",
+    "_NET_WM_STATE", "_NET_WM_STATE_MAXIMIZED_VERT", "_NET_WM_STATE_FULLSCREEN",
+    "_NET_WM_WINDOW_TYPE", "_NET_WM_WINDOW_TYPE_NORMAL", "_NET_WM_WINDOW_TYPE_DIALOG",
+    "_NET_MOVERESIZE_WINDOW", "_GTK_FRAME_EXTENTS")}
+MARGIN = 8
+
+
+def prop(win, name, kind=Xatom.CARDINAL):
+    try:
+        p = win.get_full_property(A[name], kind if kind else X.AnyPropertyType)
+        return list(p.value) if p else []
+    except error.XError:
+        return []
+
+
+def workarea():
+    wa = prop(root, "_NET_WORKAREA")
+    cur = (prop(root, "_NET_CURRENT_DESKTOP") or [0])[0]
+    if len(wa) >= 4 * (cur + 1):
+        return wa[4 * cur: 4 * cur + 4]
+    g = root.get_geometry()
+    return [0, 0, g.width, g.height]
+
+
+def clients():
+    return prop(root, "_NET_CLIENT_LIST", Xatom.WINDOW)
+
+
+def fit(wid):
+    win = d.create_resource_object("window", wid)
+    try:
+        types = prop(win, "_NET_WM_WINDOW_TYPE", Xatom.ATOM)
+        if types and not ({A["_NET_WM_WINDOW_TYPE_NORMAL"], A["_NET_WM_WINDOW_TYPE_DIALOG"]} & set(types)):
+            return            # док, панели, часы на рабочем столе и т. п.
+        state = set(prop(win, "_NET_WM_STATE", Xatom.ATOM))
+        if {A["_NET_WM_STATE_MAXIMIZED_VERT"], A["_NET_WM_STATE_FULLSCREEN"]} & state:
+            return
+        g = win.get_geometry()
+        # рамка, которую рисует оконный менеджер (заголовок с кнопками)
+        left, right, top, bottom = (prop(win, "_NET_FRAME_EXTENTS") + [0, 0, 0, 0])[:4]
+        # прозрачная тень вокруг окна, которое рисует свою рамку само (GTK, CSD): её не видно,
+        # и за краем экрана она может быть — считать её частью окна нельзя, иначе окно
+        # «прыгает» на ширину тени (было: Mousepad сдвигался на 61 px через 0,4 с после открытия)
+        gl, gr, gt, gb = (prop(win, "_GTK_FRAME_EXTENTS") + [0, 0, 0, 0])[:4]
+    except error.XError:
+        return
+    wx, wy, ww, wh = workarea()
+    vw, vh = g.width - gl - gr, g.height - gt - gb          # видимая часть окна
+    max_w = ww - left - right - 2 * MARGIN
+    max_h = wh - top - bottom - 2 * MARGIN
+    if vw <= max_w and vh <= max_h:
+        # размер подходит, но после смены разрешения окно может остаться за краем экрана
+        # (заголовок с кнопками под верхней панелью или выше экрана): вернуть его в рабочую область
+        try:
+            pos = root.translate_coords(win, 0, 0)
+        except error.XError:
+            return
+        fx, fy = pos.x + gl - left, pos.y + gt - top       # левый верхний угол видимой части с рамкой
+        fw, fh = vw + left + right, vh + top + bottom
+        x = min(max(fx, wx), wx + ww - fw)
+        y = min(max(fy, wy), wy + wh - fh)
+        if (x, y) == (fx, fy):
+            return
+        nw, nh = g.width, g.height
+    else:
+        nvw, nvh = min(vw, max_w), min(vh, max_h)
+        x = wx + (ww - nvw - left - right) // 2
+        y = wy + (wh - nvh - top - bottom) // 2
+        nw, nh = nvw + gl + gr, nvh + gt + gb
+    # _NET_MOVERESIZE_WINDOW: гравитация NorthWest, заданы x, y, ширина, высота; источник — «пейджер».
+    # Координаты — угол рамки, а у окна с тенью — угол самого окна вместе с тенью.
+    flags = 1 | (0xF << 8) | (2 << 12)
+    ev = event.ClientMessage(window=win, client_type=A["_NET_MOVERESIZE_WINDOW"],
+                             data=(32, [flags, x - gl, y - gt, nw, nh]))
+    root.send_event(ev, event_mask=X.SubstructureRedirectMask | X.SubstructureNotifyMask)
+    d.flush()
+
+
+def fit_all():
+    for wid in clients():
+        fit(wid)
+
+
+def main():
+    root.change_attributes(event_mask=X.PropertyChangeMask | X.StructureNotifyMask)
+    known = set(clients())
+    fit_all()
+    pending, due = set(), 0.0
+    while True:
+        # окно сообщает размер не сразу после появления: проверяем с небольшой задержкой
+        timeout = max(0.0, due - time.monotonic()) if pending else None
+        if timeout is None:
+            ev = d.next_event()
+        else:
+            if d.pending_events() == 0:
+                r, _, _ = select.select([d.fileno()], [], [], timeout)
+                if not r:
+                    for wid in list(pending):
+                        fit(wid)
+                    pending.clear()
+                    continue
+            ev = d.next_event()
+        if ev.type == X.PropertyNotify and ev.atom in (A["_NET_CLIENT_LIST"], A["_NET_WORKAREA"]):
+            now = set(clients())
+            new = now - known
+            known = now
+            if ev.atom == A["_NET_WORKAREA"]:
+                new = now          # сменилось разрешение или панели: проверить все окна
+            if new:
+                pending |= new
+                due = time.monotonic() + 0.4
+        elif ev.type == X.ConfigureNotify and ev.window == root:
+            pending |= set(clients())
+            due = time.monotonic() + 0.8
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit(0)

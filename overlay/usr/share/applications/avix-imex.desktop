@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=IMEX
+GenericName=Мессенджер
+Comment=Сообщения, аудио- и видеозвонки
+Exec=/usr/local/bin/avix-imex
+Icon=imex
+Terminal=false
+StartupNotify=true
+StartupWMClass=imex
+Categories=Network;InstantMessaging;Chat;
+Keywords=imex;imax;мессенджер;чат;звонки;messenger;chat;

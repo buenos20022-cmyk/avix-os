@@ -1,0 +1,247 @@
+#!/usr/bin/env python3
+"""Удалённый доступ AVIX OS: окно в «Настройки → Система».
+
+- AVIX Connect — подключение по номеру (для компьютера за домашним роутером);
+- удалённый рабочий стол (RDP) — вход по IP-адресу из Windows App или
+  «Подключения к удалённому рабочему столу»; при удалённом входе после обычного
+  пароля спрашивается облачный пароль;
+- облачный пароль — второй пароль только для удалённого входа.
+
+Если компьютером удалённо не пользуются, оба переключателя можно выключить.
+Изменения делает /usr/local/sbin/avix-remote-access через pkexec (спросит пароль).
+"""
+import subprocess
+
+HELPER = "/usr/local/sbin/avix-remote-access"
+
+
+def status():
+    try:
+        out = subprocess.run([HELPER, "status"], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        out = ""
+    return dict(p.split("=", 1) for p in out.split() if "=" in p)
+
+
+def addresses():
+    try:
+        out = subprocess.run(["hostname", "-I"], capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    res = []
+    for a in out.split():
+        if a.startswith(("172.17.", "fe80:", "169.254.")) or ":" in a:
+            continue
+        res.append(a)
+    return res
+
+
+def main():
+    import gi
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gio, GLib, Gtk
+
+    st = status()
+    win = Gtk.Window(title="Удалённый доступ")
+    win.set_icon_name("preferences-system-network")
+    win.set_border_width(18)
+    win.set_resizable(False)
+    win.set_position(Gtk.WindowPosition.CENTER)
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+
+    head = Gtk.Label(xalign=0)
+    head.set_markup("<b>Удалённый доступ</b>\nКак к этому компьютеру можно подключиться по сети.")
+    box.pack_start(head, False, False, 0)
+
+    def run_helper(args, on_done, stdin_text=None):
+        """pkexec в фоне: окно не замирает, пока система спрашивает пароль."""
+        flags = Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE
+        if stdin_text is not None:
+            flags |= Gio.SubprocessFlags.STDIN_PIPE
+        try:
+            proc = Gio.Subprocess.new(["pkexec", HELPER] + args, flags)
+        except GLib.Error as e:
+            on_done(False, str(e))
+            return
+
+        def done(p, res):
+            try:
+                _ok, _out, errtext = p.communicate_utf8_finish(res)
+            except GLib.Error as e:
+                on_done(False, str(e))
+                return
+            code = p.get_exit_status()
+            # 126/127 — пароль не ввели или отменили окно
+            on_done(code == 0, "" if code in (0, 126, 127) else (errtext or "").strip())
+        proc.communicate_utf8_async(stdin_text, None, done)
+
+    def error(text):
+        if not text:
+            return
+        d = Gtk.MessageDialog(transient_for=win, modal=True, message_type=Gtk.MessageType.ERROR,
+                              buttons=Gtk.ButtonsType.OK, text="Не получилось")
+        d.format_secondary_text(text.replace("avix-remote-access: ", ""))
+        d.run()
+        d.destroy()
+
+    def switch_row(text, note_markup):
+        row = Gtk.Box(spacing=12)
+        labels = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        t = Gtk.Label(xalign=0)
+        t.set_markup(f"<b>{text}</b>")
+        n = Gtk.Label(xalign=0)
+        n.set_markup(note_markup)
+        n.set_line_wrap(True)
+        n.set_max_width_chars(54)
+        n.get_style_context().add_class("dim-label")
+        labels.pack_start(t, False, False, 0)
+        labels.pack_start(n, False, False, 0)
+        sw = Gtk.Switch(valign=Gtk.Align.START)
+        row.pack_start(labels, True, True, 0)
+        row.pack_end(sw, False, False, 0)
+        box.pack_start(row, False, False, 0)
+        return sw
+
+    # --- AVIX Connect
+    sw_connect = switch_row("Подключение по номеру (AVIX Connect)",
+                            "Номер и пароль — в программе AVIX Connect. Работает и за домашним "
+                            "роутером, без внешнего IP-адреса.")
+    sw_connect.set_active(st.get("connect") == "on")
+
+    # --- RDP
+    ips = addresses()
+    where = ", ".join(ips) if ips else "нет сети"
+    sw_rdp = switch_row("Удалённый рабочий стол (RDP)",
+                        "Вход по IP-адресу из Windows App (Mac) или «Подключения к удалённому "
+                        "рабочему столу» (Windows): адрес, имя пользователя и пароль, затем "
+                        f"облачный пароль.\nАдрес этого компьютера: <b>{GLib.markup_escape_text(where)}</b>. "
+                        "Из интернета — если у компьютера внешний IP (как у VPS) или на роутере "
+                        "открыт порт 3389.")
+    sw_rdp.set_active(st.get("rdp") == "on")
+
+    box.pack_start(Gtk.Separator(), False, False, 2)
+
+    # --- облачный пароль
+    cloud_row = Gtk.Box(spacing=12)
+    cloud_labels = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+    ct = Gtk.Label(xalign=0)
+    ct.set_markup("<b>Облачный пароль</b>")
+    cloud_note = Gtk.Label(xalign=0)
+    cloud_note.set_line_wrap(True)
+    cloud_note.set_max_width_chars(54)
+    cloud_note.get_style_context().add_class("dim-label")
+    cloud_labels.pack_start(ct, False, False, 0)
+    cloud_labels.pack_start(cloud_note, False, False, 0)
+    cloud_btn = Gtk.Button(valign=Gtk.Align.START)
+    cloud_row.pack_start(cloud_labels, True, True, 0)
+    cloud_row.pack_end(cloud_btn, False, False, 0)
+    box.pack_start(cloud_row, False, False, 0)
+
+    state = {"cloud": st.get("cloud") == "set", "busy": False}
+
+    def show_cloud():
+        if state["cloud"]:
+            cloud_note.set_text("Задан. Его спросят при удалённом входе после обычного пароля. "
+                                "За самим компьютером вход обычный.")
+            cloud_btn.set_label("Сменить…")
+        else:
+            cloud_note.set_text("Не задан. Нужен для удалённого рабочего стола: второй пароль "
+                                "только для входа по сети.")
+            cloud_btn.set_label("Задать…")
+    show_cloud()
+
+    def ask_cloud(then=None):
+        d = Gtk.Dialog(title="Облачный пароль", transient_for=win, modal=True)
+        d.add_button("Отмена", Gtk.ResponseType.CANCEL)
+        ok = d.add_button("Сохранить", Gtk.ResponseType.OK)
+        ok.get_style_context().add_class("suggested-action")
+        d.set_default_response(Gtk.ResponseType.OK)
+        area = d.get_content_area()
+        area.set_spacing(10)
+        area.set_border_width(14)
+        info = Gtk.Label(xalign=0)
+        info.set_line_wrap(True)
+        info.set_max_width_chars(46)
+        info.set_text("Не короче 8 символов и не такой, как пароль входа в систему. "
+                      "Его спросят только при удалённом входе.")
+        area.pack_start(info, False, False, 0)
+        e1 = Gtk.Entry(visibility=False, placeholder_text="Облачный пароль")
+        e2 = Gtk.Entry(visibility=False, placeholder_text="Ещё раз", activates_default=True)
+        area.pack_start(e1, False, False, 0)
+        area.pack_start(e2, False, False, 0)
+        msg = Gtk.Label(xalign=0)
+        area.pack_start(msg, False, False, 0)
+        d.show_all()
+        while True:
+            if d.run() != Gtk.ResponseType.OK:
+                d.destroy()
+                return
+            p1, p2 = e1.get_text(), e2.get_text()
+            if len(p1) < 8:
+                msg.set_markup("<span foreground='#d93025'>Нужно не меньше 8 символов.</span>")
+            elif p1 != p2:
+                msg.set_markup("<span foreground='#d93025'>Пароли не совпадают.</span>")
+            else:
+                break
+        d.destroy()
+
+        def saved(ok, text):
+            if ok:
+                state["cloud"] = True
+                show_cloud()
+                if then:
+                    then()
+            else:
+                error(text)
+        run_helper(["cloud-set"], saved, p1 + "\n")
+
+    cloud_btn.connect("clicked", lambda *_: ask_cloud())
+
+    def toggle(sw, what):
+        if state["busy"]:
+            return
+        on = sw.get_active()
+
+        def done(ok, text):
+            # показываем, что получилось на самом деле (пароль могли не ввести)
+            state["busy"] = True
+            sw.set_active(status().get(what) == "on")
+            state["busy"] = False
+            if not ok:
+                error(text)
+
+        if what == "rdp" and on and not state["cloud"]:
+            # без облачного пароля RDP не включаем: сначала задать его
+            state["busy"] = True
+            sw.set_active(False)
+            state["busy"] = False
+
+            def then():
+                state["busy"] = True
+                sw.set_active(True)
+                run_helper(["rdp", "on"], done)
+            ask_cloud(then)
+            return
+        state["busy"] = True
+        run_helper([what, "on" if on else "off"], done)
+
+    sw_connect.connect("notify::active", lambda s, _p: toggle(s, "connect"))
+    sw_rdp.connect("notify::active", lambda s, _p: toggle(s, "rdp"))
+
+    tip = Gtk.Label(xalign=0)
+    tip.set_line_wrap(True)
+    tip.set_max_width_chars(60)
+    tip.get_style_context().add_class("dim-label")
+    tip.set_text("Если к компьютеру не подключаются по сети, выключите оба переключателя: "
+                 "тогда удалённо войти в него нельзя совсем. Подбор пароля RDP блокируется "
+                 "автоматически (fail2ban).")
+    box.pack_start(tip, False, False, 4)
+
+    win.add(box)
+    win.connect("destroy", Gtk.main_quit)
+    win.show_all()
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

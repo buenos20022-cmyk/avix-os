@@ -1,6 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=Файлы
-Exec=thunar %F
-Icon=org.xfce.thunar
-Terminal=false

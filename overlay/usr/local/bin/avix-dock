@@ -1,0 +1,118 @@
+#!/bin/bash
+# Док AVIX (Plank) внизу экрана, как в macOS: значки увеличиваются под курсором.
+# При первом входе раскладывает значки программ и включает тему AVIX, затем запускает док.
+# Имена ярлыков у программ бывают разные, поэтому для каждого места проверяется несколько.
+DOCK=net.launchpad.plank.dock.settings:/net/launchpad/plank/docks/dock1/
+DIR="$HOME/.config/plank/dock1/launchers"
+MARK="$HOME/.config/avix/dock-v1"
+set_dock() { gsettings set "$DOCK" "$1" "$2" 2>/dev/null || true; }
+
+if [ ! -e "$MARK" ]; then
+    mkdir -p "$DIR" "$(dirname "$MARK")"
+    items=()
+    add() {  # add ИМЯ ярлык.desktop [запасной.desktop ...]
+        local name="$1" c d
+        shift
+        for c in "$@"; do
+            for d in /usr/local/share/applications /usr/share/applications; do
+                if [ -f "$d/$c" ]; then
+                    printf '[PlankDockItemPreferences]\nLauncher=file://%s\n' "$d/$c" > "$DIR/$name.dockitem"
+                    items+=("'$name.dockitem'")
+                    return
+                fi
+            done
+        done
+    }
+    # живой режим (с флешки): первым в доке — «Установить AVIX OS»; в меню его нет
+    grep -qw 'boot=casper' /proc/cmdline 2>/dev/null && add install avix-installer.desktop
+    add apps      avix-apps.desktop
+    add files     thunar.desktop org.xfce.thunar.desktop Thunar.desktop
+    add browser   avix-browser.desktop
+    add codexmint avix-codex-mint.desktop
+    add imex      avix-imex.desktop
+    add writer    libreoffice-writer.desktop
+    add calc      libreoffice-calc.desktop
+    add photos    org.xfce.ristretto.desktop ristretto.desktop
+    add video     org.xfce.Parole.desktop org.xfce.parole.desktop parole.desktop
+    # ярлык самого GNOME Software: тогда открытое окно магазина не даёт второй значок в доке
+    add store     org.gnome.Software.desktop avix-store.desktop
+    add settings  xfce-settings-manager.desktop org.xfce.settings.manager.desktop
+    add terminal  xfce4-terminal.desktop org.xfce.terminal.desktop
+    printf '[PlankDockItemPreferences]\nLauncher=docklet://trash\n' > "$DIR/trash.dockitem"
+    items+=("'trash.dockitem'")
+    list="$(IFS=,; echo "${items[*]}")"
+    set_dock dock-items "[$list]"
+    set_dock theme "'AVIX'"
+    set_dock position "'bottom'"
+    set_dock alignment "'center'"
+    set_dock hide-mode "'none'"
+    set_dock icon-size 48
+    set_dock zoom-enabled true
+    set_dock zoom-percent 160
+    set_dock show-dock-item false
+    set_dock lock-items false
+    touch "$MARK"
+fi
+
+# облегчённый режим: без увеличения значков
+if [ -e "$HOME/.config/avix/lite-mode" ]; then
+    set_dock zoom-enabled false
+fi
+
+# Plank не замечает смену разрешения (новый монитор, VirtualBox, удалённый доступ, noVNC)
+# и остаётся там, где был: посреди экрана или за его краем. Даже если размер вернулся
+# прежним (A→B→A), док успевает сдвинуться. Поэтому после каждой смены экрана проверяем,
+# стоит ли док у нижнего края, и если нет — перезапускаем его. Без xev — просто запуск.
+command -v xev >/dev/null && command -v xwininfo >/dev/null || exec plank
+ME="$(id -u)"
+# Только доки этого экрана: у того же пользователя может быть второй сеанс (вход по RDP),
+# и его док трогать нельзя.
+my_planks() {
+    local p
+    for p in $(pgrep -x -u "$ME" plank); do
+        [ "$(awk '{print $3}' "/proc/$p/stat" 2>/dev/null)" = Z ] && continue
+        tr '\0' '\n' <"/proc/$p/environ" 2>/dev/null | grep -qxF "DISPLAY=$DISPLAY" && echo "$p"
+    done
+}
+plank_running() { [ -n "$(my_planks)" ]; }
+# Plank не завершается по SIGTERM, только по SIGINT; на крайний случай SIGKILL
+stop_plank() {
+    local p; p="$(my_planks)"; [ -n "$p" ] || return 0
+    kill -INT $p 2>/dev/null
+    for _ in 1 2 3 4 5 6; do plank_running || return 0; sleep 0.5; done
+    p="$(my_planks)"; [ -n "$p" ] && kill -KILL $p 2>/dev/null; sleep 0.5
+}
+# 0 — док у нижнего края или его окна ещё нет (запускается); 1 — док не на месте
+dock_ok() {
+    local sh id y h
+    sh="$(xwininfo -root | awk '/^ *Height:/ {print $2}')"
+    # окно дока — самое высокое из окон plank
+    id="$(xwininfo -root -tree | awk '/"plank"/ && match($0, /[0-9]+x[0-9]+[+-]/) {
+            split(substr($0, RSTART, RLENGTH - 1), g, "x"); if (g[2] > best) {best = g[2]; id = $1} }
+          END {print id}')"
+    [ -n "$id" ] && [ -n "$sh" ] || return 0
+    read -r y h < <(xwininfo -id "$id" | awk '/Absolute upper-left Y/ {y=$4} /^ *Height:/ {h=$2} END {print y, h}')
+    [ -n "$h" ] && [ "$h" -gt 40 ] || return 0
+    [ $((y + h)) -eq "$sh" ]
+}
+stop_plank   # если док уже запущен (повторный запуск скрипта), не плодим копии
+# Plank оставляет место над доком для прыжка значков, только если композитор уже работает.
+# Запущенный раньше picom, он делает окно впритык, и прыгающий значок обрезается сверху.
+# Поэтому ждём композитор (avix-compositor) до 8 секунд; в облегчённом режиме его не будет.
+if [ ! -e "$HOME/.config/avix/lite-mode" ]; then
+    for _ in $(seq 16); do
+        python3 -c 'from Xlib import display; d = display.Display(); o = d.get_selection_owner(d.intern_atom("_NET_WM_CM_S%d" % d.get_default_screen())); raise SystemExit(getattr(o, "id", o) == 0)' 2>/dev/null && break
+        sleep 0.5
+    done
+fi
+plank >/dev/null 2>&1 &
+trap 'stop_plank; exit 0' TERM INT HUP
+xev -root -event randr 2>/dev/null | while read -r line; do
+    case "$line" in *RRScreenChangeNotify*) ;; *) continue ;; esac
+    sleep 1.5   # разрешение часто меняется несколько раз подряд: ждём, пока устоится
+    dock_ok && continue
+    stop_plank
+    plank >/dev/null 2>&1 &
+    sleep 3     # даём доку встать на место, прежде чем проверять снова
+done
+wait

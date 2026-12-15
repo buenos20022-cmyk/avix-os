@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Приложения
+Comment=Все программы
+Exec=avix-apps-menu
+Icon=avix-apps
+Terminal=false
+NoDisplay=true
+StartupNotify=false

@@ -1,0 +1,37 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Codex Mint",
+  "mainBinaryName": "codex-mint",
+  "version": "1.0.0",
+  "identifier": "uk.glun.codexmint",
+  "build": {
+    "frontendDist": "dist"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["deb"],
+    "category": "Network",
+    "publisher": "AVIX OS",
+    "shortDescription": "Codex Mint: ИИ-разработчик",
+    "longDescription": "Окно Codex Mint (app.glun.uk) для AVIX OS.",
+    "icon": [
+      "icons/codex-mint/32x32.png",
+      "icons/codex-mint/128x128.png",
+      "icons/codex-mint/128x128@2x.png",
+      "icons/codex-mint/icon.png"
+    ],
+    "linux": {
+      "deb": {
+        "section": "net",
+        "depends": ["libayatana-appindicator3-1", "xdg-utils"]
+      }
+    }
+  }
+}

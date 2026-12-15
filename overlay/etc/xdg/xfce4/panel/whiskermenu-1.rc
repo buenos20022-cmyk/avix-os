@@ -4,4 +4,4 @@ show-button-title=false
 show-button-icon=true
 launcher-show-name=true
 launcher-show-description=false
-favorites=avix-browser.desktop,thunar.desktop,xfce4-terminal.desktop,mousepad.desktop,xfce-settings-manager.desktop
+favorites=avix-browser.desktop,avix-codex-mint.desktop,avix-imex.desktop,thunar.desktop,xfce4-terminal.desktop,libreoffice-writer.desktop,libreoffice-calc.desktop,mousepad.desktop,xfce-settings-manager.desktop

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Keyboard layout switch
+Name[ru]=Раскладка клавиатуры
+Comment=Switch layouts with Alt+Shift, Cmd+Space or Ctrl+Shift
+Comment[ru]=Переключение раскладки: Alt+Shift, Cmd+Пробел или Ctrl+Shift
+Exec=avix-keyboard
+Icon=preferences-desktop-keyboard
+Categories=Settings;DesktopSettings;X-XFCE-SettingsDialog;X-XFCE-PersonalSettings;
+Keywords=keyboard;layout;language;alt;shift;раскладка;язык;клавиатура;
+StartupNotify=false

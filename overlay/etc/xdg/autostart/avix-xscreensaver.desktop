@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=AVIX: хранитель экрана
+Exec=xscreensaver --no-splash
+NoDisplay=true
+OnlyShowIn=XFCE;

@@ -1,0 +1,12 @@
+#!/bin/sh
+# «Настройка рабочего стола…» в меню по правому щелчку открывает понятное окно AVIX «Обои».
+# Полные настройки Xfce: кнопка «Дополнительно…» в «Обоях» или xfdesktop-settings --xfce.
+# С любыми другими аргументами (например, --socket-id из «Диспетчера настроек») — окно Xfce.
+if [ "$1" = "--xfce" ]; then
+    shift
+    exec /usr/bin/xfdesktop-settings "$@"
+fi
+if [ $# -gt 0 ] || ! command -v avix-wallpaper >/dev/null 2>&1; then
+    exec /usr/bin/xfdesktop-settings "$@"
+fi
+exec avix-wallpaper

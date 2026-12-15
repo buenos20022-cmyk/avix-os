@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=AVIX: окна по размеру экрана
+Comment=Уменьшает окна, которые не помещаются на экран
+Exec=avix-fit-windows
+NoDisplay=true
+OnlyShowIn=XFCE;
+X-GNOME-Autostart-enabled=true

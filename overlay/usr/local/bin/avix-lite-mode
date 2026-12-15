@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""Облегчённый режим AVIX OS для слабых компьютеров.
+
+Включает или выключает: прозрачность и тени окон, увеличение значков в доке,
+анимированные заставки (вместо них чёрный экран), часы на рабочем столе.
+Без аргументов открывает окно с переключателем; avix-lite-mode on|off|status — из терминала.
+"""
+import os
+import re
+import subprocess
+import sys
+
+HOME = os.path.expanduser("~")
+MARK = os.path.join(HOME, ".config", "avix", "lite-mode")
+NOCLOCK = os.path.join(HOME, ".config", "avix", "no-clock")
+DOCK = "net.launchpad.plank.dock.settings:/net/launchpad/plank/docks/dock1/"
+XSS = os.path.join(HOME, ".xscreensaver")
+
+
+def run(*cmd):
+    try:
+        subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
+def touch(path, on):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    if on:
+        open(path, "a").close()
+    elif os.path.exists(path):
+        os.remove(path)
+
+
+def apply(lite):
+    touch(MARK, lite)
+    touch(NOCLOCK, lite)
+    # тени и анимации окон: в облегчённом режиме композитора нет, иначе работает picom (avix-compositor)
+    if lite:
+        run("/usr/local/bin/avix-compositor", "--stop")
+        run("xfconf-query", "-c", "xfwm4", "-p", "/general/use_compositing", "-n", "-t", "bool", "-s", "false")
+    else:
+        subprocess.Popen(["/usr/local/bin/avix-compositor"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+    run("gsettings", "set", DOCK, "zoom-enabled", "false" if lite else "true")
+    if os.path.exists(XSS):
+        with open(XSS, encoding="utf-8") as f:
+            text = f.read()
+        text = re.sub(r"(?m)^mode:\s*\S+", "mode:\t\t" + ("blank" if lite else "random"), text)
+        with open(XSS, "w", encoding="utf-8") as f:
+            f.write(text)
+    if lite:
+        run("pkill", "-u", str(os.getuid()), "-f", "/usr/share/avix/clock/avix_clock.py")
+    else:
+        subprocess.Popen(["/usr/local/bin/avix-clock", "--now"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+
+
+def window():
+    import gi
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gtk
+
+    win = Gtk.Window(title="Облегчённый режим")
+    win.set_icon_name("avix-lite-mode")
+    win.set_border_width(18)
+    win.set_resizable(False)
+    win.set_position(Gtk.WindowPosition.CENTER)
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+    row = Gtk.Box(spacing=24)
+    title = Gtk.Label(xalign=0)
+    title.set_markup("<b>Облегчённый режим</b>")
+    sw = Gtk.Switch(active=os.path.exists(MARK), valign=Gtk.Align.CENTER)
+    row.pack_start(title, True, True, 0)
+    row.pack_end(sw, False, False, 0)
+    info = Gtk.Label(xalign=0, wrap=True, max_width_chars=46)
+    info.set_text("Для слабых компьютеров: выключает прозрачность и тени окон, увеличение "
+                  "значков в доке, анимированные заставки и часы на рабочем столе. "
+                  "Внешний вид станет проще, система — отзывчивее.")
+    box.pack_start(row, False, False, 0)
+    box.pack_start(info, False, False, 0)
+    win.add(box)
+    sw.connect("notify::active", lambda s, _p: apply(s.get_active()))
+    win.connect("destroy", Gtk.main_quit)
+    win.show_all()
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    arg = sys.argv[1] if len(sys.argv) > 1 else ""
+    if arg in ("on", "off"):
+        apply(arg == "on")
+    elif arg == "status":
+        print("on" if os.path.exists(MARK) else "off")
+    else:
+        window()

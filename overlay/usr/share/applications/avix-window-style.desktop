@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Window style
+Name[ru]=Вид окон
+Comment=Window buttons like macOS or Windows
+Comment[ru]=Кнопки окон как в macOS или как в Windows
+Exec=avix-window-style
+Icon=preferences-desktop-theme
+Categories=Settings;DesktopSettings;X-XFCE-SettingsDialog;X-XFCE-PersonalSettings;
+Keywords=window;buttons;theme;macos;windows;окна;кнопки;тема;
+StartupNotify=false

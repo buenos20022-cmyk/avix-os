@@ -1,0 +1,30 @@
+--- libxrdp/xrdp_sec.c.orig	2026-12-15 04:20:31.822846820 +0000
++++ libxrdp/xrdp_sec.c	2026-12-15 04:20:31.898845643 +0000
+@@ -2114,11 +2114,27 @@
+     LOG_DEVEL(LOG_LEVEL_TRACE, "Received [MS-RDPBCGR] TS_UD_CS_CORE "
+               "<Optional Field> earlyCapabilityFlags 0x%4.4x",
+               earlyCapabilityFlags);
++    LOG(LOG_LEVEL_INFO, "Client colour depth: highColorDepth %d, "
++        "supportedColorDepths 0x%4.4x, earlyCapabilityFlags 0x%4.4x",
++        highColorDepth, supportedColorDepths, earlyCapabilityFlags);
+     if ((earlyCapabilityFlags & RNS_UD_CS_WANT_32BPP_SESSION)
+             && (supportedColorDepths & RNS_UD_32BPP_SUPPORT))
+     {
+         client_info->bpp = 32;
+     }
++    /* AVIX: the graphics pipeline always works in 32 bpp ([MS-RDPEGFX]). Some
++     * clients (Windows App for macOS) ask for GFX and list 32 bpp as supported
++     * but do not set WANT_32BPP_SESSION; use 32 bpp for them instead of
++     * silently falling back to the legacy bitmap path. Same fix as
++     * gnome-remote-desktop "Fix invalid colour depth, when codecs or GFX is
++     * advertised" (2022). */
++    else if ((earlyCapabilityFlags & RNS_UD_CS_SUPPORT_DYNVC_GFX_PROTOCOL)
++             && (supportedColorDepths & RNS_UD_32BPP_SUPPORT))
++    {
++        LOG(LOG_LEVEL_INFO, "Client asks for GFX without WANT_32BPP_SESSION; "
++            "using 32 bpp");
++        client_info->bpp = 32;
++    }
+ #ifdef XRDP_RFXCODEC
+     if (earlyCapabilityFlags & RNS_UD_CS_SUPPORT_DYNVC_GFX_PROTOCOL)
+     {

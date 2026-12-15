@@ -1,0 +1,4 @@
+#!/bin/sh
+# Хранители экрана AVIX («Волны», «Матрица») для xscreensaver. Работают на Qt из AVIX Браузера.
+export QT_QPA_PLATFORM=xcb
+exec /opt/avix-browser/venv/bin/python3 -I /usr/share/avix/screensaver/avix_saver.py "$@"

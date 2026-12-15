@@ -5,7 +5,7 @@
     <property name="XkbLayout" type="string" value="us,ru"/>
     <property name="XkbVariant" type="string" value=","/>
     <property name="XkbOptions" type="empty">
-      <property name="Group" type="string" value="grp:win_space_toggle"/>
+      <property name="Group" type="string" value="grp:alt_shift_toggle,grp:win_space_toggle"/>
     </property>
   </property>
 </channel>

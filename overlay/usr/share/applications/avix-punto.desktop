@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=AVIX Punto
+Comment=Automatic RU/EN keyboard layout switching
+Comment[ru]=Автоматическое переключение раскладки: «ghbdtn» → «привет»
+Exec=avix-punto --force
+Icon=/usr/share/avix/punto/on.svg
+Categories=Settings;DesktopSettings;X-XFCE-SettingsDialog;X-XFCE-PersonalSettings;
+Keywords=punto;layout;keyboard;раскладка;пунто;переключатель;
+StartupNotify=false

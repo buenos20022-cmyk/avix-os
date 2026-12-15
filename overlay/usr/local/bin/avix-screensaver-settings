@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+"""Заставка AVIX OS: какую показывать и через сколько минут.
+
+Простое окно вместо английской программы xscreensaver-settings. Меняет ~/.xscreensaver
+(xscreensaver перечитывает файл сам) и сразу применяет. «Посмотреть» включает заставку
+на весь экран, выйти — движение мыши или любая клавиша.
+Из терминала: avix-screensaver-settings status
+"""
+import os
+import re
+import subprocess
+import sys
+
+XSS = os.path.expanduser("~/.xscreensaver")
+SKEL = "/etc/skel/.xscreensaver"
+# (ключ, подпись, mode в xscreensaver, номер заставки в списке programs)
+CHOICES = [
+    ("waves", "Волны", "one", 0),
+    ("matrix", "Матрица", "one", 1),
+    ("random", "По очереди", "random", None),
+    ("blank", "Просто чёрный экран", "blank", None),
+    ("off", "Не включать", "off", None),
+]
+DELAYS = [1, 3, 5, 10, 15, 30, 60]
+
+
+def read():
+    if not os.path.exists(XSS) and os.path.exists(SKEL):
+        with open(SKEL, encoding="utf-8") as f, open(XSS, "w", encoding="utf-8") as o:
+            o.write(f.read())
+    try:
+        with open(XSS, encoding="utf-8") as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+def value(text, key, default=""):
+    m = re.search(rf"(?m)^{key}:\s*(.*)$", text)
+    return m.group(1).strip() if m else default
+
+
+def setval(text, key, val):
+    line = f"{key}:\t\t{val}"
+    if re.search(rf"(?m)^{key}:", text):
+        return re.sub(rf"(?m)^{key}:.*$", line, text)
+    return line + "\n" + text
+
+
+def current():
+    text = read()
+    mode, sel = value(text, "mode", "random"), value(text, "selected", "0")
+    key = "random"
+    for k, _, m, n in CHOICES:
+        if m == mode and (n is None or str(n) == sel):
+            key = k
+    t = value(text, "timeout", "0:10:00").split(":")
+    try:
+        minutes = int(t[0]) * 60 + int(t[1])
+    except (ValueError, IndexError):
+        minutes = 10
+    return key, minutes, value(text, "lock", "False") == "True"
+
+
+def apply(key, minutes, lock):
+    text = read()
+    _, _, mode, n = next(c for c in CHOICES if c[0] == key)
+    text = setval(text, "mode", mode)
+    if n is not None:
+        text = setval(text, "selected", str(n))
+    hm = f"{minutes // 60}:{minutes % 60:02d}:00"
+    text = setval(text, "timeout", hm)
+    text = setval(text, "cycle", "0:10:00")
+    text = setval(text, "lock", "True" if lock else "False")
+    with open(XSS, "w", encoding="utf-8") as f:
+        f.write(text)
+    # xscreensaver замечает изменение файла сам; «-restart» — на случай, если он не запущен
+    if subprocess.run(["pgrep", "-u", str(os.getuid()), "-x", "xscreensaver"],
+                      stdout=subprocess.DEVNULL).returncode != 0:
+        subprocess.Popen(["xscreensaver", "--no-splash"], stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+def preview():
+    subprocess.Popen(["xscreensaver-command", "-activate"], stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL)
+
+
+def window():
+    import gi
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import GLib, Gtk
+
+    key, minutes, lock = current()
+    state = {"key": key, "min": minutes if minutes in DELAYS else 10, "lock": lock}
+
+    win = Gtk.Window(title="Заставка")
+    win.set_icon_name("preferences-desktop-screensaver")
+    win.set_border_width(18)
+    win.set_resizable(False)
+    win.set_position(Gtk.WindowPosition.CENTER)
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+
+    head = Gtk.Label(xalign=0)
+    head.set_markup("<b>Заставка</b>\nПоявляется, когда компьютер долго не трогают. "
+                    "Меняется сразу.")
+    box.pack_start(head, False, False, 0)
+
+    group = None
+    radios = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+    for k, label, _, _ in CHOICES:
+        rb = Gtk.RadioButton.new_with_label_from_widget(group, label)
+        group = group or rb
+        rb.set_active(k == state["key"])
+        rb.connect("toggled", lambda b, k=k: b.get_active() and changed(key=k))
+        radios.pack_start(rb, False, False, 0)
+    box.pack_start(radios, False, False, 0)
+
+    row = Gtk.Box(spacing=8)
+    row.pack_start(Gtk.Label(label="Включать через"), False, False, 0)
+    combo = Gtk.ComboBoxText()
+    for m in DELAYS:
+        combo.append(str(m), f"{m} мин" if m < 60 else "1 час")
+    combo.set_active_id(str(state["min"]))
+    combo.connect("changed", lambda c: changed(min=int(c.get_active_id())))
+    row.pack_start(combo, False, False, 0)
+    box.pack_start(row, False, False, 0)
+
+    chk = Gtk.CheckButton(label="После заставки спрашивать пароль")
+    chk.set_active(state["lock"])
+    chk.connect("toggled", lambda c: changed(lock=c.get_active()))
+    box.pack_start(chk, False, False, 0)
+
+    btns = Gtk.Box(spacing=8)
+    show = Gtk.Button(label="Посмотреть")
+    show.connect("clicked", lambda *_: GLib.timeout_add(400, lambda: (preview(), False)[1]))
+    btns.pack_end(show, False, False, 0)
+    box.pack_start(btns, False, False, 6)
+
+    def changed(**kw):
+        state.update(kw)
+        off = state["key"] == "off"
+        combo.set_sensitive(not off)
+        chk.set_sensitive(not off)
+        show.set_sensitive(state["key"] not in ("off",))
+        apply(state["key"], state["min"], state["lock"])
+
+    changed()
+    win.add(box)
+    win.connect("destroy", Gtk.main_quit)
+    win.show_all()
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "status":
+        k, m, lk = current()
+        print(f"{k} {m} мин, пароль: {'да' if lk else 'нет'}")
+    else:
+        window()

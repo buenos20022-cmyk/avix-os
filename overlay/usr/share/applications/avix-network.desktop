@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Сеть
+Name[en]=Network
+Comment=Проводная сеть, Wi-Fi, VPN; свой IP-адрес, шлюз и DNS для серверов
+Comment[en]=Wired, Wi-Fi, VPN; static IP, gateway and DNS
+Exec=nm-connection-editor
+Icon=preferences-system-network
+Terminal=false
+Categories=Settings;X-XFCE-SettingsDialog;X-XFCE-SystemSettings;
+Keywords=сеть;интернет;ip;dns;шлюз;wifi;vpn;network;
+StartupNotify=true

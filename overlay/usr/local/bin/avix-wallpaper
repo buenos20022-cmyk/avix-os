@@ -1,0 +1,335 @@
+#!/usr/bin/env python3
+"""«Обои» AVIX OS: простой выбор фона рабочего стола.
+
+Показывает обои AVIX, картинки из папки «Изображения» и добавленные вручную фото.
+Щелчок по картинке сразу ставит её фоном на всех мониторах и рабочих местах.
+Из терминала: avix-wallpaper ПУТЬ_К_КАРТИНКЕ — поставить фон без окна.
+Полные настройки Xfce — кнопка «Дополнительно…» (xfdesktop-settings --xfce).
+"""
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import threading
+
+SYSTEM_DIRS = ["/usr/share/backgrounds/avix"]
+EXTS = (".jpg", ".jpeg", ".png", ".webp", ".bmp", ".svg")
+CONF = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "avix", "wallpapers.json")
+CACHE = os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache")), "avix", "wallpaper-thumbs")
+THUMB_W, THUMB_H = 224, 140
+STYLES = [("Заполнить экран", 5), ("Вписать целиком", 4), ("Растянуть", 3), ("По центру", 1), ("Плиткой", 2)]
+WORKSPACES = 4
+
+
+def run(*args):
+    try:
+        return subprocess.run(list(args), capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def load_conf():
+    try:
+        with open(CONF, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_conf(data):
+    os.makedirs(os.path.dirname(CONF), exist_ok=True)
+    tmp = CONF + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, CONF)
+
+
+def pictures_dir():
+    out = run("xdg-user-dir", "PICTURES").strip()
+    return out if out and out != os.path.expanduser("~") else os.path.expanduser("~/Изображения")
+
+
+def list_images():
+    seen, items = set(), []
+
+    def add(path, group):
+        path = os.path.realpath(path)
+        if path not in seen and os.path.isfile(path) and path.lower().endswith(EXTS):
+            seen.add(path)
+            items.append((path, group))
+
+    for d in SYSTEM_DIRS:
+        for name in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+            add(os.path.join(d, name), "AVIX")
+    for p in load_conf().get("added", []):
+        add(p, "Мои фото")
+    pics = pictures_dir()
+    if os.path.isdir(pics):
+        for name in sorted(os.listdir(pics)):
+            add(os.path.join(pics, name), "Мои фото")
+    return items
+
+
+def monitors():
+    names = set()
+    for line in run("xrandr", "--listmonitors").splitlines()[1:]:
+        parts = line.split()
+        if parts:
+            names.add(parts[-1])
+    return names
+
+
+def current_image():
+    for m in monitors():
+        v = run("xfconf-query", "-c", "xfce4-desktop", "-p",
+                f"/backdrop/screen0/monitor{m}/workspace0/last-image").strip()
+        if v:
+            return v
+    return ""
+
+
+def current_style():
+    for m in monitors():
+        v = run("xfconf-query", "-c", "xfce4-desktop", "-p",
+                f"/backdrop/screen0/monitor{m}/workspace0/image-style").strip()
+        if v.isdigit():
+            return int(v)
+    return 5
+
+
+def apply(path, style=None):
+    """Фон на всех мониторах и рабочих местах: и тех, что уже есть в настройках, и текущих."""
+    # сначала видимые мониторы (фон меняется сразу), потом остальные записи из настроек
+    now = [f"/backdrop/screen0/monitor{m}/workspace{w}" for m in sorted(monitors()) for w in range(WORKSPACES)]
+    rest = set()
+    for line in run("xfconf-query", "-c", "xfce4-desktop", "-l").splitlines():
+        if line.endswith("/last-image"):
+            rest.add(line[: -len("/last-image")])
+    for m in ("screen", "Default"):
+        rest.update(f"/backdrop/screen0/monitor{m}/workspace{w}" for w in range(WORKSPACES))
+    props = now + sorted(rest - set(now))
+    if style is None:
+        style = current_style()
+    for base in props:
+        q = ["xfconf-query", "-c", "xfce4-desktop", "-n"]
+        run(*q, "-p", base + "/last-image", "-t", "string", "-s", path)
+        run(*q, "-p", base + "/color-style", "-t", "int", "-s", "0")
+        run(*q, "-p", base + "/image-style", "-t", "int", "-s", str(style))
+    run("xfconf-query", "-c", "xfce4-desktop", "-n", "-p", "/backdrop/single-workspace-mode",
+        "-t", "bool", "-s", "true")
+
+
+def thumb_path(path):
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    key = hashlib.sha1(f"{path}|{st.st_mtime_ns}|{st.st_size}".encode()).hexdigest()
+    return os.path.join(CACHE, key + ".png")
+
+
+def window():
+    import gi
+    gi.require_version("Gtk", "3.0")
+    gi.require_version("GdkPixbuf", "2.0")
+    from gi.repository import GdkPixbuf, GLib, Gtk, Gdk
+
+    css = Gtk.CssProvider()
+    css.load_from_data(b"""
+        .wp-card { border-radius: 12px; padding: 4px; border: 3px solid transparent; }
+        .wp-card:hover { background: alpha(#6a4be0, 0.10); }
+        .wp-current { border-color: #6a4be0; }
+        .wp-title { font-size: 15pt; font-weight: bold; }
+        .wp-group { font-weight: bold; color: #555a75; margin-top: 6px; }
+    """)
+    Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), css,
+                                             Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+    win = Gtk.Window(title="Обои")
+    win.set_icon_name("preferences-desktop-wallpaper")
+    win.set_default_size(820, 600)
+    win.set_position(Gtk.WindowPosition.CENTER)
+    win.connect("destroy", Gtk.main_quit)
+
+    root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+    root.set_border_width(16)
+    win.add(root)
+
+    head = Gtk.Box(spacing=10)
+    title = Gtk.Label(label="Обои рабочего стола", xalign=0)
+    title.get_style_context().add_class("wp-title")
+    head.pack_start(title, True, True, 0)
+    style_box = Gtk.ComboBoxText()
+    for name, value in STYLES:
+        style_box.append(str(value), name)
+    style_box.set_active_id(str(current_style()))
+    head.pack_start(Gtk.Label(label="Как показывать:"), False, False, 0)
+    head.pack_start(style_box, False, False, 0)
+    root.pack_start(head, False, False, 0)
+
+    scroll = Gtk.ScrolledWindow()
+    scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+    content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+    scroll.add(content)
+    root.pack_start(scroll, True, True, 0)
+
+    bottom = Gtk.Box(spacing=8)
+    add_btn = Gtk.Button(label="Добавить своё фото…")
+    add_btn.get_style_context().add_class("suggested-action")
+    more_btn = Gtk.Button(label="Дополнительно…")
+    more_btn.set_tooltip_text("Все настройки рабочего стола Xfce")
+    close_btn = Gtk.Button(label="Готово")
+    bottom.pack_start(add_btn, False, False, 0)
+    bottom.pack_end(close_btn, False, False, 0)
+    bottom.pack_end(more_btn, False, False, 0)
+    root.pack_start(bottom, False, False, 0)
+
+    cards = {}
+    state = {"current": current_image()}
+
+    def mark_current():
+        for p, card in cards.items():
+            ctx = card.get_style_context()
+            (ctx.add_class if p == state["current"] else ctx.remove_class)("wp-current")
+
+    def choose(path):
+        state["current"] = path
+        mark_current()
+        style = int(style_box.get_active_id() or 5)
+        threading.Thread(target=apply, args=(path, style), daemon=True).start()
+
+    def set_thumb(image, pixbuf):
+        if pixbuf is not None:
+            image.set_from_pixbuf(pixbuf)
+        return False
+
+    def load_thumbs(jobs):
+        os.makedirs(CACHE, exist_ok=True)
+        for path, image in jobs:
+            pb = None
+            tp = thumb_path(path)
+            try:
+                if tp and os.path.exists(tp):
+                    pb = GdkPixbuf.Pixbuf.new_from_file(tp)
+                else:
+                    src = GdkPixbuf.Pixbuf.new_from_file_at_scale(path, THUMB_W * 2, THUMB_H * 2, True)
+                    # обрезать по центру до пропорций карточки
+                    sw, sh = src.get_width(), src.get_height()
+                    k = max(THUMB_W / sw, THUMB_H / sh)
+                    pb = src.scale_simple(max(THUMB_W, int(sw * k)), max(THUMB_H, int(sh * k)),
+                                          GdkPixbuf.InterpType.BILINEAR)
+                    x = (pb.get_width() - THUMB_W) // 2
+                    y = (pb.get_height() - THUMB_H) // 2
+                    pb = pb.new_subpixbuf(x, y, THUMB_W, THUMB_H).copy()
+                    if tp:
+                        pb.savev(tp, "png", [], [])
+            except GLib.Error:
+                pb = None
+            GLib.idle_add(set_thumb, image, pb)
+
+    def rebuild():
+        for child in content.get_children():
+            content.remove(child)
+        cards.clear()
+        groups, jobs = {}, []
+        for path, group in list_images():
+            groups.setdefault(group, []).append(path)
+        for group in ("AVIX", "Мои фото"):
+            paths = groups.get(group, [])
+            if group == "Мои фото" and not paths:
+                hint = Gtk.Label(label="Своих фото пока нет. Нажмите «Добавить своё фото…» "
+                                       f"или положите картинки в папку «{os.path.basename(pictures_dir())}».",
+                                 xalign=0)
+                hint.set_line_wrap(True)
+                lbl = Gtk.Label(label=group, xalign=0)
+                lbl.get_style_context().add_class("wp-group")
+                content.pack_start(lbl, False, False, 0)
+                content.pack_start(hint, False, False, 0)
+                continue
+            if not paths:
+                continue
+            lbl = Gtk.Label(label=group, xalign=0)
+            lbl.get_style_context().add_class("wp-group")
+            content.pack_start(lbl, False, False, 0)
+            flow = Gtk.FlowBox()
+            flow.set_selection_mode(Gtk.SelectionMode.NONE)
+            flow.set_max_children_per_line(6)
+            flow.set_row_spacing(6)
+            flow.set_column_spacing(6)
+            flow.set_homogeneous(True)
+            for path in paths:
+                image = Gtk.Image.new_from_icon_name("image-x-generic", Gtk.IconSize.DIALOG)
+                image.set_size_request(THUMB_W, THUMB_H)
+                btn = Gtk.Button()
+                btn.set_relief(Gtk.ReliefStyle.NONE)
+                btn.add(image)
+                btn.set_tooltip_text(os.path.basename(path))
+                btn.get_style_context().add_class("wp-card")
+                btn.connect("clicked", lambda _b, p=path: choose(p))
+                cards[path] = btn
+                flow.add(btn)
+                jobs.append((path, image))
+            content.pack_start(flow, False, False, 0)
+        mark_current()
+        content.show_all()
+        threading.Thread(target=load_thumbs, args=(jobs,), daemon=True).start()
+
+    def on_add(_b):
+        dlg = Gtk.FileChooserDialog(title="Выберите фото для рабочего стола", transient_for=win,
+                                    action=Gtk.FileChooserAction.OPEN)
+        dlg.add_buttons("Отмена", Gtk.ResponseType.CANCEL, "Поставить фоном", Gtk.ResponseType.ACCEPT)
+        flt = Gtk.FileFilter()
+        flt.set_name("Изображения")
+        for e in EXTS:
+            flt.add_pattern("*" + e)
+            flt.add_pattern("*" + e.upper())
+        dlg.add_filter(flt)
+        dlg.set_current_folder(pictures_dir() if os.path.isdir(pictures_dir()) else os.path.expanduser("~"))
+        prev = Gtk.Image()
+        dlg.set_preview_widget(prev)
+
+        def update_preview(d):
+            f = d.get_preview_filename()
+            try:
+                prev.set_from_pixbuf(GdkPixbuf.Pixbuf.new_from_file_at_scale(f, 220, 220, True))
+                d.set_preview_widget_active(True)
+            except (GLib.Error, TypeError):
+                d.set_preview_widget_active(False)
+
+        dlg.connect("update-preview", update_preview)
+        if dlg.run() == Gtk.ResponseType.ACCEPT:
+            path = dlg.get_filename()
+            conf = load_conf()
+            added = [p for p in conf.get("added", []) if p != path]
+            conf["added"] = [path] + added[:49]
+            save_conf(conf)
+            choose(os.path.realpath(path))
+            rebuild()
+        dlg.destroy()
+
+    def on_style(_c):
+        if state["current"]:
+            threading.Thread(target=apply, args=(state["current"], int(style_box.get_active_id() or 5)),
+                             daemon=True).start()
+
+    add_btn.connect("clicked", on_add)
+    more_btn.connect("clicked", lambda _b: subprocess.Popen(["/usr/bin/xfdesktop-settings"]))
+    close_btn.connect("clicked", lambda _b: win.destroy())
+    style_box.connect("changed", on_style)
+    rebuild()
+    win.show_all()
+    Gtk.main()
+
+
+def main():
+    args = sys.argv[1:]
+    if args and os.path.isfile(args[0]):
+        apply(os.path.realpath(args[0]))
+        return
+    window()
+
+
+if __name__ == "__main__":
+    main()

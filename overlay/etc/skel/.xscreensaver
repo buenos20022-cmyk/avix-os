@@ -1,0 +1,23 @@
+# Хранитель экрана AVIX OS. Настройки: меню «Настройки» → «Хранитель экрана»
+# (xscreensaver-settings). Заставки чередуются каждые 10 минут.
+timeout:	0:10:00
+cycle:		0:10:00
+lock:		False
+lockTimeout:	0:00:00
+passwdTimeout:	0:00:30
+fade:		True
+unfade:		True
+fadeSeconds:	0:00:02
+dpmsEnabled:	True
+dpmsQuickOff:	False
+dpmsStandby:	1:00:00
+dpmsSuspend:	1:30:00
+dpmsOff:	2:00:00
+grabDesktopImages:	False
+grabVideoFrames:	False
+splash:		False
+mode:		random
+selected:	0
+programs:								      \
+		"AVIX: Волны"  /usr/local/bin/avix-screensaver --mode waves	    \n\
+		"AVIX: Матрица"  /usr/local/bin/avix-screensaver --mode matrix   \n

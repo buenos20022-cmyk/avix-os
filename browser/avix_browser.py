@@ -8,9 +8,10 @@
 """
 import json
 import os
+import re
 import sys
 import time
-from urllib.parse import quote_plus, urlparse
+from urllib.parse import parse_qsl, quote, quote_plus, urlencode, urlparse, urlunparse
 
 APP_NAME = "AVIX Браузер"
 APP_ID = "avix-browser"
@@ -34,6 +35,55 @@ RAM_MB = total_ram_mb()
 LOW_MEMORY = RAM_MB < 1500
 
 
+def software_gl():
+    """Нет аппаратного OpenGL (виртуальная машина, нет драйвера, удалённый стенд)?
+
+    Тогда OpenGL у Qt рисует программно (llvmpipe), и окно с веб-страницей в простое
+    перерисовывается целиком на процессоре. Замер на стенде, страница с анимацией:
+    106% ядра через llvmpipe против 39% при программной отрисовке; статичная — около 0%. Ответ запоминается до перезагрузки.
+    AVIX_SOFTWARE_GL=1 / 0 — задать вручную.
+    """
+    forced = os.environ.get("AVIX_SOFTWARE_GL", "")
+    if forced in ("0", "1"):
+        return forced == "1"
+    import glob
+    import subprocess
+    if not glob.glob("/dev/dri/*"):
+        return True
+    cache = os.path.join(os.path.expanduser("~/.cache"), "avix", "gl-renderer")
+    try:
+        with open("/proc/sys/kernel/random/boot_id") as f:
+            boot = f.read().strip()
+    except OSError:
+        boot = ""
+    renderer = None
+    try:
+        with open(cache, encoding="utf-8") as f:
+            cached_boot, cached = f.read().split("\n", 1)
+        if cached_boot == boot:
+            renderer = cached
+    except (OSError, ValueError):
+        pass
+    if renderer is None:
+        renderer = ""
+        try:
+            out = subprocess.run(["glxinfo", "-B"], capture_output=True, text=True, timeout=5).stdout
+            m = re.search(r"OpenGL renderer string:\s*(.+)", out)
+            renderer = m.group(1).strip() if m else ""
+        except (OSError, subprocess.SubprocessError):
+            return False          # нет glxinfo, но видеокарта есть: считаем, что ускорение работает
+        try:
+            os.makedirs(os.path.dirname(cache), exist_ok=True)
+            with open(cache, "w", encoding="utf-8") as f:
+                f.write(boot + "\n" + renderer)
+        except OSError:
+            pass
+    return bool(re.search(r"llvmpipe|softpipe|software rasterizer|swrast", renderer, re.I))
+
+
+SOFTWARE_GL = RAM_MB < 1024 or software_gl()
+
+
 def chromium_flags():
     flags = [
         "--disk-cache-size=104857600",
@@ -50,22 +100,26 @@ def chromium_flags():
         flags += ["--renderer-process-limit=3", "--js-flags=--optimize-for-size"]
     elif RAM_MB < 6000:
         flags += ["--renderer-process-limit=6"]
+    if SOFTWARE_GL and RAM_MB >= 1024:
+        flags += ["--disable-gpu", "--disable-gpu-compositing"]
     extra = os.environ.get("AVIX_BROWSER_FLAGS", "")
     return " ".join(flags + ([extra] if extra else []))
 
 
 os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS", chromium_flags())
 os.environ.setdefault("QT_QPA_PLATFORMTHEME", "gtk3")
-if RAM_MB < 1024:
-    # без OpenGL-драйвера в памяти: на слабых машинах рисуем программно
+if SOFTWARE_GL:
+    # без аппаратного OpenGL (или на слабых машинах) рисуем программно, без llvmpipe
+    # QT_QUICK_BACKEND=software обязателен: без OpenGL страница иначе не рисуется вовсе
     os.environ.setdefault("QT_XCB_GL_INTEGRATION", "none")
     os.environ.setdefault("QT_QUICK_BACKEND", "software")
 
 from PyQt6.QtCore import (QObject, QSize, QStandardPaths, QStringListModel, Qt, QTimer,
                           QUrl, pyqtSignal)
-from PyQt6.QtGui import (QAction, QColor, QDesktopServices, QFont, QIcon, QKeySequence,
+from PyQt6.QtGui import (QColor, QDesktopServices, QFont, QIcon, QKeySequence,
                          QPainter, QPainterPath, QPalette, QPen, QPixmap, QShortcut)
-from PyQt6.QtWebEngineCore import (QWebEngineDownloadRequest, QWebEnginePage,
+from PyQt6.QtNetwork import QNetworkAccessManager, QNetworkRequest
+from PyQt6.QtWebEngineCore import (QWebEngineDownloadRequest, QWebEngineHttpRequest, QWebEnginePage,
                                    QWebEnginePermission, QWebEngineProfile,
                                    QWebEngineSettings)
 from PyQt6.QtWebEngineWidgets import QWebEngineView
@@ -73,8 +127,8 @@ from PyQt6.QtWidgets import (QApplication, QCompleter, QDialog, QDialogButtonBox
                              QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
                              QListWidget, QListWidgetItem, QMainWindow, QMenu,
                              QMessageBox, QProgressBar, QPushButton, QComboBox,
-                             QCheckBox, QSizePolicy, QStackedWidget, QTabBar,
-                             QToolButton, QVBoxLayout, QWidget)
+                             QCheckBox, QInputDialog, QSizePolicy, QStackedWidget, QTabBar,
+                             QToolBar, QToolButton, QVBoxLayout, QWidget)
 
 # ---------------------------------------------------------------- данные
 DATA_DIR = os.path.join(os.environ.get("XDG_DATA_HOME", os.path.expanduser("~/.local/share")), APP_ID)
@@ -96,6 +150,7 @@ DEFAULT_SETTINGS = {
     "restore_session": True,
     "sleep_tabs_minutes": 5 if LOW_MEMORY else 30,
     "block_popups": True,
+    "show_bookmarks_bar": True,
 }
 
 
@@ -159,6 +214,39 @@ class Store(QObject):
         save_json("bookmarks.json", self.bookmarks)
         self.bookmarks_changed.emit()
 
+    def get_bookmark(self, url):
+        return next((b for b in self.bookmarks if b["url"] == url), None)
+
+    def add_bookmark(self, url, title, folder="bar"):
+        if not self.get_bookmark(url):
+            self.bookmarks.append({"title": title or url, "url": url, "folder": folder})
+            save_json("bookmarks.json", self.bookmarks)
+            self.bookmarks_changed.emit()
+
+    def update_bookmark(self, url, title, folder):
+        b = self.get_bookmark(url)
+        if b is not None:
+            b["title"] = title or url
+            b["folder"] = folder
+            save_json("bookmarks.json", self.bookmarks)
+            self.bookmarks_changed.emit()
+
+    def rename_bookmark(self, url, title):
+        for b in self.bookmarks:
+            if b["url"] == url:
+                b["title"] = title
+        save_json("bookmarks.json", self.bookmarks)
+        self.bookmarks_changed.emit()
+
+    def move_bookmark(self, url, delta):
+        i = next((k for k, b in enumerate(self.bookmarks) if b["url"] == url), None)
+        j = None if i is None else i + delta
+        if j is None or not 0 <= j < len(self.bookmarks):
+            return
+        self.bookmarks.insert(j, self.bookmarks.pop(i))
+        save_json("bookmarks.json", self.bookmarks)
+        self.bookmarks_changed.emit()
+
     def remove_bookmark(self, url):
         self.bookmarks = [b for b in self.bookmarks if b["url"] != url]
         save_json("bookmarks.json", self.bookmarks)
@@ -200,6 +288,131 @@ class Store(QObject):
 # ---------------------------------------------------------------- значки
 ACCENT = QColor("#6a4be0")
 INK = QColor("#2b2f4a")
+
+
+def round_icon(pm, size=40):
+    """Круглая аватарка из любой картинки (обрезка по кругу, без искажений)."""
+    out = QPixmap(size, size)
+    out.fill(Qt.GlobalColor.transparent)
+    p = QPainter(out)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+    clip = QPainterPath()
+    clip.addEllipse(0, 0, size, size)
+    p.setClipPath(clip)
+    pm = pm.scaled(size, size, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                   Qt.TransformationMode.SmoothTransformation)
+    p.drawPixmap((size - pm.width()) // 2, (size - pm.height()) // 2, pm)
+    p.end()
+    return QIcon(out)
+
+
+def letter_icon(text, size=40):
+    """Аватарка-буква, как в Chrome, пока фото не загрузилось (или его нет)."""
+    colors = ["#6a4be0", "#1e88e5", "#00897b", "#e53935", "#fb8c00", "#8e24aa", "#3949ab"]
+    letter = (text.strip()[:1] or "?").upper()
+    out = QPixmap(size, size)
+    out.fill(Qt.GlobalColor.transparent)
+    p = QPainter(out)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor(colors[sum(map(ord, text)) % len(colors)]))
+    p.drawEllipse(0, 0, size, size)
+    f = QFont()
+    f.setPixelSize(int(size * .5))
+    f.setBold(True)
+    p.setFont(f)
+    p.setPen(QColor("white"))
+    p.drawText(out.rect(), Qt.AlignmentFlag.AlignCenter, letter)
+    p.end()
+    return QIcon(out)
+
+
+def parse_list_accounts(text):
+    """Разбор ответа accounts.google.com/ListAccounts (тот же, что читает Chrome):
+    [ "gaia.l.a.r", [ [ "gaia.l.a", 1, имя, почта, фото, …, 9: действителен, …, 14: вышел ], … ] ].
+    Порядок в списке = номер сеанса Google (authuser). None — ответ не понят."""
+    i = text.find("[")
+    if i < 0:
+        return None
+    try:
+        data = json.loads(text[i:])
+    except ValueError:
+        return None
+    if not (isinstance(data, list) and len(data) > 1 and isinstance(data[1], list)):
+        return None
+    out = []
+    for n, a in enumerate(data[1]):
+        if not isinstance(a, list) or len(a) < 4 or not isinstance(a[3], str) or "@" not in a[3]:
+            continue
+        if len(a) > 9 and a[9] == 0:          # сеанс недействителен
+            continue
+        if len(a) > 14 and a[14] == 1:        # из этого аккаунта вышли
+            continue
+        photo = a[4] if len(a) > 4 and isinstance(a[4], str) and a[4].startswith("https://") else ""
+        out.append({"name": a[2] if isinstance(a[2], str) else "", "email": a[3],
+                    "photo": photo, "index": n})
+    return out
+
+
+class GoogleAccounts(QObject):
+    """Аккаунты Google, в которые вошли в браузере: имя, почта и фото для кнопки аккаунта.
+    Спрашиваем тот же адрес, что и Chrome (POST на accounts.google.com/ListAccounts),
+    невидимой страницей нашего же профиля — со своими cookie её отправляет сам движок."""
+    changed = pyqtSignal()
+    URL = "https://accounts.google.com/ListAccounts?gpsia=1&source=ChromiumBrowser&json=standard"
+
+    def __init__(self, profile, parent=None):
+        super().__init__(parent)
+        self.profile = profile
+        self.accounts = []
+        self.photos = {}
+        self.page = None
+        self.last = 0.0
+        self.net = QNetworkAccessManager(self)
+
+    def icon(self, account):
+        return self.photos.get(account["email"]) or letter_icon(account["name"] or account["email"])
+
+    def refresh(self, min_interval=10):
+        if self.page is not None or time.monotonic() - self.last < min_interval:
+            return
+        self.last = time.monotonic()
+        self.page = QWebEnginePage(self.profile, self)
+        self.page.loadFinished.connect(self._loaded)
+        req = QWebEngineHttpRequest(QUrl(self.URL), QWebEngineHttpRequest.Method.Post)
+        req.setPostData(b" ")
+        self.page.load(req)
+
+    def _loaded(self, ok):
+        page = self.page
+        if page is None:
+            return
+        page.toPlainText(lambda text: self._done(page, ok, text))
+
+    def _done(self, page, ok, text):
+        self.page = None
+        page.deleteLater()
+        accounts = parse_list_accounts(text) if text else None
+        if os.environ.get("AVIX_BROWSER_DEBUG"):
+            print("ListAccounts:", ok, "->", None if accounts is None else len(accounts), file=sys.stderr)
+        if accounts is None:           # нет сети или ответ не понят — оставляем, что было
+            return
+        if accounts != self.accounts:
+            self.accounts = accounts
+            self.changed.emit()
+        for a in accounts:
+            if a["photo"] and a["email"] not in self.photos:
+                reply = self.net.get(QNetworkRequest(QUrl(a["photo"])))
+                reply.finished.connect(lambda r=reply, e=a["email"]: self._photo(r, e))
+
+    def _photo(self, reply, email):
+        data = bytes(reply.readAll())
+        reply.deleteLater()
+        pm = QPixmap()
+        if data and pm.loadFromData(data):
+            self.photos[email] = round_icon(pm)
+            self.changed.emit()
 
 
 def draw_icon(kind, size=20, color=None):
@@ -266,6 +479,10 @@ def draw_icon(kind, size=20, color=None):
         p.drawEllipse(int(s * .25), int(s * .25), int(s * .5), int(s * .5))
         path.moveTo(s * .25, s * .5); path.lineTo(s * .75, s * .5)
         p.drawEllipse(int(s * .4), int(s * .25), int(s * .2), int(s * .5))
+    elif kind == "user":
+        p.drawEllipse(int(s * .37), int(s * .2), int(s * .26), int(s * .26))
+        path.moveTo(s * .24, s * .8)
+        path.cubicTo(s * .26, s * .55, s * .74, s * .55, s * .76, s * .8)
     elif kind == "moon":
         p.setBrush(color)
         path.addEllipse(s * .3, s * .3, s * .4, s * .4)
@@ -298,6 +515,16 @@ QTabBar::close-button:hover { background: #e2e4f3; }
 }
 #urlbar:focus { background: #ffffff; border: 1px solid #8f78ee; }
 #findbar { background: #ffffff; border-top: 1px solid #e2e4ef; }
+#bookmarksbar { background: #ffffff; border: none; border-bottom: 1px solid #e2e4ef;
+                padding: 0 6px 3px 6px; spacing: 2px; }
+#bookmarksbar QToolButton { padding: 3px 8px; border-radius: 7px; color: #2b2f4a; }
+#bmhint { color: #8a8ea8; padding: 4px 8px; }
+#bmpopup { background: #ffffff; border: 1px solid #dfe1ec; border-radius: 12px; }
+#bmpopuphead { font-size: 11.5pt; font-weight: 600; color: #14183a; }
+#bmpopup QLineEdit, #bmpopup QComboBox { border: 1px solid #d5d8e8; border-radius: 8px; padding: 4px 8px; }
+#bmpopup QLineEdit:focus { border: 1px solid #8f78ee; }
+#bmpopup QPushButton { border: 1px solid #d5d8e8; border-radius: 8px; padding: 5px 14px; background: #ffffff; }
+#bmpopup QPushButton#bmdone { background: #6a4be0; color: #ffffff; border: none; }
 #findbar QLineEdit { border: 1px solid #d5d8e8; border-radius: 8px; padding: 4px 8px; }
 QProgressBar#pageprogress { border: none; background: transparent; max-height: 2px; }
 QProgressBar#pageprogress::chunk {
@@ -318,7 +545,9 @@ def start_page_html(store, private=False):
         for b in store.bookmarks[:8])
     engine = store.settings["search_engine"]
     tpl = SEARCH_ENGINES.get(engine, SEARCH_ENGINES["DuckDuckGo"])
-    logo = "file://" + os.path.join(SHARE_DIR, "bird.png")
+    # эмблема браузера (птица над земным шаром); если её нет — прежняя птица
+    emblem = os.path.join(SHARE_DIR, "emblem.png")
+    logo = "file://" + (emblem if os.path.exists(emblem) else os.path.join(SHARE_DIR, "bird.png"))
     bg = ("linear-gradient(135deg,#14183a,#31216e)" if private
           else "linear-gradient(135deg,#fff9f2,#f1ecff)")
     fg = "#ffffff" if private else "#14183a"
@@ -329,7 +558,7 @@ def start_page_html(store, private=False):
 <title>Новая вкладка</title><style>
 html,body{{margin:0;height:100%;font-family:"Noto Sans","Inter",sans-serif;background:{bg};color:{fg}}}
 .wrap{{max-width:720px;margin:0 auto;padding-top:12vh;text-align:center}}
-img{{width:120px;height:auto;filter:drop-shadow(0 10px 18px rgba(80,40,160,.18))}}
+img{{width:132px;height:auto;filter:drop-shadow(0 12px 22px rgba(60,40,170,.30))}}
 h1{{font-weight:800;letter-spacing:.12em;margin:10px 0 26px;font-size:30px}}
 form{{display:flex;background:#fff;border-radius:28px;box-shadow:0 8px 30px rgba(40,30,110,.12);padding:6px 6px 6px 22px}}
 input{{flex:1;border:none;outline:none;font-size:17px;background:transparent;color:#14183a}}
@@ -391,6 +620,20 @@ class Page(QWebEnginePage):
         self.tab = tab
         self.permissionRequested.connect(self.on_permission)
         self.fullScreenRequested.connect(self.on_fullscreen)
+        self.fileSystemAccessRequested.connect(self.on_fs_access)
+
+    def on_fs_access(self, request):
+        """Сайт просит доступ к папке или файлу, выбранным человеком (File System Access API)."""
+        host = request.origin().host() or request.origin().toString()
+        path = request.filePath().toLocalFile() or request.filePath().toString()
+        write = bool(request.accessFlags() & request.AccessFlag.Write)
+        what = "читать и изменять" if write else "читать"
+        ans = QMessageBox.question(self.tab.window_ref, APP_NAME,
+                                   f"Сайт {host} просит разрешения {what} файлы в\n{path}\n\nРазрешить?")
+        if ans == QMessageBox.StandardButton.Yes:
+            request.accept()
+        else:
+            request.reject()
 
     def createWindow(self, kind):
         win = self.tab.window_ref
@@ -575,6 +818,136 @@ class Downloads(QDialog):
 
 
 # ---------------------------------------------------------------- окно
+def fit_to_screen(win, width, height):
+    """Окно по размеру экрана: не больше 92% свободной области и по центру.
+    На маленьком экране (ноутбук, удалённый доступ, VirtualBox) окно сразу разворачивается.
+    Раньше окно всегда было 1200×800 и на экранах ниже 800 точек уходило за край."""
+    screen = QApplication.primaryScreen()
+    if screen is None:
+        win.resize(width, height)
+        return
+    area = screen.availableGeometry()
+    if area.width() < width + 80 or area.height() < height + 60:
+        win.resize(min(width, area.width()), min(height, area.height()))
+        win.setWindowState(win.windowState() | Qt.WindowState.WindowMaximized)
+        return
+    w = min(width, int(area.width() * 0.92))
+    h = min(height, int(area.height() * 0.92))
+    win.setGeometry(area.x() + (area.width() - w) // 2, area.y() + (area.height() - h) // 2, w, h)
+
+
+def elide(text, n=24):
+    text = (text or "").strip()
+    return text if len(text) <= n else text[:n - 1].rstrip() + "…"
+
+
+class BookmarkButton(QToolButton):
+    """Закладка на панели: щелчок — открыть здесь, средняя кнопка или Ctrl — в новой вкладке."""
+
+    def __init__(self, win, bm):
+        super().__init__()
+        self.win, self.url, self.title_ = win, bm["url"], bm["title"]
+        self.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.setText(elide(bm["title"]))
+        self.setIcon(win.app.favicon(self.url))
+        self.setIconSize(QSize(16, 16))
+        self.setToolTip(f"{bm['title']}\n{self.url}")
+        self.setAutoRaise(True)
+        self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.customContextMenuRequested.connect(self.menu)
+
+    def mouseReleaseEvent(self, e):
+        super().mouseReleaseEvent(e)
+        if not self.rect().contains(e.position().toPoint()):
+            return
+        new_tab = (e.button() == Qt.MouseButton.MiddleButton or
+                   (e.button() == Qt.MouseButton.LeftButton and
+                    e.modifiers() & Qt.KeyboardModifier.ControlModifier))
+        if new_tab:
+            self.win.add_tab(QUrl(self.url), background=True)
+        elif e.button() == Qt.MouseButton.LeftButton:
+            self.win.open_here(QUrl(self.url))
+
+    def menu(self, pos):
+        st, w = self.win.store, self.win
+        m = QMenu(self)
+        m.addAction("Открыть", lambda: w.open_here(QUrl(self.url)))
+        m.addAction("Открыть в новой вкладке", lambda: w.add_tab(QUrl(self.url)))
+        m.addSeparator()
+        m.addAction("Переименовать…", self.rename)
+        m.addAction("Сдвинуть влево", lambda: st.move_bookmark(self.url, -1))
+        m.addAction("Сдвинуть вправо", lambda: st.move_bookmark(self.url, 1))
+        m.addSeparator()
+        m.addAction("Удалить", lambda: (st.remove_bookmark(self.url), w.app.refresh_start_pages()))
+        m.exec(self.mapToGlobal(pos))
+
+    def rename(self):
+        text, ok = QInputDialog.getText(self.win, "Закладка", "Название:", text=self.title_)
+        if ok and text.strip():
+            self.win.store.rename_bookmark(self.url, text.strip())
+            self.win.app.refresh_start_pages()
+
+
+class BookmarkPopup(QDialog):
+    """Всплывает под звёздочкой: название и папка новой (или открытой) закладки."""
+
+    FOLDERS = [("Панель закладок", "bar"), ("Другие закладки", "other")]
+
+    def __init__(self, win, url, is_new):
+        super().__init__(win, Qt.WindowType.Popup)
+        self.win, self.url = win, url
+        self.setObjectName("bmpopup")
+        b = win.store.get_bookmark(url) or {"title": "", "folder": "bar"}
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(18, 14, 18, 14)
+        lay.setSpacing(10)
+        head = QLabel("Закладка добавлена" if is_new else "Изменить закладку")
+        head.setObjectName("bmpopuphead")
+        lay.addWidget(head)
+        form = QFormLayout()
+        form.setHorizontalSpacing(12)
+        self.title = QLineEdit(b["title"])
+        self.title.setMinimumWidth(260)
+        self.folder = QComboBox()
+        for name, key in self.FOLDERS:
+            self.folder.addItem(name, key)
+        self.folder.setCurrentIndex(max(0, self.folder.findData(b.get("folder", "bar"))))
+        form.addRow("Название", self.title)
+        form.addRow("Папка", self.folder)
+        lay.addLayout(form)
+        row = QHBoxLayout()
+        remove = QPushButton("Удалить")
+        remove.clicked.connect(self.remove)
+        done = QPushButton("Готово")
+        done.setDefault(True)
+        done.setObjectName("bmdone")
+        done.clicked.connect(self.save)
+        row.addWidget(remove)
+        row.addStretch()
+        row.addWidget(done)
+        lay.addLayout(row)
+        self.title.returnPressed.connect(self.save)
+        self.title.selectAll()
+        self.title.setFocus()
+
+    def save(self):
+        self.win.store.update_bookmark(self.url, self.title.text().strip(), self.folder.currentData())
+        self.win.app.refresh_start_pages()
+        self.accept()
+
+    def remove(self):
+        self.win.store.remove_bookmark(self.url)
+        self.win.app.refresh_start_pages()
+        self.reject()
+
+    def show_under(self, widget):
+        self.adjustSize()
+        pt = widget.mapToGlobal(widget.rect().bottomRight())
+        self.move(pt.x() - self.width(), pt.y() + 4)
+        self.show()
+        self.title.setFocus()
+
+
 class BrowserWindow(QMainWindow):
     def __init__(self, app, private=False):
         super().__init__()
@@ -584,7 +957,7 @@ class BrowserWindow(QMainWindow):
         self.profile = app.private_profile() if private else app.profile
         self.setWindowTitle(APP_NAME)
         self.setWindowIcon(QIcon.fromTheme("avix-browser", QIcon(os.path.join(SHARE_DIR, "bird.png"))))
-        self.resize(1200, 800)
+        fit_to_screen(self, 1200, 800)
 
         central = QWidget()
         root = QVBoxLayout(central)
@@ -654,12 +1027,31 @@ class BrowserWindow(QMainWindow):
         bl.addWidget(self.btn_star)
         self.btn_dl = self.tool("download", "Загрузки", self.app.show_downloads)
         bl.addWidget(self.btn_dl)
+        self.btn_account = self.tool("user", "Аккаунты Google", None)
+        self.btn_account.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.account_menu = QMenu(self)
+        self.account_menu.aboutToShow.connect(self.fill_account_menu)
+        self.btn_account.setMenu(self.account_menu)
+        if not private:
+            bl.addWidget(self.btn_account)
+            self.app.accounts.changed.connect(self.update_account_button)
+            self.update_account_button()
         self.btn_menu = self.tool("menu", "Меню", None)
         self.btn_menu.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.btn_menu.setMenu(self.build_menu())
         bl.addWidget(self.btn_menu)
         root.addWidget(bar)
         self.toolbar_widget = bar
+
+        # панель закладок (Ctrl+Shift+B); не поместившиеся закладки — под кнопкой »
+        self.bmbar = QToolBar()
+        self.bmbar.setObjectName("bookmarksbar")
+        self.bmbar.setMovable(False)
+        self.bmbar.setFloatable(False)
+        self.bmbar.setIconSize(QSize(16, 16))
+        self.bmbar.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.bmbar.customContextMenuRequested.connect(self.bmbar_menu)
+        root.addWidget(self.bmbar)
         self.tabstrip_widget = top
 
         self.progress = QProgressBar()
@@ -708,6 +1100,8 @@ class BrowserWindow(QMainWindow):
         self.sleep_timer.timeout.connect(self.sleep_background_tabs)
         self.sleep_timer.start()
         self.store.bookmarks_changed.connect(self.update_star)
+        self.store.bookmarks_changed.connect(self.build_bookmarks_bar)
+        self.build_bookmarks_bar()
 
     # --- элементы интерфейса
     def tool(self, icon, tip, slot):
@@ -728,6 +1122,10 @@ class BrowserWindow(QMainWindow):
                     lambda: self.app.new_window(private=True))
         m.addSeparator()
         self.bm_menu = m.addMenu("Закладки")
+        self.bmbar_action = m.addAction("Панель закладок", QKeySequence("Ctrl+Shift+B"),
+                                        self.toggle_bookmarks_bar)
+        self.bmbar_action.setCheckable(True)
+        self.bmbar_action.setChecked(bool(self.store.settings.get("show_bookmarks_bar", True)))
         self.bm_menu.aboutToShow.connect(self.fill_bookmarks_menu)
         m.addAction("История", QKeySequence("Ctrl+H"), self.show_history)
         m.addAction("Загрузки", QKeySequence("Ctrl+J"), self.app.show_downloads)
@@ -763,6 +1161,7 @@ class BrowserWindow(QMainWindow):
         sc("Alt+Left", lambda: self.view_action("back"))
         sc("Alt+Right", lambda: self.view_action("forward"))
         sc("Ctrl+D", self.toggle_bookmark)
+        sc("Ctrl+Shift+B", self.toggle_bookmarks_bar)
         sc("Ctrl+F", self.show_find)
         sc("Escape", self.on_escape)
         sc("Ctrl+Tab", lambda: self.cycle(1))
@@ -783,6 +1182,122 @@ class BrowserWindow(QMainWindow):
     def chrome_visible(self, visible):
         self.tabstrip_widget.setVisible(visible)
         self.toolbar_widget.setVisible(visible)
+        self.bmbar.setVisible(visible and self.bmbar_wanted())
+
+    # --- панель закладок и аккаунты
+    def bmbar_wanted(self):
+        return bool(self.store.settings.get("show_bookmarks_bar", True))
+
+    def build_bookmarks_bar(self):
+        self.bmbar.clear()
+        bar = [b for b in self.store.bookmarks if b.get("folder", "bar") != "other"]
+        other = [b for b in self.store.bookmarks if b.get("folder", "bar") == "other"]
+        for bm in bar:
+            self.bmbar.addWidget(BookmarkButton(self, bm))
+        if other:
+            spacer = QWidget()
+            spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+            self.bmbar.addWidget(spacer)
+            more = QToolButton()
+            more.setText("Другие закладки")
+            more.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+            menu = QMenu(more)
+            for bm in other:
+                act = menu.addAction(self.app.favicon(bm["url"]), bm["title"][:60])
+                act.triggered.connect(lambda _=False, u=bm["url"]: self.open_here(QUrl(u)))
+            more.setMenu(menu)
+            self.bmbar.addWidget(more)
+        if not self.store.bookmarks:
+            hint = QLabel("Нажмите ☆ в адресной строке или Ctrl+D — сайт появится на этой панели")
+            hint.setObjectName("bmhint")
+            self.bmbar.addWidget(hint)
+        self.bmbar.setVisible(self.bmbar_wanted() and self.toolbar_widget.isVisibleTo(self))
+
+    def bmbar_menu(self, pos):
+        m = QMenu(self)
+        m.addAction("Добавить эту страницу", self.toggle_bookmark)
+        m.addAction("Скрыть панель закладок (Ctrl+Shift+B)", self.toggle_bookmarks_bar)
+        m.exec(self.bmbar.mapToGlobal(pos))
+
+    def toggle_bookmarks_bar(self):
+        on = not self.bmbar_wanted()
+        self.store.settings["show_bookmarks_bar"] = on
+        self.store.save_settings()
+        for w in self.app.windows:
+            w.bmbar.setVisible(on and w.toolbar_widget.isVisibleTo(w))
+            w.bmbar_action.setChecked(on)
+
+    def open_here(self, url):
+        tab = self.current()
+        if tab is None:
+            self.add_tab(url)
+            return
+        tab.activate()
+        tab.view.load(url)
+        tab.view.setFocus()
+
+    def update_account_button(self):
+        """На кнопке — фото основного аккаунта Google (как в Chrome), без входа — значок человечка."""
+        accs = self.app.accounts.accounts
+        if accs:
+            self.btn_account.setIcon(self.app.accounts.icon(accs[0]))
+            self.btn_account.setToolTip(f"Аккаунт Google: {accs[0]['name'] or accs[0]['email']}"
+                                        f" ({accs[0]['email']})" if accs[0]["name"] else accs[0]["email"])
+        else:
+            self.btn_account.setIcon(draw_icon("user"))
+            self.btn_account.setToolTip("Аккаунты Google")
+
+    def fill_account_menu(self):
+        m = self.account_menu
+        m.clear()
+        accs = self.app.accounts.accounts
+        if accs:
+            for a in accs:
+                label = f"{a['name']}  ·  {a['email']}" if a["name"] else a["email"]
+                m.addAction(self.app.accounts.icon(a), label,
+                            lambda i=a["index"]: self.google_accounts("switch", i))
+            m.addSeparator()
+            m.addAction("Добавить аккаунт…", lambda: self.google_accounts("add"))
+        else:
+            m.addAction("Войти в аккаунт Google…", lambda: self.google_accounts("add"))
+        m.addAction("Сменить аккаунт…", lambda: self.google_accounts("choose"))
+        m.addAction("Управление аккаунтом", lambda: self.google_accounts("manage"))
+        m.addSeparator()
+        m.addAction("Безопасность аккаунта", lambda: self.google_accounts("security"))
+        m.addAction("Сменить пароль Google", lambda: self.google_accounts("password"))
+        m.addSeparator()
+        m.addAction("Выйти из всех аккаунтов Google", lambda: self.google_accounts("logout"))
+        self.app.accounts.refresh()
+
+    def google_accounts(self, what, index=0):
+        """Несколько аккаунтов Google в одном браузере — штатная возможность Google:
+        второй аккаунт добавляется к первому, переключение — номером сеанса (authuser)."""
+        tab = self.current()
+        cur = tab.url().toString() if tab else ""
+        host = urlparse(cur).hostname or ""
+        on_google = host in ("google.com", "youtube.com") or host.endswith((".google.com", ".youtube.com"))
+        back = cur if on_google else "https://myaccount.google.com/"
+        if what == "switch":
+            # та же страница Google, но от имени выбранного аккаунта
+            u = urlparse(back)
+            q = [(k, v) for k, v in parse_qsl(u.query, keep_blank_values=True) if k != "authuser"]
+            path = re.sub(r"/u/\d+(?=/|$)", f"/u/{index}", u.path)
+            target = urlunparse(u._replace(path=path, query=urlencode(q + [("authuser", str(index))])))
+        else:
+            target = {
+                "choose": "https://accounts.google.com/AccountChooser?continue=" + quote(back, safe=""),
+                "add": "https://accounts.google.com/AddSession?continue=" + quote(back, safe=""),
+                "manage": "https://myaccount.google.com/",
+                "security": "https://myaccount.google.com/security",
+                "password": "https://myaccount.google.com/signinoptions/password",
+                "logout": "https://accounts.google.com/Logout",
+            }[what]
+        # переключение и выход — на месте; страницы аккаунта — новой вкладкой, чтобы не терять открытое
+        in_place = what in ("switch", "choose", "add", "logout") and on_google
+        if in_place or what == "logout" or (tab is not None and is_start(tab.url())):
+            self.open_here(QUrl(target))
+        else:
+            self.add_tab(QUrl(target))
 
     # --- вкладки
     def tabs(self):
@@ -892,6 +1407,7 @@ class BrowserWindow(QMainWindow):
             self.store.add_history(tab.view.url().toString(), tab.view.title())
 
     def on_icon(self, tab, icon):
+        self.app.remember_favicon(tab.url(), icon)
         i = self.index_of(tab)
         if i >= 0:
             self.tabbar.setTabIcon(i, icon if not icon.isNull() else draw_icon("globe", 16, QColor("#8a8ea8")))
@@ -912,6 +1428,10 @@ class BrowserWindow(QMainWindow):
             self.update_chrome(tab)
         if not loading and not self.private and tab.view is not None:
             self.store.add_history(tab.view.url().toString(), tab.view.title())
+            # вошли, вышли или добавили аккаунт на страницах Google — обновить фото и список
+            host = tab.view.url().host()
+            if host == "google.com" or host.endswith(".google.com"):
+                self.app.accounts.refresh()
 
     def on_link_hover(self, url):
         if url:
@@ -950,7 +1470,7 @@ class BrowserWindow(QMainWindow):
             return
         on = self.store.is_bookmarked(tab.url().toString())
         self.btn_star.setIcon(draw_icon("star-on" if on else "star"))
-        self.btn_star.setToolTip("Убрать из закладок" if on else "Добавить в закладки (Ctrl+D)")
+        self.btn_star.setToolTip("Изменить закладку" if on else "Добавить в закладки (Ctrl+D)")
 
     # --- действия
     def navigate(self):
@@ -995,14 +1515,22 @@ class BrowserWindow(QMainWindow):
         self.urlbar.selectAll()
 
     def toggle_bookmark(self):
+        """Звёздочка и Ctrl+D: закладка сразу добавляется на панель, а в окошке
+        можно поменять название и папку или удалить её (как в Chrome)."""
         tab = self.current()
         if tab is None:
             return
         u = tab.url()
         if is_start(u) or not u.isValid():
             return
-        self.store.toggle_bookmark(u.toString(), tab.title())
-        self.app.refresh_start_pages()
+        url = u.toString()
+        is_new = not self.store.is_bookmarked(url)
+        if is_new:
+            self.store.add_bookmark(url, tab.title(), "bar")
+            self.app.refresh_start_pages()
+        self._bm_popup = BookmarkPopup(self, url, is_new)
+        anchor = self.btn_star if self.toolbar_widget.isVisible() else self
+        self._bm_popup.show_under(anchor)
 
     def fill_bookmarks_menu(self):
         self.bm_menu.clear()
@@ -1189,11 +1717,14 @@ class BrowserApp(QObject):
         self.closed_tabs = []
         self.downloads = None
         self._private_profile = None
+        self.favicons = {}
         self.profile = QWebEngineProfile(APP_ID, self)
         self.profile.setPersistentStoragePath(os.path.join(DATA_DIR, "profile"))
         self.profile.setCachePath(os.path.join(os.path.expanduser("~/.cache"), APP_ID))
         self.profile.setPersistentCookiesPolicy(QWebEngineProfile.PersistentCookiesPolicy.AllowPersistentCookies)
         self.setup_profile(self.profile)
+        self.accounts = GoogleAccounts(self.profile, self)
+        QTimer.singleShot(3000, self.accounts.refresh)
         qapp.aboutToQuit.connect(self.save_session)
 
         urls = [QUrl.fromUserInput(a, os.getcwd()) for a in args if not a.startswith("-")]
@@ -1219,7 +1750,26 @@ class BrowserApp(QObject):
         st.setAttribute(A.LocalContentCanAccessRemoteUrls, True)
         st.setAttribute(A.LocalContentCanAccessFileUrls, True)
         st.setAttribute(A.DnsPrefetchEnabled, not LOW_MEMORY)
+        # Google не пускает в аккаунт «встроенные браузеры» и узнаёт их по слову QtWebEngine
+        # в User-Agent. Движок у нас — тот же Chromium, поэтому представляемся как Chrome.
+        profile.setHttpUserAgent(re.sub(r"\s*QtWebEngine/\S+", "", profile.httpUserAgent()))
         profile.downloadRequested.connect(self.on_download)
+
+    def favicon(self, url):
+        host = (urlparse(url).hostname or "").removeprefix("www.")
+        icon = self.favicons.get(host)
+        return icon if icon is not None else draw_icon("globe", 16, QColor("#8a8ea8"))
+
+    def remember_favicon(self, qurl, icon):
+        host = (qurl.host() or "").removeprefix("www.")
+        if not host or icon.isNull():
+            return
+        new = host not in self.favicons
+        self.favicons[host] = icon
+        if new and any(host == (urlparse(b["url"]).hostname or "").removeprefix("www.")
+                       for b in self.store.bookmarks):
+            for w in self.windows:
+                w.build_bookmarks_bar()
 
     def private_profile(self):
         if self._private_profile is None:
@@ -1313,7 +1863,9 @@ def main():
     QApplication.setApplicationName(APP_NAME)
     QApplication.setDesktopFileName(APP_ID)
     QApplication.setApplicationVersion(VERSION)
-    qapp = QApplication(sys.argv)
+    # Имя процесса для X11 (WM_CLASS) берётся из argv[0]: без замены окно называлось
+    # «avix_browser.py», и док не связывал его с ярлыком (StartupWMClass=avix-browser)
+    qapp = QApplication(["avix-browser"] + sys.argv[1:])
     qapp.setStyle("Fusion")
     pal = qapp.palette()
     pal.setColor(QPalette.ColorRole.Highlight, QColor("#6a4be0"))

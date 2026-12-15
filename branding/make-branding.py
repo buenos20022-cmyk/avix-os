@@ -245,8 +245,7 @@ def main():
     tile.save(os.path.join(HERE, "avix-tile-512.png"))
     for size in (16, 22, 24, 32, 48, 64, 128, 256, 512):
         square_bird(size).save(out(f"/usr/share/icons/hicolor/{size}x{size}/apps/avix-logo.png"))
-    wallpaper((2560, 1600)).save(out("/usr/share/backgrounds/avix/avix-light.png"))
-    wallpaper((2560, 1600), dark=True).save(out("/usr/share/backgrounds/avix/avix-dark.png"))
+    # обои рабочего стола делает make-wallpapers.py из картинок в wallpapers/src
     grub_background().save(out("/boot/grub/themes/avix/background.png"))
     plymouth_logo().save(out("/usr/share/plymouth/themes/avix/logo.png"))
     bar_image(360, 6, [(255, 255, 255)] * 2, alpha=46).save(out("/usr/share/plymouth/themes/avix/track.png"))

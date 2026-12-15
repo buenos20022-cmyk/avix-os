@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=AVIX — анимации окон
+Comment=Композитор picom: тени и анимации открытия, закрытия, сворачивания окон
+Exec=/usr/local/bin/avix-compositor
+OnlyShowIn=XFCE;
+NoDisplay=true
+X-GNOME-Autostart-enabled=true

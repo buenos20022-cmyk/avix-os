@@ -1,0 +1,4 @@
+dist/
+avix-webapp/icons/
+avix-webapp/target*/
+avix-webapp/Cargo.lock
