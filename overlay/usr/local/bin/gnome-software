@@ -1,0 +1,98 @@
+#!/usr/bin/python3 -I
+# Магазин приложений не остаётся в фоне. GNOME Software при закрытии окна только прячет его
+# и занимает 300–400 МБ; настройкой это не отключается. Этот запускатель стоит в PATH раньше /usr/bin,
+# открывает настоящую программу и завершает её, когда окно закрыто и установка закончена.
+import fcntl, os, subprocess, sys, time
+
+REAL = "/usr/bin/gnome-software"
+me = os.getuid()
+proc = subprocess.Popen([REAL, *sys.argv[1:]])
+lock = open(os.path.join(os.environ.get("XDG_RUNTIME_DIR") or os.path.expanduser("~"), "avix-store.lock"), "w")
+try:
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except OSError:
+    sys.exit(proc.wait())          # за магазином уже следит первый запуск
+
+from Xlib import X, display
+d = display.Display()
+root = d.screen().root
+LIST, PID = d.intern_atom("_NET_CLIENT_LIST"), d.intern_atom("_NET_WM_PID")
+
+
+def store():
+    """Процессы магазина этого пользователя на этом экране."""
+    out = []
+    for p in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            if os.stat("/proc/" + p).st_uid == me and os.readlink(f"/proc/{p}/exe") == REAL:
+                env = open(f"/proc/{p}/environ", "rb").read().split(b"\0")
+                if any(e.split(b".")[0] == b"DISPLAY=" + os.environ["DISPLAY"].split(".")[0].encode() for e in env):
+                    out.append(int(p))
+        except OSError:
+            pass
+    return out
+
+
+def window(pids):
+    """Открытое или свёрнутое окно: оно есть в списке окон, спрятанного там нет."""
+    ids = root.get_full_property(LIST, X.AnyPropertyType)
+    for i in ids.value if ids else []:
+        try:
+            v = d.create_resource_object("window", i).get_full_property(PID, X.AnyPropertyType)
+            if v and v.value[0] in pids:
+                return True
+        except Exception:
+            pass
+    return False
+
+
+def running(name):
+    return subprocess.run(["pgrep", "-f", name], stdout=subprocess.DEVNULL).returncode == 0
+
+
+def installing():
+    """Идёт ли установка: задания PackageKit или помощник Flatpak."""
+    if running("flatpak-system-helper"):
+        return True
+    if not running("libexec/packagekitd"):
+        return False
+    r = subprocess.run(["busctl", "--system", "call", "org.freedesktop.PackageKit", "/org/freedesktop/PackageKit",
+                        "org.freedesktop.PackageKit", "GetTransactionList"], capture_output=True, text=True)
+    return r.returncode != 0 or r.stdout.split()[:2] != ["ao", "0"]
+
+
+def work(pids):
+    """Счётчик работы магазина: процессор и чтение с записью."""
+    n = 0
+    for p in pids:
+        try:
+            s = open(f"/proc/{p}/stat").read().rsplit(")", 1)[1].split()
+            io = dict(l.split(": ") for l in open(f"/proc/{p}/io").read().splitlines())
+            n += (int(s[11]) + int(s[12])) * 4096 + int(io["rchar"]) + int(io["wchar"])
+        except (OSError, ValueError, KeyError):
+            pass
+    return n
+
+
+seen, quiet, start, last = False, 0, time.time(), 0
+while True:
+    time.sleep(3)
+    proc.poll()
+    pids = store()
+    if not pids:
+        break
+    if window(pids):
+        seen, quiet = True, 0
+        continue
+    if not seen and time.time() - start < 90:      # окно ещё не появилось
+        continue
+    now = work(pids)
+    quiet = quiet + 1 if not installing() and now - last < 200_000 else 0
+    last = now
+    if quiet >= 4:                                 # около 12 секунд полного покоя
+        subprocess.run([REAL, "--quit"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
+        time.sleep(3)
+        for p in set(store()) & set(pids):
+            if not window([p]):
+                os.kill(p, 15)
+        break
