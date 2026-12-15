@@ -1,10 +1,9 @@
 #!/bin/bash
-# Удалённый доступ AVIX OS: включает и выключает RDP (xrdp) и AVIX Connect, хранит облачный пароль.
+# Удалённый доступ AVIX OS: включает и выключает RDP (xrdp), хранит облачный пароль.
 # Запускается от root через pkexec из окна «Настройки → Удалённый доступ».
 #
-#   avix-remote-access status           rdp=on|off connect=on|off cloud=set|unset
+#   avix-remote-access status           rdp=on|off cloud=set|unset
 #   avix-remote-access rdp on|off       вход по IP-адресу из Windows App / «Подключения к удалённому столу»
-#   avix-remote-access connect on|off   подключение по номеру (AVIX Connect)
 #   avix-remote-access cloud-set        облачный пароль вызвавшего пользователя (читается из stdin)
 #   avix-remote-access cloud-clear
 #
@@ -36,14 +35,6 @@ rdp_state() {
     fi
 }
 
-connect_state() {
-    if have_systemd; then
-        systemctl is-enabled --quiet rustdesk 2>/dev/null && echo on || echo off
-    else
-        [ -e "$FLAGS/connect-disabled" ] && echo off || echo on
-    fi
-}
-
 cloud_state() {
     [ -n "$CALLER" ] && [ -s "$STORE/$CALLER" ] && echo set || echo unset
 }
@@ -63,7 +54,7 @@ ensure_rdp_keys() {
 
 case "${1:-}" in
 status)
-    echo "rdp=$(rdp_state) connect=$(connect_state) cloud=$(cloud_state)"
+    echo "rdp=$(rdp_state) cloud=$(cloud_state)"
     ;;
 rdp)
     [ "$(id -u)" = 0 ] || die "нужны права администратора"
@@ -89,24 +80,6 @@ rdp)
         fi
         ;;
     *) die "rdp on|off" ;;
-    esac
-    ;;
-connect)
-    [ "$(id -u)" = 0 ] || die "нужны права администратора"
-    case "${2:-}" in
-    on)
-        rm -f "$FLAGS/connect-disabled"
-        if have_systemd; then systemctl enable --now rustdesk; fi
-        ;;
-    off)
-        install -d -m 755 "$FLAGS"; touch "$FLAGS/connect-disabled"
-        if have_systemd; then
-            systemctl disable --now rustdesk
-        else
-            pkill -f 'rustdesk --server' || true
-        fi
-        ;;
-    *) die "connect on|off" ;;
     esac
     ;;
 cloud-set)
@@ -136,7 +109,7 @@ cloud-clear)
     rm -f "$STORE/$CALLER"
     ;;
 *)
-    sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac

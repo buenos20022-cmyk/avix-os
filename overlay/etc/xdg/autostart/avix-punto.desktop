@@ -1,8 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=AVIX Punto
-Comment[ru]=Автопереключение раскладки RU ⇄ EN
-Exec=avix-punto
-Icon=input-keyboard
-NoDisplay=true
-X-GNOME-Autostart-enabled=true

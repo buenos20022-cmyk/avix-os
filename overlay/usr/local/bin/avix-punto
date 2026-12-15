@@ -1,8 +1,0 @@
-#!/bin/bash
-# AVIX Punto — автопереключение раскладки RU ⇄ EN (значок «Р↔A» в верхней панели).
-# Выключить насовсем: файл ~/.config/avix/no-punto; включить снова: удалить его и запустить avix-punto.
-[ -e "$HOME/.config/avix/no-punto" ] && [ "${1:-}" != "--force" ] && exit 0
-# один экземпляр на экран (у сеанса RDP свой экран и своя клавиатура)
-exec 9>"${XDG_RUNTIME_DIR:-/tmp}/avix-punto-$(id -u)-${DISPLAY//[^0-9]/_}.lock"
-flock -n 9 || exit 0
-exec python3 -I /usr/share/avix/punto/avix_punto.py "$@"

@@ -2,11 +2,11 @@
 Type=Application
 Name=Удалённый доступ
 Name[en]=Remote Access
-Comment=Вход по сети: RDP, AVIX Connect, облачный пароль; полное отключение
-Comment[en]=Remote desktop (RDP), AVIX Connect and cloud password
+Comment=Вход по сети: RDP, облачный пароль; полное отключение
+Comment[en]=Remote desktop (RDP) and cloud password
 Exec=avix-remote-settings
 Icon=preferences-system-network
 Terminal=false
 Categories=Settings;X-XFCE-SettingsDialog;X-XFCE-SystemSettings;
-Keywords=удалённый;доступ;rdp;xrdp;connect;облачный пароль;безопасность;remote;
+Keywords=удалённый;доступ;rdp;xrdp;облачный пароль;безопасность;remote;
 StartupNotify=true

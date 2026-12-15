@@ -19,9 +19,9 @@ mkdir -p "$WORK/src"
 tar -C "$HERE" --exclude=./out --exclude=./work --exclude=./.git -cf - . | tar -C "$WORK/src" -xf -
 
 if [ "$STAGES" = "none" ]; then
-    # только обновить верхний слой (свежие файлы overlay, RustDesk, start.sh) поверх готовой системы
+    # только обновить верхний слой (свежие файлы overlay, start.sh) поверх готовой системы
     docker image inspect avix-os-base:latest >/dev/null || { echo "нет образа avix-os-base: нужна полная сборка" >&2; exit 1; }
-    echo "==> Рабочий стол в браузере и RustDesk поверх готового avix-os-base"
+    echo "==> Рабочий стол в браузере поверх готового avix-os-base"
     docker build -t "$TAG" -f "$WORK/src/docker/Dockerfile" "$WORK/src"
     echo "Готово: образ $TAG. Запуск: sudo bash docker/run.sh"
     exit 0

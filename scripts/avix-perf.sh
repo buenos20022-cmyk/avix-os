@@ -77,7 +77,6 @@ launches() {
     launch "Файлы (Thunar)" "thunar" "Thunar" "thunar"
     launch "Терминал" "xfce4-terminal" "Terminal" "xfce4-terminal"
     launch "Текстовый редактор" "mousepad" "Mousepad" "mousepad"
-    launch "LibreOffice Writer" "libreoffice --writer --norestore" "LibreOffice" "soffice"
     launch "Codex Mint" "avix-codex-mint" "Codex Mint" "avix_webapp.py --id codex-mint"
 }
 

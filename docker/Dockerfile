@@ -1,19 +1,16 @@
 # AVIX OS в контейнере: система из build.sh (avix-os-base) + рабочий стол Xfce через VNC в браузере
-# и удалённый доступ RustDesk (подключение по номеру и паролю с Mac, Windows, телефона).
-# Проверяется то, что видит пользователь: обои, иконки, док, часы, заставки, браузер, LibreOffice,
+# Проверяется то, что видит пользователь: обои, иконки, док, часы, заставки, браузер,
 # Codex Mint и IMEX. Загрузка, установщик, ядро и драйверы здесь не проверяются (для них нужен ISO).
 # Контекст сборки — корень проекта: docker build -f docker/Dockerfile .
 FROM avix-os-base:latest
 
 ENV DEBIAN_FRONTEND=noninteractive LANG=ru_RU.UTF-8 LANGUAGE=ru:en TZ=America/Chicago
 
-COPY extras/rustdesk/install.sh /tmp/rustdesk-install.sh
 RUN printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d && chmod +x /usr/sbin/policy-rc.d \
  && apt-get update \
  && apt-get install -y --no-install-recommends tigervnc-standalone-server tigervnc-tools novnc websockify \
         dbus-x11 xauth x11-utils \
- && bash /tmp/rustdesk-install.sh \
- && apt-get clean && rm -rf /var/lib/apt/lists/* /usr/sbin/policy-rc.d /tmp/rustdesk-install.sh \
+ && apt-get clean && rm -rf /var/lib/apt/lists/* /usr/sbin/policy-rc.d \
  && ln -sf vnc.html /usr/share/novnc/index.html \
  && dbus-uuidgen > /etc/machine-id
 

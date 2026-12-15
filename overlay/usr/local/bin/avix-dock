@@ -30,8 +30,6 @@ if [ ! -e "$MARK" ]; then
     add browser   avix-browser.desktop
     add codexmint avix-codex-mint.desktop
     add imex      avix-imex.desktop
-    add writer    libreoffice-writer.desktop
-    add calc      libreoffice-calc.desktop
     add photos    org.xfce.ristretto.desktop ristretto.desktop
     add video     org.xfce.Parole.desktop org.xfce.parole.desktop parole.desktop
     # ярлык самого GNOME Software: тогда открытое окно магазина не даёт второй значок в доке
@@ -59,19 +57,24 @@ if [ -e "$HOME/.config/avix/lite-mode" ]; then
     set_dock zoom-enabled false
 fi
 
-# Plank не замечает смену разрешения (новый монитор, VirtualBox, удалённый доступ, noVNC)
-# и остаётся там, где был: посреди экрана или за его краем. Даже если размер вернулся
-# прежним (A→B→A), док успевает сдвинуться. Поэтому после каждой смены экрана проверяем,
-# стоит ли док у нижнего края, и если нет — перезапускаем его. Без xev — просто запуск.
-command -v xev >/dev/null && command -v xwininfo >/dev/null || exec plank
+# Сторож дока. Следит за двумя вещами, пока открыт сеанс:
+#  1) Plank работает. Он может завершиться сам (например, при переподключении по RDP) —
+#     тогда док поднимается заново за несколько секунд.
+#  2) Plank стоит у нижнего края. Смену разрешения (новый монитор, VirtualBox, удалённый
+#     доступ) он не замечает и остаётся посреди экрана или за краем — тогда перезапуск.
+# Журнал с причинами перезапуска: ~/.cache/avix/dock.log
+LOG="$HOME/.cache/avix/dock.log"; mkdir -p "${LOG%/*}"
+[ "$(stat -c %s "$LOG" 2>/dev/null || echo 0)" -gt 200000 ] && : > "$LOG"
+log() { echo "$(date '+%F %T') [$DISPLAY] $*" >> "$LOG"; }
 ME="$(id -u)"
 # Только доки этого экрана: у того же пользователя может быть второй сеанс (вход по RDP),
 # и его док трогать нельзя.
 my_planks() {
     local p
     for p in $(pgrep -x -u "$ME" plank); do
+        [ -r "/proc/$p/environ" ] || continue
         [ "$(awk '{print $3}' "/proc/$p/stat" 2>/dev/null)" = Z ] && continue
-        tr '\0' '\n' <"/proc/$p/environ" 2>/dev/null | grep -qxF "DISPLAY=$DISPLAY" && echo "$p"
+        tr '\0' '\n' 2>/dev/null <"/proc/$p/environ" | grep -qxF "DISPLAY=$DISPLAY" && echo "$p"
     done
 }
 plank_running() { [ -n "$(my_planks)" ]; }
@@ -95,7 +98,13 @@ dock_ok() {
     [ -n "$h" ] && [ "$h" -gt 40 ] || return 0
     [ $((y + h)) -eq "$sh" ]
 }
-stop_plank   # если док уже запущен (повторный запуск скрипта), не плодим копии
+# второй сторож на том же экране не нужен: прежний завершается
+for p in $(pgrep -f -u "$ME" '^/bin/bash /usr/local/bin/avix-dock$'); do
+    [ "$p" = "$$" ] || [ "$p" = "$BASHPID" ] && continue
+    tr '\0' '\n' <"/proc/$p/environ" 2>/dev/null | grep -qxF "DISPLAY=$DISPLAY" && kill -TERM "$p" 2>/dev/null
+done
+sleep 0.5
+stop_plank
 # Plank оставляет место над доком для прыжка значков, только если композитор уже работает.
 # Запущенный раньше picom, он делает окно впритык, и прыгающий значок обрезается сверху.
 # Поэтому ждём композитор (avix-compositor) до 8 секунд; в облегчённом режиме его не будет.
@@ -105,14 +114,48 @@ if [ ! -e "$HOME/.config/avix/lite-mode" ]; then
         sleep 0.5
     done
 fi
-plank >/dev/null 2>&1 &
-trap 'stop_plank; exit 0' TERM INT HUP
-xev -root -event randr 2>/dev/null | while read -r line; do
-    case "$line" in *RRScreenChangeNotify*) ;; *) continue ;; esac
-    sleep 1.5   # разрешение часто меняется несколько раз подряд: ждём, пока устоится
-    dock_ok && continue
-    stop_plank
-    plank >/dev/null 2>&1 &
-    sleep 3     # даём доку встать на место, прежде чем проверять снова
+start_plank() {
+    STARTED=$SECONDS
+    ( plank >/dev/null 2>>"$LOG"; log "plank завершился, код $?" ) &
+}
+XEV=""
+cleanup() { trap - TERM INT HUP; stop_plank; [ -n "$XEV" ] && kill "$XEV" 2>/dev/null; exit 0; }
+trap cleanup TERM INT HUP
+
+if command -v xev >/dev/null && command -v xwininfo >/dev/null; then
+    exec 3< <(exec xev -root -event randr 2>/dev/null)
+    XEV=$!
+else
+    exec 3< <(exec sleep infinity)   # без xev остаётся только проверка, что док работает
+    XEV=$!
+fi
+
+start_plank
+FAILS=0
+while :; do
+    if read -r -t 3 line <&3; then
+        case "$line" in
+            *RRScreenChangeNotify*)
+                sleep 1.5   # разрешение часто меняется несколько раз подряд: ждём, пока устоится
+                while read -r -t 0.05 line <&3; do :; done
+                if plank_running && ! dock_ok; then
+                    log "док не у нижнего края после смены экрана, перезапуск"
+                    # намеренный перезапуск — не сбой: док возвращается сразу, без паузы
+                    stop_plank; start_plank; FAILS=0; sleep 2
+                fi ;;
+            *) continue ;;
+        esac
+    elif [ $? -le 128 ]; then
+        cleanup             # xev закрылся: экрана больше нет, сеанс завершён
+    fi
+    if plank_running; then
+        [ $((SECONDS - STARTED)) -gt 30 ] && FAILS=0
+        continue
+    fi
+    # не запускается раз за разом — пробуем всё реже, но не реже раза в минуту
+    [ "$FAILS" -gt 0 ] && sleep $((FAILS * 5 > 60 ? 60 : FAILS * 5))
+    FAILS=$((FAILS + 1))
+    log "дока нет на экране, запускаю"
+    start_plank
+    sleep 2
 done
-wait

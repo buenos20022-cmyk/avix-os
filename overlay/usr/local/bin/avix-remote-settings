@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
 """Удалённый доступ AVIX OS: окно в «Настройки → Система».
 
-- AVIX Connect — подключение по номеру (для компьютера за домашним роутером);
 - удалённый рабочий стол (RDP) — вход по IP-адресу из Windows App или
   «Подключения к удалённому рабочему столу»; при удалённом входе после обычного
   пароля спрашивается облачный пароль;
 - облачный пароль — второй пароль только для удалённого входа.
 
-Если компьютером удалённо не пользуются, оба переключателя можно выключить.
+Если компьютером удалённо не пользуются, переключатель можно выключить.
 Изменения делает /usr/local/sbin/avix-remote-access через pkexec (спросит пароль).
 """
 import subprocess
@@ -101,12 +100,6 @@ def main():
         row.pack_end(sw, False, False, 0)
         box.pack_start(row, False, False, 0)
         return sw
-
-    # --- AVIX Connect
-    sw_connect = switch_row("Подключение по номеру (AVIX Connect)",
-                            "Номер и пароль — в программе AVIX Connect. Работает и за домашним "
-                            "роутером, без внешнего IP-адреса.")
-    sw_connect.set_active(st.get("connect") == "on")
 
     # --- RDP
     ips = addresses()
@@ -225,14 +218,13 @@ def main():
         state["busy"] = True
         run_helper([what, "on" if on else "off"], done)
 
-    sw_connect.connect("notify::active", lambda s, _p: toggle(s, "connect"))
     sw_rdp.connect("notify::active", lambda s, _p: toggle(s, "rdp"))
 
     tip = Gtk.Label(xalign=0)
     tip.set_line_wrap(True)
     tip.set_max_width_chars(60)
     tip.get_style_context().add_class("dim-label")
-    tip.set_text("Если к компьютеру не подключаются по сети, выключите оба переключателя: "
+    tip.set_text("Если к компьютеру не подключаются по сети, выключите переключатель: "
                  "тогда удалённо войти в него нельзя совсем. Подбор пароля RDP блокируется "
                  "автоматически (fail2ban).")
     box.pack_start(tip, False, False, 4)
