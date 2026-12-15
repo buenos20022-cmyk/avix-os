@@ -14,11 +14,11 @@
 </action>
 <action>
 	<icon>weather-widget</icon>
-	<name>Виджеты…</name>
+	<name>Добавить виджет…</name>
 	<submenu></submenu>
 	<unique-id>1797330385187460-2</unique-id>
-	<command>/usr/local/bin/avix-widgets --settings</command>
-	<description>Добавить или настроить виджеты рабочего стола</description>
+	<command>/usr/local/bin/avix-widgets --menu</command>
+	<description>Выбрать виджет из списка: он сразу появится на столе</description>
 	<range></range>
 	<patterns>Рабочий стол;Desktop</patterns>
 	<directories/>

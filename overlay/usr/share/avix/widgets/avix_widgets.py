@@ -202,8 +202,11 @@ def rgb(s):
     return tuple(int(s[i:i + 2], 16) / 255 for i in (1, 3, 5))
 
 
-def text(cr, s, x, y, size, color=WHITE, align="left", weight=400, width=None, lines=1, shadow=True, role=None):
-    """Надпись: x — левый край, середина или правый край (align), y — верх. Возвращает высоту.
+def text(cr, s, x, y, size, color=WHITE, align="left", weight=400, width=None, lines=1, shadow=True, role=None,
+         room=None, tall=None, middle=False):
+    """Надпись: x — левый край, середина или правый край (align), y — верх (middle — середина). Возвращает высоту.
+
+    room, tall — предел ширины и высоты: не помещается — буквы мельче, а не виджет больше.
 
     role: head — заголовок, small — мелкая надпись (само решается по размеру), icon — смайлик,
     его настройки шрифта не касаются."""
@@ -232,6 +235,13 @@ def text(cr, s, x, y, size, color=WHITE, align="left", weight=400, width=None, l
         lay.set_alignment({"left": Pango.Alignment.LEFT, "center": Pango.Alignment.CENTER,
                            "right": Pango.Alignment.RIGHT}[align])
     w, h = lay.get_pixel_size()
+    while size > 6 and (room and w > room or tall and h > tall):
+        size = max(6, min(size * 0.97, size * room / w if room and w > room else size))
+        font.set_absolute_size(size * Pango.SCALE)
+        lay.set_font_description(font)
+        w, h = lay.get_pixel_size()
+    if middle:
+        y -= h / 2
     box = width or w
     left = x - {"left": 0, "center": box / 2, "right": box}[align]
     if shadow:
@@ -245,23 +255,41 @@ def text(cr, s, x, y, size, color=WHITE, align="left", weight=400, width=None, l
     return h
 
 
-def draw_month(cr, x, y, w, year, month, today, f=1):
-    """Сетка месяца: дни недели, выходные, кружок на сегодня. f — размер букв."""
-    step = w / 7
+def even(cr, words, size, room, role="small", weight=400):
+    """Размер, при котором в room помещается самое длинное из слов: в одном ряду буквы одинаковые."""
+    lay = PangoCairo.create_layout(cr)
+    font = Pango.FontDescription()
+    font.set_family(STYLE.get(role + "_font") or "Noto Sans")
+    font.set_weight(STYLE.get(role + "_weight") or weight)
+    font.set_absolute_size(size * STYLE.get(role + "_letters", 100) / 100 * Pango.SCALE)
+    lay.set_font_description(font)
+    widest = 1
+    for s in words:
+        lay.set_text(s, -1)
+        widest = max(widest, lay.get_pixel_size()[0])
+    return size * min(1, room / widest)
+
+
+def draw_month(cr, x, w, rows, year, month, today):
+    """Сетка месяца: дни недели, выходные, кружок на сегодня. rows — середины семи строк."""
+    step, pitch = w / 7, rows[1] - rows[0]
+    names, numbers = even(cr, SHORT, 12, step - 7), even(cr, ["28"], 13, step - 9, weight=700)
     for i, name in enumerate(SHORT):
-        text(cr, name, x + step * (i + 0.5), y, 12, SOFT, "center")
+        text(cr, name, x + step * (i + 0.5), rows[0], names, SOFT, "center", middle=True, role="small")
     for r, week in enumerate(calendar.Calendar(0).monthdayscalendar(year, month)):
         for i, d in enumerate(week):
             if not d:
                 continue
-            cx, cy = x + step * (i + 0.5), y + (22 + r * 26) * f
+            cx, cy = x + step * (i + 0.5), rows[r + 1]
             if (year, month, d) == (today.year, today.month, today.day):
-                rounded(cr, cx - 15 * f, cy - 2 * f, 30 * f, 24 * f, 12 * f)
+                high = min(max(24, 18 * STYLE.get("small_letters", 100) / 100 + 4), max(pitch, 16))
+                wide = min(step, high * 1.25)
+                rounded(cr, cx - wide / 2, cy - high / 2, wide, high, high / 2)
                 cr.set_source_rgba(*CYAN, 1)
                 cr.fill()
-                text(cr, str(d), cx, cy, 13, NAVY, "center", 700, shadow=False, role="small")
+                text(cr, str(d), cx, cy, numbers, NAVY, "center", 700, shadow=False, role="small", middle=True)
             else:
-                text(cr, str(d), cx, cy, 13, SOFT if i >= 5 else WHITE, "center")
+                text(cr, str(d), cx, cy, numbers, SOFT if i >= 5 else WHITE, "center", middle=True, role="small")
 
 
 def load_picture(path, w, h):
@@ -304,6 +332,8 @@ class Widget(Gtk.Window):
         self.hits = []
         self.alive = True
         self.press = None
+        self.grip = None        # тянут за угол: мышь, размеры в начале, сдвинули ли
+        self.hover = self.at_corner = False
         self.user_moved = False
         self.save_id = self.place_id = 0
         self.set_decorated(False)
@@ -322,7 +352,10 @@ class Widget(Gtk.Window):
         self.set_app_paintable(True)
         self.area = Gtk.DrawingArea()
         self.area.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.BUTTON_RELEASE_MASK
-                             | Gdk.EventMask.POINTER_MOTION_MASK)
+                             | Gdk.EventMask.POINTER_MOTION_MASK
+                             | Gdk.EventMask.ENTER_NOTIFY_MASK | Gdk.EventMask.LEAVE_NOTIFY_MASK)
+        self.area.connect("enter-notify-event", self.on_hover, True)
+        self.area.connect("leave-notify-event", self.on_hover, False)
         self.area.connect("draw", self.on_draw)
         self.area.connect("button-press-event", self.on_press)
         self.area.connect("button-release-event", self.on_release)
@@ -388,19 +421,43 @@ class Widget(Gtk.Window):
         return self.conf["size"] / 100
 
     @property
-    def hs(self):
-        """Размер букв заголовков, 1 — обычный."""
-        return self.conf["head_letters"] / 100
-
-    @property
     def ss(self):
-        """Размер букв мелких надписей."""
-        return self.conf["small_letters"] / 100
+        """Размер букв мелких надписей, 1 — обычный."""
+        return STYLE.get("small_letters", 100) / 100
 
-    def use_fonts(self):
+    def use_fonts(self, part=1):
+        """Настройки шрифта. part — какая доля заказанного увеличения букв помещается в виджет."""
         STYLE.clear()
         if self.letters:
             STYLE.update(self.conf)
+            for role, _n in ROLES:
+                v = self.conf[role + "_letters"]
+                STYLE[role + "_letters"] = 100 + (v - 100) * part if v > 100 else v
+
+    def rows(self, spec, bottom=None):
+        """Середины строк. spec — (верх строки при обычных буквах, размер, head/small или None, высота в долях).
+
+        Виджет от размера букв не меняется: крупным буквам отдаются промежутки между строками, все
+        поровну, а когда их не осталось, буквы дальше не растут."""
+        bottom = bottom or self.H
+        usual = [size * tight for _y, size, _r, tight in spec]
+        mid = [y + size * 0.68 for y, size, _r, _t in spec]
+        gaps = [mid[0] - usual[0] / 2] + [
+            mid[i + 1] - mid[i] - (usual[i] + usual[i + 1]) / 2 for i in range(len(spec) - 1)]
+        gaps = [max(g, 0) for g in gaps]
+        last = max(bottom - mid[-1] - usual[-1] / 2, 0)
+        for part in range(20, -1, -1):
+            self.use_fonts(part / 20)
+            high = [u * (STYLE.get(r + "_letters", 100) / 100 if r else 1) for u, (_y, _s, r, _t) in zip(usual, spec)]
+            if sum(high) <= bottom - 4:
+                break
+        left = max(bottom - sum(high), 0) / max(sum(gaps) + last, 1)
+        res, y = [], 0
+        for g, h in zip(gaps, high):
+            y += g * left
+            res.append(y + h / 2)
+            y += h
+        return res
 
     def fit(self):
         """Размер, зависящий от настроек виджета."""
@@ -429,10 +486,28 @@ class Widget(Gtk.Window):
         self.use_fonts()
         cr.push_group()
         self.glass(cr)
+        cr.save()
         self.draw(cr)
+        cr.restore()
         cr.pop_group_to_source()
         cr.paint_with_alpha(self.conf["alpha"] / 100)
+        if self.grip or self.hover and not self.conf["locked"]:
+            self.draw_grip(cr)
         return True
+
+    def draw_grip(self, cr):
+        """Под мышью видно границы виджета и угол, за который его растягивают."""
+        u = 1 / self.k
+        for color, width in ((NAVY, 3 * u), (WHITE, 1.2 * u)):
+            cr.set_source_rgba(*color, 0.35 if color == NAVY else 0.75)
+            cr.set_line_width(width)
+            cr.set_line_cap(cairo.LINE_CAP_ROUND)
+            rounded(cr, 2 * u, 2 * u, self.W - 4 * u, self.H - 4 * u, 14 * u)
+            cr.stroke()
+            for n in (7, 12, 17):
+                cr.move_to(self.W - n * u, self.H - 5 * u)
+                cr.line_to(self.W - 5 * u, self.H - n * u)
+            cr.stroke()
 
     def glass(self, cr):
         g = self.conf["glass"] / 100
@@ -523,17 +598,47 @@ class Widget(Gtk.Window):
         return False
 
     # --- мышь
+    corner = 26         # угол, за который растягивают, точек экрана
+
+    def in_corner(self, e):
+        return not self.conf["locked"] and e.x > self.W * self.k - self.corner and e.y > self.H * self.k - self.corner
+
+    def on_hover(self, _w, _e, inside):
+        self.hover = inside
+        self.redraw()
+        return False
+
+    def stretch(self, dx, dy, start):
+        """Потянули за угол на dx, dy точек экрана: весь виджет крупнее или мельче."""
+        w, h = start["W"] * start["size"] / 100, start["H"] * start["size"] / 100
+        grow = max((w + dx) / w, (h + dy) / h) if dx + dy > 0 else (2 + dx / w + dy / h) / 2
+        self.conf["size"] = round(clamp(start["size"] * grow, 50, 250, 100))
+
     def on_press(self, _w, e):
         if e.type != Gdk.EventType.BUTTON_PRESS:
             return True
         if e.button == 1:
             self.press = (e.x, e.y)
+            if self.in_corner(e):
+                self.grip = [e.x_root, e.y_root, {**self.conf, "W": self.W, "H": self.H}, False]
         elif e.button == 3:
             self.menu = self.build_menu()       # ссылка нужна, иначе меню исчезнет
             self.menu.popup_at_pointer(e)
         return True
 
-    def on_motion(self, _w, e):
+    def on_motion(self, area, e):
+        if self.grip:
+            x, y, start, moved = self.grip
+            dx, dy = e.x_root - x, e.y_root - y
+            if moved or math.hypot(dx, dy) > 4:
+                self.grip[3], self.press = True, None
+                self.stretch(dx, dy, start)
+                self.apply()
+            return True
+        near = self.in_corner(e)
+        if near != self.at_corner:
+            self.at_corner = near
+            area.get_window().set_cursor(Gdk.Cursor.new_from_name(self.get_display(), "nwse-resize") if near else None)
         if self.press and not self.conf["locked"] and \
                 math.hypot(e.x - self.press[0], e.y - self.press[1]) > 6:
             self.press = None
@@ -542,6 +647,11 @@ class Widget(Gtk.Window):
         return True
 
     def on_release(self, _w, e):
+        if e.button == 1 and self.grip:
+            moved, self.grip = self.grip[3], None
+            if moved:
+                self.stretched()
+                return True
         if e.button == 1 and self.press:
             self.press = None
             x, y = e.x / self.k, e.y / self.k
@@ -550,6 +660,13 @@ class Widget(Gtk.Window):
                     action()
                     break
         return True
+
+    def stretched(self):
+        """Отпустили: левый верхний угол остался на месте, а доли экрана теперь другие."""
+        self.remember()
+        self.redraw()
+        if self.app.settings:
+            self.app.settings.refresh()
 
     def build_menu(self):
         m = Gtk.Menu()
@@ -621,9 +738,7 @@ class Clock(Widget):
         self.seen = None
 
     def fit(self):
-        h, s = self.hs, self.ss
-        self.W = 290 * max(h, s if self.conf["month"] else 0.7)
-        self.H = 160 * h + 176 * s if self.conf["month"] else 144 * h
+        self.H = 336 if self.conf["month"] else 144
 
     def update(self):
         key = time.strftime("%Y%m%d%H%M")
@@ -632,12 +747,17 @@ class Clock(Widget):
 
     def draw(self, cr):
         now = datetime.datetime.now()
-        mid, h = self.W / 2, self.hs
-        text(cr, now.strftime("%H:%M"), mid, -2, 72, align="center", weight=300)
-        text(cr, f"{DAYS[now.weekday()]}, {now.day} {MONTHS_GEN[now.month - 1]}", mid, 98 * h, 19, align="center")
+        mid, room = self.W / 2, self.W - 12
+        spec = [(-2, 72, "head", 0.8), (98, 19, "head", 1.08)]
         if self.conf["month"]:
-            text(cr, f"{MONTHS[now.month - 1]} {now.year}", mid, 134 * h, 15, align="center", weight=700)
-            draw_month(cr, 28, 160 * h, self.W - 56, now.year, now.month, now, self.ss)
+            spec += [(134, 15, "head", 1.08), (160, 12, "small", 1.08)] + [(182 + 26 * r, 13, "small", 1.08) for r in range(6)]
+        y = self.rows(spec)
+        text(cr, now.strftime("%H:%M"), mid, y[0], 72, align="center", weight=300, room=room, middle=True)
+        text(cr, f"{DAYS[now.weekday()]}, {now.day} {MONTHS_GEN[now.month - 1]}", mid, y[1], 19, align="center",
+             room=room, middle=True)
+        if self.conf["month"]:
+            text(cr, f"{MONTHS[now.month - 1]} {now.year}", mid, y[2], 15, align="center", weight=700, room=room, middle=True)
+            draw_month(cr, 28, self.W - 56, y[3:], now.year, now.month, now)
 
     def options(self, _win):
         return [("Показывать календарь", option_switch(self, "month"))]
@@ -714,10 +834,6 @@ class Month(Widget):
         was, self.day = self.day, datetime.date.today()
         return was != self.day
 
-    def fit(self):
-        self.W = 250 * max(1, self.hs, self.ss)
-        self.H = 22 + 22 * self.hs + 188 * self.ss
-
     def turn(self, n):
         self.shift = 0 if n == 0 else max(-1200, min(1200, self.shift + n))
         self.redraw()
@@ -726,12 +842,13 @@ class Month(Widget):
         today = datetime.date.today()
         n = today.year * 12 + today.month - 1 + self.shift
         year, month = n // 12, n % 12 + 1
+        y = self.rows([(11, 15, "head", 1.08), (44, 12, "small", 1.08)] + [(66 + 26 * r, 13, "small", 1.08) for r in range(6)])
         for s, x, step in (("‹", 24, -1), ("›", self.W - 24, 1)):
-            text(cr, s, x, 4, 24, align="center")
+            text(cr, s, x, y[0] - 2, 24, align="center", role="icon", middle=True)
             self.hit(x - 18, 2, 36, 36, lambda d=step: self.turn(d))
-        text(cr, f"{MONTHS[month - 1]} {year}", self.W / 2, 11, 15, align="center", weight=700)
+        text(cr, f"{MONTHS[month - 1]} {year}", self.W / 2, y[0], 15, align="center", weight=700, room=self.W - 76, middle=True)
         self.hit(60, 6, self.W - 120, 28, lambda: self.turn(0))
-        draw_month(cr, 14, 22 + 22 * self.hs, self.W - 28, year, month, today, self.ss)
+        draw_month(cr, 14, self.W - 28, y[1:], year, month, today)
 
 
 WEATHER = ((0, "☀️", "Ясно"), (2, "⛅", "Переменная облачность"), (3, "☁️", "Пасмурно"), (48, "🌫️", "Туман"),
@@ -771,24 +888,9 @@ class Weather(Widget):
         super().changed()
         self.update()
 
-    def top(self):
-        """Высоты: начало блока «сейчас», строка с названием погоды, начало прогноза."""
-        now = 10 + 21 * self.hs
-        name = now + max(60 * self.hs, 13 + 36 * self.ss)
-        return now, name, name + 17 * self.ss + 6
-
-    def stacked(self):
-        return self.conf["days"] != 3 or self.ss > 1.3
-
     def fit(self):
-        h, s = self.hs, self.ss
-        self.W = max(250, 30 + 167 * h + 53 * s)
-        if self.conf["days"] == 7:
-            self.W = max(self.W, 380 * max(1, s))
-        elif self.conf["days"] == 3:
-            self.W = max(self.W, 250 * (1 + 0.6 * max(0, s - 1)))
-        rows = 17 * (3 if self.conf["days"] == 7 or self.conf["days"] == 3 and self.stacked() else 2)
-        self.H = self.top()[2] + (rows + 30) * s + 12
+        week = self.conf["days"] == 7
+        self.W, self.H = 380 if week else 250, 207 if week else 190
 
     def update(self):
         if self.conf["city"] and not self.loading and time.time() >= self.next:
@@ -835,34 +937,41 @@ class Weather(Widget):
             text(cr, "Нажмите, чтобы выбрать город", self.W / 2, 112, 14, align="center", width=self.W - 40, lines=2)
             self.hit(0, 0, self.W, self.H, lambda: self.app.open_settings(self.key))
             return
-        text(cr, self.conf["city"], 16, 10, 15, weight=700, width=self.W - 32)
+        low = [(179, 12, "small", 1.08)] if self.conf["days"] == 7 else []
+        y = self.rows([(10, 15, "head", 1.08), (30, 42, "head", 0.8), (91, 12, "small", 1.08), (114, 12, "small", 1.08),
+                       (130, 22, None, 1.1), (162, 12, "small", 1.08)] + low)
+        text(cr, self.conf["city"], 16, y[0], 15, weight=700, width=self.W - 32, middle=True)
         if not self.data:
-            text(cr, "Нет связи, попробую ещё раз" if self.failed else "Загружаю…", self.W / 2, 84, 13, SOFT, "center")
+            text(cr, "Нет связи, попробую ещё раз" if self.failed else "Загружаю…", self.W / 2, 84, 13, SOFT, "center",
+                 room=self.W - 20)
             return
-        d = self.data
+        d, right = self.data, self.W - 16
         icon, name = weather_look(d["code"], d["day"])
-        h, s = self.hs, self.ss
-        now, name_y, y = self.top()
-        text(cr, icon, 14, now + 5, 46 * h, shadow=False, role="icon")
-        text(cr, degrees(d["t"]), 14 + 72 * h, now - 1, 42, weight=300)
-        text(cr, name, 16, name_y, 12, SOFT, width=self.W - 32)
-        text(cr, f"{d['wind']:.0f} м/с", self.W - 16, now + 13, 12, SOFT, "right")
-        text(cr, f"{d['hum']} %", self.W - 16, now + 13 + 18 * s, 12, SOFT, "right")
+        side = 44 * min(self.ss, 1.6)
+        text(cr, icon, 14, y[1] + 5, 46, shadow=False, role="icon", middle=True)
+        text(cr, degrees(d["t"]), 86, y[1], 42, weight=300, room=right - side - 92, middle=True)
+        for n, s in ((-1, f"{d['wind']:.0f} м/с"), (1, f"{d['hum']} %")):
+            text(cr, s, right, y[1] + 3 + n * max(9, 7.5 * self.ss), 12, SOFT, "right", room=side, middle=True)
+        room = right - 16
         if self.conf["days"] == 0:
             hi, lo = d["range"]
-            text(cr, f"{degrees(lo)}…{degrees(hi)}", self.W - 16, name_y, 12, align="right")
+            text(cr, f"{degrees(lo)}…{degrees(hi)}", right, y[2], 12, align="right", room=room * 0.4, middle=True)
+            room *= 0.57
             cells = [(at, weather_look(code, day)[0], [degrees(v)]) for at, code, day, v in d["hours"]]
         else:
             cells = [(SHORT[day.weekday()], weather_look(code)[0],
-                      [degrees(hi), degrees(lo)] if self.stacked() else [f"{degrees(hi)} {degrees(lo)}"])
+                      [degrees(hi), degrees(lo)] if low else [f"{degrees(hi)} {degrees(lo)}"])
                      for day, code, hi, lo in d["days"][:self.conf["days"]]]
+        text(cr, name, 16, y[2], 12, SOFT, room=room, middle=True)
         step = (self.W - 20) / len(cells)
+        days = even(cr, [c[0] for c in cells], 12, step - 6)
+        temps = even(cr, [v for c in cells for v in c[2]], 12, step - 8)
         for i, (head, look, values) in enumerate(cells):
             x = 10 + step * (i + 0.5)
-            text(cr, head, x, y, 12, SOFT, "center")
-            text(cr, look, x, y + 16 * s, 22 * s, align="center", shadow=False, role="icon")
+            text(cr, head, x, y[3], days, SOFT, "center", middle=True, role="small")
+            text(cr, look, x, y[4], 22, align="center", shadow=False, role="icon", middle=True)
             for n, v in enumerate(values):
-                text(cr, v, x, y + (48 + 17 * n) * s, 12, SOFT if n else WHITE, "center")
+                text(cr, v, x, y[5 + n], temps, SOFT if n else WHITE, "center", middle=True, role="small")
 
     def menu_items(self):
         def again():
@@ -946,10 +1055,6 @@ class Cpu(Widget):
         self.cpu = self.mem = self.total = 0.0
         self.shown = None
 
-    def fit(self):
-        u = max(1, self.hs, self.ss)
-        self.W, self.H = 230 * u, 102 * u + 34 * self.ss
-
     @staticmethod
     def times():
         try:
@@ -976,20 +1081,23 @@ class Cpu(Widget):
         return was != self.shown
 
     def draw(self, cr):
-        u = max(1, self.hs, self.ss)
-        for cx, part, name in ((62 * u, self.cpu, "Процессор"), (168 * u, self.mem, "Память")):
+        percent = even(cr, ["88%"], 21, 58, "head", 600)
+        names = even(cr, ["Процессор"], 12, 96)
+        for cx, part, name in ((62, self.cpu, "Процессор"), (168, self.mem, "Память")):
             a0, a1 = math.radians(135), math.radians(405)
             cr.set_line_cap(cairo.LINE_CAP_ROUND)
-            cr.set_line_width(9 * u)
+            cr.set_line_width(9)
             cr.set_source_rgba(*NAVY, 0.45)
-            cr.arc(cx, 58 * u, 40 * u, a0, a1)
+            cr.arc(cx, 58, 40, a0, a1)
             cr.stroke()
             cr.set_source_rgb(*((1, 0.36, 0.42) if part > 0.85 else (1, 0.78, 0.30) if part > 0.6 else CYAN))
-            cr.arc(cx, 58 * u, 40 * u, a0, a0 + (a1 - a0) * max(part, 0.01))
+            cr.arc(cx, 58, 40, a0, a0 + (a1 - a0) * max(part, 0.01))
             cr.stroke()
-            text(cr, f"{part * 100:.0f}%", cx, 58 * u - 15 * self.hs, 21, align="center", weight=600)
-            text(cr, name, cx, 102 * u, 12, SOFT, "center")
-        text(cr, f"{self.mem * self.total:.1f} из {self.total:.1f} ГБ", 168 * u, 102 * u + 14 * self.ss, 10, SOFT, "center")
+            text(cr, f"{part * 100:.0f}%", cx, 57, percent, align="center", weight=600, room=62, middle=True, role="head")
+            # под шкалой две строки: от конца дуги до края
+            text(cr, name, cx, 110 - 8 * (self.ss - 1), names, SOFT, "center", middle=True, role="small")
+        text(cr, f"{self.mem * self.total:.1f} из {self.total:.1f} ГБ", 168, 123 + 2 * (self.ss - 1), 10, SOFT, "center",
+             room=112, middle=True)
 
 
 CURRENCIES = {"RUB": "₽", "USD": "$", "EUR": "€", "UAH": "₴", "KZT": "₸", "BYN": "Br", "CNY": "¥",
@@ -1012,8 +1120,7 @@ class Currency(Widget):
         return re.findall(r"[A-Z]{3}", self.conf["codes"].upper())[:8]
 
     def fit(self):
-        self.W = 220 * max(1, 0.35 * self.hs + 0.65 * self.ss, self.ss * 0.95)
-        self.H = 34 + 28 * self.hs + 28 * self.ss * max(1, len(self.codes()))
+        self.H = 62 + 28 * max(1, len(self.codes()))
 
     def update(self):
         if not self.loading and time.time() >= self.next:
@@ -1035,18 +1142,18 @@ class Currency(Widget):
 
     def draw(self, cr):
         base = self.conf["base"]
-        text(cr, "Курс валют", 16, 10, 14, weight=700)
-        text(cr, self.date, self.W - 16, 12, 12, SOFT, "right")
-        for i, code in enumerate(self.codes()):
-            y = 12 + 28 * self.hs + i * 28 * self.ss
-            text(cr, code, 16, y, 15, SOFT)
+        rows = self.rows([(10, 14, "head", 1.08)] + [(40 + 28 * i, 15, "small", 1.08) for i in range(max(1, len(self.codes())))])
+        text(cr, "Курс валют", 16, rows[0], 14, weight=700, room=self.W - 32 - 56, middle=True)
+        text(cr, self.date, self.W - 16, rows[0], 12, SOFT, "right", room=50, middle=True)
+        for code, y in zip(self.codes(), rows[1:]):
+            text(cr, code, 16, y, 15, SOFT, room=58, middle=True)
             if code in self.rates and base in self.rates:
                 v = self.rates[base] / self.rates[code]
                 s = f"{v:,.2f}" if v >= 1 else f"{v:.4f}"
                 value = s.replace(",", " ").replace(".", ",") + " " + CURRENCIES.get(base, base)
             else:
                 value = "нет данных" if self.rates else "…"
-            text(cr, value, self.W - 16, y, 15, align="right")
+            text(cr, value, self.W - 16, y, 15, align="right", room=self.W - 32 - 64, middle=True)
 
     def options(self, _win):
         e = Gtk.Entry(text=" ".join(self.codes()), placeholder_text="USD EUR CNY, Enter")
@@ -1115,10 +1222,6 @@ class News(Widget):
         self.next = time.time() + (900 if items else 120)
         self.redraw()
 
-    def fit(self):
-        self.W = 300 * (1 + 0.5 * max(0, self.ss - 1))
-        self.H = 20 + 28 * self.hs + 204 * self.ss
-
     def turn(self, n):
         pages = max(1, math.ceil(len(self.items) / 4))
         self.page = (self.page + n) % pages
@@ -1131,22 +1234,22 @@ class News(Widget):
             print("avix-widgets:", e.message, file=sys.stderr)
 
     def draw(self, cr):
-        text(cr, "Новости", 16, 10, 14, weight=700)
+        text(cr, "Новости", 16, 19, 14, weight=700, tall=34, room=self.W - 90, middle=True)
         if not self.items:
             text(cr, "Лента не загрузилась, попробую ещё раз" if self.failed else "Загружаю…",
                  self.W / 2, 110, 13, SOFT, "center", width=self.W - 60, lines=2)
             return
-        for s, x, step in (("‹", self.W - 20 - 28 * self.hs, -1), ("›", self.W - 20, 1)):
-            text(cr, s, x, 1, 22, align="center")
+        for s, x, step in (("‹", self.W - 48, -1), ("›", self.W - 20, 1)):
+            text(cr, s, x, 1, 22, align="center", role="icon")
             self.hit(x - 13, 0, 26, 34, lambda d=step: self.turn(d))
         for i, (name, link) in enumerate(self.items[self.page * 4:self.page * 4 + 4]):
-            y = 14 + 28 * self.hs + i * 51 * self.ss
+            y = 42 + i * 51
             if i:
                 cr.set_source_rgba(1, 1, 1, 0.18)
                 cr.rectangle(16, y - 5, self.W - 32, 1)
                 cr.fill()
-            text(cr, name, 16, y, 13, width=self.W - 32, lines=2)
-            self.hit(10, y - 3, self.W - 20, 47 * self.ss, lambda u=link: self.open(u))
+            text(cr, name, 16, y - 3 + 24, 13, width=self.W - 32, lines=2, tall=48, middle=True)
+            self.hit(10, y - 3, self.W - 20, 47, lambda u=link: self.open(u))
 
     def menu_items(self):
         def again():
@@ -1365,21 +1468,6 @@ def date_button(day, pick):
     return b
 
 
-class Paper(Widget):
-    """Виджет, высота которого зависит от текста: paint() рисует и возвращает высоту."""
-    least = 110
-
-    def paint(self, cr):
-        raise NotImplementedError
-
-    def fit(self):
-        probe = cairo.Context(cairo.ImageSurface(cairo.FORMAT_ARGB32, 8, 8))
-        self.H = min(max(math.ceil(self.paint(probe)), self.least), 460)
-
-    def draw(self, cr):
-        self.paint(cr)
-
-
 SMILE_DIR = "/usr/share/avix/smiles"      # картинки 001-имя.png: новые достаточно положить сюда
 _smiles = {}
 
@@ -1412,7 +1500,7 @@ def smile_face(name, side=32):
 EMOJI = "🎂 🥳 ✈️ 🚗 🏠 👶 💍 🎓 💼 ⚽ 🎸".split()
 
 
-class Days(Paper):
+class Days(Widget):
     kind, title, note = "days", "Дней до…", "Сколько осталось до события, потом смайлик"
     W, H = 220, 190
     place0 = (0.5, 0.5)
@@ -1440,18 +1528,32 @@ class Days(Paper):
                     return d
         return day
 
-    def paint(self, cr):
-        h, s = self.hs, self.ss
-        self.W = 220 * max(1, 0.5 + 0.5 * max(h, s))
-        mid, day = self.W / 2, self.target()
-        self.hit(0, 0, self.W, 460, lambda: self.app.open_settings(self.key))
-        y = 12 + text(cr, self.conf["event"].strip() or "Событие", mid, 12, 16, align="center", weight=700,
-                      width=self.W - 28, lines=2)
+    def event_lines(self):
+        probe = cairo.Context(cairo.ImageSurface(cairo.FORMAT_ARGB32, 8, 8))
+        high = text(probe, self.conf["event"].strip() or "Событие", 0, 0, 16, weight=700, width=self.W - 28, lines=2, role="head")
+        return 2 if high > 30 * STYLE["head_letters"] / 100 else 1
+
+    def fit(self):
+        STYLE["head_letters"] = 100
+        self.two = self.event_lines() - 1       # длинное название — вторая строка
+        self.H = 172 + 22 * self.two
+
+    def draw(self, cr):
+        mid, day, more = self.W / 2, self.target(), 22 * self.two
+        self.hit(0, 0, self.W, self.H, lambda: self.app.open_settings(self.key))
+        event = self.conf["event"].strip() or "Событие"
+        left = (day - datetime.date.today()).days if day else 0
+        face = day and left <= 0
+        y = self.rows([(12 + more / 2, 16, "head", 1.08 + 1.36 * self.two),
+                       (44 + more, 62, None, 1.36) if face else (36 + more, 60, "head", 0.78),
+                       (122 + more, 15, "head" if day and left == 0 else "small", 1.08), (145 + more, 12, "small", 1.08)])
+        text(cr, event, mid, y[0], 16, align="center", weight=700, width=self.W - 28, lines=2,
+             tall=(24 + 23 * self.two) * STYLE["head_letters"] / 100, role="head", middle=True)
         if not day:
-            return y + 8 + text(cr, "Нажмите, чтобы выбрать дату", mid, y + 8, 13, SOFT, "center", width=self.W - 28, lines=2) + 14
-        left = (day - datetime.date.today()).days
-        if left > 0:
-            y += text(cr, str(left), mid, y - 4, 60, align="center", weight=300) - 10
+            text(cr, "Нажмите, чтобы выбрать дату", mid, y[1], 13, SOFT, "center", width=self.W - 28, lines=2, middle=True)
+            return
+        if not face:
+            text(cr, str(left), mid, y[1], 60, align="center", weight=300, room=self.W - 20, middle=True)
             word = plural(left, "день остался", "дня осталось", "дней осталось")
         else:
             name = self.conf["smile"]
@@ -1460,18 +1562,18 @@ class Days(Paper):
             pic = self.face[1]
             if pic:
                 cr.save()
-                cr.translate(mid - 42 * h, y + 5)
-                cr.scale(84 * h / pic.get_width(), 84 * h / pic.get_height())
+                cr.translate(mid - 40, y[1] - 40)
+                cr.scale(80 / pic.get_width(), 80 / pic.get_height())
                 Gdk.cairo_set_source_pixbuf(cr, pic, 0, 0)
                 cr.get_source().set_filter(cairo.FILTER_GOOD)
                 cr.paint()
                 cr.restore()
             else:
-                text(cr, name if len(name) < 4 else "🎉", mid, y + 4, 64 * h, align="center", shadow=False, role="icon")
-            y += 92 * h
+                text(cr, name if len(name) < 4 else "🎉", mid, y[1], 62, align="center", shadow=False, role="icon", middle=True)
             word = "Сегодня!" if left == 0 else f"Прошло {-left} {plural(left, 'день', 'дня', 'дней')}"
-        y += text(cr, word, mid, y, 15, align="center", weight=700 if left == 0 else 400)
-        return y + 2 + text(cr, long_date(day), mid, y + 2, 12, SOFT, "center") + 12
+        text(cr, word, mid, y[2], 15, align="center", weight=700 if left == 0 else 400, room=self.W - 20, middle=True,
+             role="head" if left == 0 else "small")
+        text(cr, long_date(day), mid, y[3], 12, SOFT, "center", room=self.W - 20, middle=True)
 
     def options(self, win):
         def keep(k, v):
@@ -1540,7 +1642,167 @@ class Note(Widget):
     defaults = {"glass": 0, "text": "", "paper": "yellow", "sheet": "curl", "decor": "", "band": True,
                 "width": 250, "height": 220, "when": "", "rang": False}
     own = {"text": "", "when": "", "rang": False}
-    grip = None         # тянут за угол: мышь и размер в начале
+    corner = 44
+    part = 1            # какая доля увеличения букв помещается на лист
+    view = None         # поле ввода, пока пишут прямо на листке
+    saving = 0
+
+    def start(self):
+        self.remove(self.area)
+        self.over = Gtk.Overlay()
+        self.over.add(self.area)
+        self.add(self.over)
+        self.area.set_has_tooltip(True)
+        self.area.connect("query-tooltip", self.on_tip)
+
+    def icons(self):
+        """Места значков: карандаш и корзина в правом верхнем углу листа."""
+        _sheet, decor, _band = self.look()
+        x, y, w, _h = sticker.frame(self.W, self.H, decor)
+        return (x + w - 50, y + 8), (x + w - 26, y + 8)
+
+    def on_tip(self, _w, px, py, _keys, tip):
+        for (x, y), name in zip(self.icons(), ("Готово" if self.view else "Править текст", "В корзину")):
+            if x - 5 <= px / self.k <= x + 19 and y - 7 <= py / self.k <= y + 21:
+                tip.set_text(name)
+                return True
+        return False
+
+    # --- правка прямо на листке
+    def edit(self):
+        if self.view:
+            self.finish()
+            return
+        self.conf["rang"] = False
+        self.view = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR)
+        buf = self.view.get_buffer()
+        buf.set_text(self.conf["text"])
+        self.tags = buf.create_tag("head"), buf.create_tag("body")
+        self.roll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, halign=Gtk.Align.START, valign=Gtk.Align.START)
+        self.css = Gtk.CssProvider()
+        for w in (self.view, self.roll):
+            w.get_style_context().add_provider(self.css, Gtk.STYLE_PROVIDER_PRIORITY_USER)
+        self.roll.add(self.view)
+        self.over.add_overlay(self.roll)
+        buf.connect("changed", self.on_typed)
+        self.view.connect("focus-out-event", lambda *_a: GLib.timeout_add(150, self.left_alone) and False)
+        self.view.connect("key-press-event", lambda _w, e: e.keyval == Gdk.KEY_Escape and (self.finish() or True))
+        self.apply()
+        self.roll.show_all()
+        self.set_accept_focus(True)         # обычно виджет клавиатуру не забирает
+        self.present_with_time(Gtk.get_current_event_time())
+        self.view.grab_focus()
+        buf.place_cursor(buf.get_end_iter())
+
+    def left_alone(self):
+        """Щёлкнули в другое место — правка закончена (своё меню поля ввода не в счёт)."""
+        if self.view and not self.has_toplevel_focus() and not Gtk.grab_get_current():
+            self.finish()
+        return False
+
+    def on_typed(self, buf):
+        self.conf["text"] = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), False)[:3000]
+        high = self.H
+        self.apply()
+        if self.H != high:
+            self.place()        # лист стал длиннее: не уходить за край экрана
+        if self.saving:
+            GLib.source_remove(self.saving)
+
+        def save():
+            self.saving = 0
+            self.app.conf.save()
+            return False
+        self.saving = GLib.timeout_add(500, save)
+
+    def finish(self):
+        if not self.view:
+            return
+        self.view = None
+        self.roll.destroy()
+        self.set_accept_focus(False)
+        self.changed()
+        if self.app.settings and self.app.settings.kind == self.key:
+            self.app.settings.fill(self.key)
+
+    def on_destroy(self, *a):
+        self.view = None
+        if self.saving:
+            GLib.source_remove(self.saving)
+            self.saving = 0
+        super().on_destroy(*a)
+
+    def apply(self):
+        super().apply()
+        if not self.view or not self.alive:
+            return
+        # поле ввода ложится точно на место текста и пишет теми же буквами
+        k, (x, y, w, h) = self.k, sticker.frame(self.W, self.H, self.look()[1])
+        top = self.top(y)
+        self.use_fonts(self.part)
+        ink = self.ink()
+        self.css.load_from_data((
+            "textview, textview text, scrolledwindow { background: transparent; border: none; } "
+            "textview text { color: %s; caret-color: %s; }" % ((self.conf["small_color"] or "#%02x%02x%02x" % tuple(
+                round(v * 255) for v in ink),) * 2)).encode())
+        for tag, role, size, weight in zip(self.tags, ("head", "small"), (16, 14), (700, 400)):
+            font = Pango.FontDescription()
+            font.set_family(STYLE[role + "_font"] or "Noto Sans")
+            font.set_weight(STYLE[role + "_weight"] or weight)
+            font.set_absolute_size(size * STYLE[role + "_letters"] / 100 * k * Pango.SCALE)
+            tag.set_property("font-desc", font)
+            if STYLE[role + "_color"]:
+                tag.set_property("foreground", STYLE[role + "_color"])
+            if role == "small":
+                self.view.override_font(font)
+        buf = self.view.get_buffer()
+        a, z = buf.get_bounds()
+        line = buf.get_iter_at_line(1)
+        line = line[1] if isinstance(line, tuple) else line
+        if buf.get_line_count() < 2:
+            line = z
+        buf.remove_all_tags(a, z)
+        buf.apply_tag(self.tags[0], a, line)
+        buf.apply_tag(self.tags[1], line, z)
+        self.roll.set_margin_start(round((x + 14) * k))
+        self.roll.set_margin_top(round(top * k))
+        self.roll.set_size_request(round((w - 28) * k), max(20, round((y + h - 12 - top) * k)))
+
+    def trash(self):
+        """Текст — файлом в корзину системы (оттуда его можно вернуть), листок — со стола."""
+        body = self.conf["text"].strip()
+        if body:
+            folder = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DOCUMENTS) or ""
+            folder = folder if os.path.isdir(folder) else os.path.expanduser("~")
+            name = " ".join(re.sub(r"[^\w ,.!?№%+-]+", " ", body.split("\n")[0]).split())[:50].strip(" .") or "без названия"
+            path, n = os.path.join(folder, f"Заметка — {name}.txt"), 2
+            while os.path.lexists(path):
+                path, n = os.path.join(folder, f"Заметка — {name} {n}.txt"), n + 1
+            try:
+                with open(path, "x", encoding="utf-8") as f:
+                    f.write(body + "\n")
+                Gio.File.new_for_path(path).trash(None)
+            except (OSError, GLib.Error) as e:      # корзины нет: заметку не терять
+                print("avix-widgets: заметка не ушла в корзину:", e, file=sys.stderr)
+                if os.path.exists(path):
+                    os.remove(path)
+                return
+        self.view = None
+        app, key = self.app, self.key
+        if "-" in key:
+            GLib.idle_add(app.remove, key)
+        else:       # первый листок из списка не убирается, он выключается чистым
+            self.conf.update(self.own)
+            GLib.idle_add(app.switch, key, False)
+
+    def ink(self):
+        paper = self.paper()
+        return INK if paper and 0.3 * paper[0] + 0.59 * paper[1] + 0.11 * paper[2] >= 0.45 else WHITE
+
+    def top(self, y):
+        """Верх текста: под полосой, значками и тем, чем листок прикреплён."""
+        _sheet, decor, band = self.look()
+        return y + max(sticker.BAND + 6 if band else 28, {"pin": 34, "clip": 46, "binder": 32}.get(decor, 0))
 
     def moment(self):
         try:
@@ -1585,9 +1847,18 @@ class Note(Widget):
     def fit(self):
         self.W, self.H = (int(clamp(self.conf[k], 150, 640, 250)) for k in ("width", "height"))
         probe = cairo.Context(cairo.ImageSurface(cairo.FORMAT_ARGB32, 8, 8))
-        self.H = min(max(self.H, math.ceil(self.write(probe))), 640)      # текст не помещается — лист длиннее
+        # текста слишком много для листа — лист длиннее; крупные буквы лист не растягивают
+        self.part = 0
+        self.use_fonts(0)
+        self.H = min(max(self.H, math.ceil(self.write(probe))), 640)
+        for part in range(20, 0, -1):
+            self.use_fonts(part / 20)
+            if self.write(probe) <= self.H:
+                self.part = part / 20
+                break
 
     def draw(self, cr):
+        self.use_fonts(self.part)
         sheet, decor, band = self.look()
         paper = self.paper()
         if paper:
@@ -1601,15 +1872,18 @@ class Note(Widget):
             cr.set_line_width(4)
             cr.stroke()
         sticker.draw_decor(cr, decor, x, y, w, h)
-        self.hit(0, 0, self.W, self.H, self.calm if self.conf["rang"] else lambda: self.app.open_settings(self.key))
+        self.hit(0, 0, self.W, self.H, self.calm if self.conf["rang"] else self.edit)
+        alpha = 0.9 if self.hover or self.view else 0.45
+        for (ix, iy), draw, action in zip(self.icons(), (sticker.icon_pencil, sticker.icon_trash), (self.edit, self.trash)):
+            draw(cr, ix, iy, self.ink(), alpha)
+            self.hit(ix - 5, iy - 7, 24, 28, action)
 
     def write(self, cr, rules=False):
         """Текст на листе. Возвращает высоту, которая нужна виджету."""
         s, paper = self.ss, self.paper()
-        _sheet, decor, band = self.look()
+        _sheet, decor, _band = self.look()
         x, y, w, h = sticker.frame(self.W, self.H, decor)
-        bright = paper and 0.3 * paper[0] + 0.59 * paper[1] + 0.11 * paper[2] >= 0.45
-        ink, plain, width, left = INK if bright else WHITE, not paper, w - 28, x + 14
+        ink, plain, width, left = self.ink(), not paper, w - 28, x + 14
         head, _, rest = self.conf["text"].strip().partition("\n")
         foot = ""
         if self.conf["rang"]:
@@ -1618,11 +1892,15 @@ class Note(Widget):
             m = self.moment()
             foot = f"🔔 {m.day} {MONTHS_GEN[m.month - 1]}, {m:%H:%M}"
         tail = (20 * s if foot else 0) + 10
-        # под скрепкой, зажимом, кнопкой и скотчем текст начинается ниже
-        top = y + max(sticker.BAND + 6 if band else 12, {"pin": 34, "tape": 24, "clip": 46, "binder": 32}.get(decor, 0))
+        top = self.top(y)
+        real = cr.get_target().get_width() != 8 if isinstance(cr.get_target(), cairo.ImageSurface) else True
+        if self.view and real:      # текст сейчас в поле ввода
+            if foot:
+                text(cr, foot, left, y + h - tail, 12, ink, room=width - 34, shadow=plain, role="small")
+            return 0
         cr.save()
         cr.rectangle(0, 0, self.W, max(y + h - tail, top) if h > 0 else 640)
-        if rules or cr.get_target().get_width() != 8:
+        if real:
             cr.clip()
         else:
             cr.new_path()
@@ -1641,48 +1919,22 @@ class Note(Widget):
             at += text(cr, rest.rstrip(), left, at, 14, ink, width=width, lines=40, shadow=plain, role="small")
         cr.restore()
         if foot:
-            text(cr, foot, left, y + h - tail, 12, ink, width=width - 30, shadow=plain, role="small")
+            text(cr, foot, left, y + h - tail, 12, ink, room=width - (34 if _sheet == "curl" else 0), shadow=plain, role="small")
         return at + tail + sticker.BOTTOM
 
-    # --- размер: потянуть за правый нижний угол
-    def on_press(self, area, e):
-        if e.type == Gdk.EventType.BUTTON_PRESS and e.button == 1 and not self.conf["locked"] and \
-                e.x / self.k > self.W - 44 and e.y / self.k > self.H - 44:
-            self.grip = (e.x_root, e.y_root, self.W, self.H, False)
-            return True
-        return super().on_press(area, e)
+    def stretch(self, dx, dy, start):
+        """У листка меняются ширина и высота, буквы остаются."""
+        k = self.k
+        self.conf["width"] = int(clamp(start["W"] + dx / k, 150, 640, 250))
+        self.conf["height"] = int(clamp(start["H"] + dy / k, 150, 640, 220))
 
-    def on_motion(self, area, e):
-        if not self.grip:
-            near = not self.conf["locked"] and e.x / self.k > self.W - 44 and e.y / self.k > self.H - 44
-            if near != getattr(self, "near", False):
-                self.near = near
-                cursor = Gdk.Cursor.new_from_name(self.get_display(), "nwse-resize") if near else None
-                area.get_window().set_cursor(cursor)
-            return super().on_motion(area, e)
-        x, y, w, h, moved = self.grip
-        dx, dy = (e.x_root - x) / self.k, (e.y_root - y) / self.k
-        if moved or math.hypot(dx, dy) > 4:
-            self.grip = (x, y, w, h, True)
-            self.conf.update(width=int(clamp(w + dx, 150, 640, 250)), height=int(clamp(h + dy, 150, 640, 220)))
-            self.apply()
-        return True
-
-    def on_release(self, area, e):
-        if self.grip and e.button == 1:
-            moved, self.grip = self.grip[4], None
-            if moved:
-                self.conf["height"] = int(self.H)
-                self.remember()         # левый верхний угол остался на месте, доли экрана — другие
-                if self.app.settings:
-                    self.app.settings.refresh()
-            else:
-                self.calm() if self.conf["rang"] else self.app.open_settings(self.key)
-            return True
-        return super().on_release(area, e)
+    def stretched(self):
+        self.conf["height"] = int(self.H)
+        super().stretched()
 
     def menu_items(self):
-        return [("Изменить…", lambda: self.app.open_settings(self.key)), ("Напомнить через 10 минут", lambda: self.later(10)),
+        return [("Править текст", self.edit), ("В корзину", self.trash),
+                ("Вид листка и напоминание…", lambda: self.app.open_settings(self.key)), ("Напомнить через 10 минут", lambda: self.later(10)),
                 ("Напомнить через час", lambda: self.later(60))]
 
     def options(self, win):
@@ -2064,7 +2316,8 @@ class Settings(Gtk.Window):
         buttons.pack_start(none, False, False, 0)
         buttons.pack_start(every, False, False, 0)
         self.right.pack_start(buttons, False, False, 0)
-        tip = Gtk.Label(xalign=0, label="Виджет можно перетащить мышью. Правая кнопка по нему открывает меню."
+        tip = Gtk.Label(xalign=0, label="Виджет можно перетащить мышью, а за правый нижний угол растянуть. Буквы растут, "
+                        "пока помещаются: если места мало, растяните виджет. Правая кнопка открывает меню."
                         if w else "Виджет выключен. Включите его слева, чтобы увидеть все настройки.")
         tip.set_line_wrap(True)
         tip.set_max_width_chars(36)
@@ -2096,7 +2349,46 @@ class App(Gtk.Application):
                                  lambda: next(iter(self.shown.values())).get_scale_factor() if self.shown else 1)
         if "--settings" in args:
             self.open_settings()
+        if "--menu" in args:
+            self.quick_menu()
         return 0
+
+    def quick_menu(self):
+        """Список под мышью (пункт в меню рабочего стола): выбранный виджет сразу встаёт на это место."""
+        seat = Gdk.Display.get_default().get_default_seat()
+        root = Gdk.Screen.get_default().get_root_window()
+        _w, x, y, _m = root.get_device_position(seat.get_pointer())
+        self.menu = m = Gtk.Menu()
+        for kind in sorted(WIDGETS, key=lambda k: k != "note"):     # заметку добавляют чаще всего
+            i = Gtk.MenuItem(label=WIDGETS[kind].title)
+            i.connect("activate", lambda _i, k=kind: self.add(k, (x, y)))
+            m.append(i)
+        m.append(Gtk.SeparatorMenuItem())
+        i = Gtk.MenuItem(label="Настроить виджеты…")
+        i.connect("activate", lambda _i: self.open_settings())
+        m.append(i)
+        m.show_all()
+        self.hold()             # виджетов может не быть ни одного: не закрыться, пока выбирают
+        tries = [10]
+
+        def closed(*_a):
+            GLib.timeout_add(1000, lambda: self.release() and False)
+
+        def show():
+            # меню рабочего стола ещё закрывается и держит мышь — попробовать чуть позже
+            tries[0] -= 1
+            spot = Gdk.Rectangle()
+            spot.x, spot.y, spot.width, spot.height = x, y, 1, 1
+            m.popup_at_rect(root, spot, Gdk.Gravity.SOUTH_EAST, Gdk.Gravity.NORTH_WEST, None)
+            if m.get_visible():
+                m.connect("selection-done", closed)
+                return False
+            if tries[0] <= 0:
+                closed()
+                return False
+            return True
+        if show():
+            GLib.timeout_add(100, show)
 
     def open(self, kind):
         if kind not in self.shown:
@@ -2114,9 +2406,12 @@ class App(Gtk.Application):
         if self.settings:
             self.settings.refresh()
 
-    def add(self, kind):
-        """Кнопка «+»: ещё один такой виджет. Если самого виджета на столе нет — включить его."""
-        if not self.conf.data[kind]["on"]:
+    def add(self, kind, spot=None):
+        """Кнопка «+»: ещё один такой виджет. Если самого виджета на столе нет — включить его.
+
+        spot — точка экрана из меню рабочего стола: виджет встаёт туда, а в заметку можно сразу писать."""
+        old = spot and kind == "note" and self.conf.data[kind]["text"].strip()     # убранная заметка с текстом
+        if not self.conf.data[kind]["on"] and not old:
             key = kind
         else:
             key = next((f"{kind}-{n}" for n in range(2, 100) if f"{kind}-{n}" not in self.conf.data), None)
@@ -2125,6 +2420,15 @@ class App(Gtk.Application):
             self.conf.data[key] = {**self.conf.data[kind], "fx": None, "fy": None, "locked": False,
                                    **WIDGETS[kind].own}
         self.switch(key, True)
+        if spot:
+            w = self.shown[key]
+            a, fw, fh = w.free_space()
+            w.conf["fx"] = round(min(max((spot[0] - a.x) / fw, 0.0), 1.0), 4)
+            w.conf["fy"] = round(min(max((spot[1] - a.y) / fh, 0.0), 1.0), 4)
+            w.place()
+            self.conf.save()
+            if kind == "note":
+                GLib.timeout_add(200, lambda: w.alive and not w.view and w.edit() and False)
         if self.settings:
             self.settings.select(key)
 

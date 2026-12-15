@@ -266,3 +266,39 @@ def pencil(cr, x, y, w, h):
     cr.close_path()
     cr.set_source_rgb(.95, .50, .55)
     cr.fill()
+
+
+def icon_pencil(cr, x, y, ink, alpha):
+    """Значок «править», 14 x 14."""
+    cr.save()
+    cr.translate(x, y)
+    cr.set_source_rgba(*ink, alpha)
+    cr.set_line_width(1.3)
+    cr.set_line_join(cairo.LINE_JOIN_ROUND)
+    cr.move_to(1.5, 12.5)
+    cr.line_to(2.4, 9)
+    cr.line_to(9.8, 1.6)
+    cr.line_to(12.4, 4.2)
+    cr.line_to(5, 11.6)
+    cr.close_path()
+    cr.move_to(8, 3.4)
+    cr.line_to(10.6, 6)
+    cr.stroke()
+    cr.restore()
+
+
+def icon_trash(cr, x, y, ink, alpha):
+    """Значок «в корзину», 14 x 14."""
+    cr.save()
+    cr.translate(x, y)
+    cr.set_source_rgba(*ink, alpha)
+    cr.set_line_width(1.3)
+    cr.set_line_cap(cairo.LINE_CAP_ROUND)
+    cr.set_line_join(cairo.LINE_JOIN_ROUND)
+    for line in (((1, 3.2), (13, 3.2)), ((5, 3), (5.4, 1.2), (8.6, 1.2), (9, 3)),
+                 ((2.6, 3.4), (3.4, 13), (10.6, 13), (11.4, 3.4)), ((5.6, 5.8), (5.9, 10.6)), ((8.4, 5.8), (8.1, 10.6))):
+        cr.move_to(*line[0])
+        for p in line[1:]:
+            cr.line_to(*p)
+    cr.stroke()
+    cr.restore()
