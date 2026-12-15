@@ -169,3 +169,12 @@
     сервер ждёт подтверждения: пауза около 0,3 с при задержке сети 155 мс (`XRDP_GFX_FRAMES_IN_FLIGHT=8`, предел 16).
     Windows App на Mac обновляет картинку раз в 50 мс, то есть 20 кадров в секунду; с сервера это не меняется.
     Лимит пока не подняли: нужен перезапуск RDP.
+  - **Claude (вкладка Code) для Linux, бета 19.9903.1.** Официальный репозиторий, порядок из code.claude.com/docs/en/desktop-linux:
+    ключ `https://downloads.claude.ai/claude-desktop/key.asc` в `/usr/share/keyrings/claude-desktop-archive-keyring.asc`
+    (сверить отпечаток `31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE`), строка `deb` в `/etc/apt/sources.list.d/claude-desktop.list`,
+    затем `apt-get install --no-install-recommends claude-desktop`. Без рекомендуемых пакетов нет QEMU, поэтому Cowork не работает,
+    а Code он не нужен. Добавились ещё `xdg-desktop-portal` и `xdg-desktop-portal-gtk`. Занимает около 0,9 ГБ диска.
+    Обновляется вместе с системой. В ISO не встроен.
+    Запуск проверен на скрытом экране без входа в аккаунт: занято памяти примерно на 0,5 ГБ больше.
+  - **Почему рабочий стол не на Oracle:** задержка с Mac владельца до Oracle около 270 мс (скачет 237–295), до insgames 158 мс.
+    Oracle на ping не отвечает, мерили временем соединения: `curl -o /dev/null -s -w "%{time_connect}" http://АДРЕС/`.
