@@ -17,7 +17,7 @@
   "bundle": {
     "active": true,
     "targets": ["deb"],
-    "category": "Network",
+    "category": "DeveloperTool",
     "publisher": "AVIX OS",
     "shortDescription": "Codex Mint: ИИ-разработчик",
     "longDescription": "Окно Codex Mint (app.glun.uk) для AVIX OS.",

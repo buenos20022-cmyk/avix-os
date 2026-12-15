@@ -3,6 +3,7 @@
   "mainBinaryName": "imex",
   "identifier": "uk.inspired20000.imex",
   "bundle": {
+    "category": "SocialNetworking",
     "shortDescription": "IMEX: мессенджер",
     "longDescription": "Окно мессенджера IMEX для AVIX OS. Ключи и переписка хранятся только на этом компьютере.",
     "icon": [
