@@ -18,7 +18,7 @@
 | **libx264** | из Ubuntu (`libx264-164`) | Сам кодировщик H.264. Работает на процессоре | ставит `extras/xrdp/install.sh` |
 | **libjpeg-turbo, pixman, opus, mp3lame, imlib2, fuse3** | из Ubuntu | Запасное сжатие, обработка кадра, звук, экран входа, передача файлов через буфер | там же |
 | **picom** | v13, своя сборка | Тени и анимации окон. В Ubuntu версия 10.2, анимаций в ней нет | `extras/picom` |
-| **Plank** | 0.11.89 + правка AVIX | Dock с увеличением и затухающим отскоком значков | `extras/plank` |
+| **Plank** | 0.11.89 + две правки AVIX | Dock: увеличение волной на три соседних значка, как в macOS (в Plank растёт один), и затухающий отскок | `extras/plank` |
 | **pipewire, wireplumber, pipewire-pulse** | из Ubuntu | Звук в системе | `config/packages.list` |
 | **pipewire-module-xrdp** | из Ubuntu | Передаёт звук и микрофон через RDP | там же |
 | **pulseaudio-utils** | из Ubuntu | Даёт команду `pactl`. Без неё звук RDP не становится основным, и тишина | там же |

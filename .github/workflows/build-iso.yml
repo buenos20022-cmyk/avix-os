@@ -157,7 +157,7 @@ jobs:
           done
           # убраны по решению владельца и не должны вернуться зависимостями
           if grep -E '^(rustdesk|codex-mint|imex|libreoffice-[a-z]+) ' "$tmp/manifest"; then echo 'Removed package is back'; exit 1; fi
-          grep -qE '^plank .*avix1' "$tmp/manifest" || { echo 'plank is not the AVIX build'; exit 1; }
+          grep -qE '^plank .*avix2' "$tmp/manifest" || { echo 'plank is not the AVIX build'; exit 1; }
 
           echo '== Files in live system =='
           mkdir -p "$tmp/mnt"
