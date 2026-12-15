@@ -129,17 +129,6 @@ update-alternatives --set default.plymouth "$T/avix/avix.plymouth"
 echo "--- права на программы AVIX (файлы могли прийти без флага запуска)"
 chmod 755 /usr/local/bin/avix-* /usr/local/sbin/avix-* /usr/local/bin/xfdesktop-settings 2>/dev/null || true
 
-echo "--- Codex Mint и IMEX: в меню свои ярлыки AVIX (выбор движка), ярлыки пакетов Tauri скрыты"
-for p in codex-mint imex; do
-    # пакета может не быть (Tauri ещё не собран): dpkg -L тогда вернёт ошибку, а set -e/pipefail оборвали бы настройку
-    dpkg -s "$p" >/dev/null 2>&1 || continue
-    dpkg -L "$p" 2>/dev/null | grep -E '^/usr/share/applications/.+\.desktop$' | while read -r f; do
-        [ -f "$f" ] || continue
-        grep -q '^NoDisplay=' "$f" || sed -i '/^\[Desktop Entry\]/a NoDisplay=true' "$f"
-        echo "скрыт ярлык пакета: $f"
-    done || true
-done
-
 echo "--- меню и «Настройки»: свои окна AVIX вместо дублей и английских ярлыков пакетов"
 # xscreensaver-settings → «Заставка»; nm-connection-editor → «Сеть»; GNOME Software → «Магазин
 # приложений» и «Обновления»; calamares → «Установить AVIX OS» (только в доке живого режима)
@@ -224,11 +213,11 @@ elif [ -d /usr/share/icons/breeze_cursors ]; then
 fi
 
 echo "--- службы"
-systemctl enable NetworkManager lightdm mbpfan unattended-upgrades earlyoom avix-browser-update.timer || true
+systemctl enable NetworkManager lightdm mbpfan unattended-upgrades earlyoom || true
 
-echo "--- браузер по умолчанию: AVIX Браузер"
-update-alternatives --install /usr/bin/x-www-browser x-www-browser /usr/local/bin/avix-browser 250
-update-alternatives --set x-www-browser /usr/local/bin/avix-browser
+echo "--- браузер по умолчанию: Google Chrome (avix-chrome поставит его, если ещё нет)"
+update-alternatives --install /usr/bin/x-www-browser x-www-browser /usr/local/bin/avix-chrome 250
+update-alternatives --set x-www-browser /usr/local/bin/avix-chrome
 update-desktop-database -q /usr/share/applications || true
 systemctl set-default graphical.target
 # Живой режим и установщик не должны ждать сеть при загрузке

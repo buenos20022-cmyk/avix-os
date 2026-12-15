@@ -1,3 +1,0 @@
-#!/bin/sh
-# Окно веб-приложения на движке AVIX Браузера (Chromium через Qt WebEngine)
-exec /opt/avix-browser/venv/bin/python3 -I /opt/avix-browser/avix_webapp.py "$@"

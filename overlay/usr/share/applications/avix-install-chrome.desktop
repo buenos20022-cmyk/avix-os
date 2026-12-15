@@ -6,5 +6,3 @@ Exec=/usr/local/bin/avix-chrome
 Icon=web-browser
 Terminal=false
 Categories=Network;System;
-# в меню не показываем: установщик стоит в доке живого режима, Chrome — по желанию через avix-chrome
-NoDisplay=true

@@ -1750,9 +1750,7 @@ class BrowserApp(QObject):
         st.setAttribute(A.LocalContentCanAccessRemoteUrls, True)
         st.setAttribute(A.LocalContentCanAccessFileUrls, True)
         st.setAttribute(A.DnsPrefetchEnabled, not LOW_MEMORY)
-        # Google не пускает в аккаунт «встроенные браузеры» и узнаёт их по слову QtWebEngine
-        # в User-Agent. Движок у нас — тот же Chromium, поэтому представляемся как Chrome.
-        profile.setHttpUserAgent(re.sub(r"\s*QtWebEngine/\S+", "", profile.httpUserAgent()))
+        # User-Agent не меняем: браузер называет себя честно (Chromium + QtWebEngine)
         profile.downloadRequested.connect(self.on_download)
 
     def favicon(self, url):

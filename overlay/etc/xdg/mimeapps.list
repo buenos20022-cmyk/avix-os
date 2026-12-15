@@ -1,6 +1,11 @@
 [Default Applications]
-text/html=avix-browser.desktop
-application/xhtml+xml=avix-browser.desktop
-x-scheme-handler/http=avix-browser.desktop
-x-scheme-handler/https=avix-browser.desktop
-x-scheme-handler/about=avix-browser.desktop
+text/html=google-chrome.desktop;avix-chrome.desktop;
+application/xhtml+xml=google-chrome.desktop;avix-chrome.desktop;
+x-scheme-handler/http=google-chrome.desktop;avix-chrome.desktop;
+x-scheme-handler/https=google-chrome.desktop;avix-chrome.desktop;
+x-scheme-handler/about=google-chrome.desktop;avix-chrome.desktop;
+image/jpeg=org.xfce.ristretto.desktop;
+image/png=org.xfce.ristretto.desktop;
+image/gif=org.xfce.ristretto.desktop;
+image/bmp=org.xfce.ristretto.desktop;
+image/tiff=org.xfce.ristretto.desktop;

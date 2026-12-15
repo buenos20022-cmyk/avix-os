@@ -251,7 +251,7 @@ def main():
     bar_image(360, 6, [(255, 255, 255)] * 2, alpha=46).save(out("/usr/share/plymouth/themes/avix/track.png"))
     bar_image(360, 6, X_GRAD).save(out("/usr/share/plymouth/themes/avix/fill.png"))
     bar_image(300, 40, [(255, 255, 255)] * 2, alpha=235).save(out("/usr/share/plymouth/themes/avix/entry.png"))
-    bird(256).save(out("/usr/share/avix-browser/bird.png"))
+    bird(256).save(out("/usr/share/avix/bird.png"))
     cb = "/etc/calamares/branding/avix"
     calamares_welcome().save(out(f"{cb}/welcome.png"))
     app_tile(256).save(out(f"{cb}/logo.png"))

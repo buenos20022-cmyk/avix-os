@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Виджеты
+Name[en]=Widgets
+Comment=Часы, погода, календарь и другое на рабочем столе: включить, размер, прозрачность, рамка
+Comment[en]=Desktop gadgets: clock, weather, calendar, currency, news
+Exec=/usr/local/bin/avix-widgets --settings
+Icon=weather-widget
+StartupWMClass=Avix-widgets-settings
+Terminal=false
+Categories=Utility;Settings;DesktopSettings;X-XFCE-SettingsDialog;X-XFCE-PersonalSettings;
+Keywords=виджеты;гаджеты;часы;погода;календарь;валюта;новости;слайды;widgets;gadgets;
+StartupNotify=false

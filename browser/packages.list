@@ -1,0 +1,4 @@
+# библиотеки Qt WebEngine (Chromium), нужны только при AVIX_BROWSER="yes"
+python3-venv libnss3 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-image0
+libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 libxcb-xkb1 libegl1 libgl1 libopengl0 libxcomposite1
+libxdamage1 libxrandr2 libxtst6 libxkbfile1 libasound2t64 libfontconfig1 libgbm1 libxshmfence1 libcups2t64

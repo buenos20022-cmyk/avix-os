@@ -7,4 +7,5 @@ Icon=google-chrome
 Terminal=false
 Categories=Network;WebBrowser;
 MimeType=text/html;x-scheme-handler/http;x-scheme-handler/https;
+StartupWMClass=Google-chrome
 NoDisplay=true

@@ -21,6 +21,7 @@ sed -i 's|^param=Xorg$|param=/usr/lib/xorg/Xorg|' /etc/xrdp/sesman.ini
 # порт слушает отдельный пользователь xrdp, а не root (в пакете Ubuntu было так же)
 sed -i 's/^#runtime_user=xrdp$/runtime_user=xrdp/; s/^#runtime_group=xrdp$/runtime_group=xrdp/' /etc/xrdp/xrdp.ini
 grep -q '^runtime_user=xrdp$' /etc/xrdp/xrdp.ini || { echo "не удалось задать runtime_user в xrdp.ini"; exit 1; }
+bash "$HERE/login-screen.sh"
 adduser --quiet xrdp ssl-cert
 ldconfig
 

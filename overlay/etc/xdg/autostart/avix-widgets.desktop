@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=AVIX: виджеты рабочего стола
+Exec=/usr/local/bin/avix-widgets --login
+NoDisplay=true
+OnlyShowIn=XFCE;

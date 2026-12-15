@@ -73,11 +73,10 @@ launch() {
 
 launches() {
     say "Время запуска (до появления окна)"
-    launch "AVIX Браузер" "avix-browser about:blank" "AVIX Браузер" "avix_browser.py"
+    launch "Google Chrome" "google-chrome-stable --new-window about:blank" "Google Chrome" "/opt/google/chrome/chrome"
     launch "Файлы (Thunar)" "thunar" "Thunar" "thunar"
     launch "Терминал" "xfce4-terminal" "Terminal" "xfce4-terminal"
     launch "Текстовый редактор" "mousepad" "Mousepad" "mousepad"
-    launch "Codex Mint" "avix-codex-mint" "Codex Mint" "avix_webapp.py --id codex-mint"
 }
 
 boot() {

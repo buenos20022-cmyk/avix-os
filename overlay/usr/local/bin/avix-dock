@@ -27,13 +27,12 @@ if [ ! -e "$MARK" ]; then
     grep -qw 'boot=casper' /proc/cmdline 2>/dev/null && add install avix-installer.desktop
     add apps      avix-apps.desktop
     add files     thunar.desktop org.xfce.thunar.desktop Thunar.desktop
-    add browser   avix-browser.desktop
-    add codexmint avix-codex-mint.desktop
-    add imex      avix-imex.desktop
+    add chrome    google-chrome.desktop avix-chrome.desktop
     add photos    org.xfce.ristretto.desktop ristretto.desktop
     add video     org.xfce.Parole.desktop org.xfce.parole.desktop parole.desktop
     # ярлык самого GNOME Software: тогда открытое окно магазина не даёт второй значок в доке
     add store     org.gnome.Software.desktop avix-store.desktop
+    add widgets   avix-widgets.desktop
     add settings  xfce-settings-manager.desktop org.xfce.settings.manager.desktop
     add terminal  xfce4-terminal.desktop org.xfce.terminal.desktop
     printf '[PlankDockItemPreferences]\nLauncher=docklet://trash\n' > "$DIR/trash.dockitem"

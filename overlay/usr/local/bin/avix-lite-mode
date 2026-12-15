@@ -50,9 +50,9 @@ def apply(lite):
         with open(XSS, "w", encoding="utf-8") as f:
             f.write(text)
     if lite:
-        run("pkill", "-u", str(os.getuid()), "-f", "/usr/share/avix/clock/avix_clock.py")
+        run("pkill", "-u", str(os.getuid()), "-f", "/usr/share/avix/widgets/avix_widgets.py")
     else:
-        subprocess.Popen(["/usr/local/bin/avix-clock", "--now"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        subprocess.Popen(["/usr/local/bin/avix-widgets"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          start_new_session=True)
 
 

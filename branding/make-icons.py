@@ -579,8 +579,6 @@ def folder(color, glyph=None, open_=False):
 
 # Фирменные значки своих приложений (branding/apps/*.png) и рамка самой плитки на картинке
 BRAND_APPS = {
-    "codex-mint": ("codex-mint.png", (0, 4, 512, 508)),
-    "imex": ("imex.png", (14, 12, 499, 499)),
     # AVIX Браузер: птица в кольце на стеклянной плитке (выбрана владельцем 14.12.2026)
     "avix-browser": ("avix-browser.png", (66, 63, 1188, 1185)),
 }
@@ -762,9 +760,6 @@ def main():
     for names, spec in APPS:
         write("apps", names, tile(*spec)); count += 1
     write("apps", ["avix-browser"], brand_icon("avix-browser")); count += 1
-    # свои приложения: Codex Mint и IMEX (имена — и ярлыков AVIX, и пакетов Tauri)
-    write("apps", ["codex-mint", "avix-codex-mint", "uk.glun.codexmint"], brand_icon("codex-mint")); count += 1
-    write("apps", ["imex", "avix-imex", "uk.inspired20000.imex"], brand_icon("imex")); count += 1
     # «Файлы»: жёлтая папка без плитки, как в макете
     write("apps", ["org.xfce.thunar", "thunar", "Thunar", "system-file-manager", "file-manager",
                    "org.gnome.Nautilus", "nemo", "pcmanfm"], folder("yellow")); count += 1

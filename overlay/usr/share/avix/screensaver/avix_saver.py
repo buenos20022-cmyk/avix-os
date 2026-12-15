@@ -6,7 +6,7 @@
   заставка рисует прямо в него. Без окна открывается на весь экран (Esc — выход).
   --snapshot FILE [--size WxH] [--seconds N] — нарисовать кадр в файл (для проверки).
 
-Работает на PyQt6 из AVIX Браузера (/opt/avix-browser/venv). Волны рисуются в
+Работает на PyQt6 из Ubuntu (пакет python3-pyqt6). Волны рисуются в
 половинном разрешении и растягиваются: на слабом железе это в разы дешевле.
 """
 import argparse
@@ -21,7 +21,7 @@ from PyQt6.QtGui import (QColor, QFont, QGuiApplication, QImage, QLinearGradient
                          QPainterPath, QPen, QPixmap, QRadialGradient, QWindow)
 from PyQt6.QtWidgets import QApplication, QWidget
 
-BIRD = "/usr/share/avix-browser/bird.png"
+BIRD = "/usr/share/avix/bird.png"
 
 
 class Waves:
@@ -205,7 +205,7 @@ def main():
         scene = make()
         if args.mode == "waves" and not os.path.exists(BIRD):
             here = os.path.dirname(os.path.abspath(__file__))
-            alt = os.path.join(here, "..", "..", "avix-browser", "bird.png")
+            alt = os.path.join(here, "..", "bird.png")
             if os.path.exists(alt):
                 scene.bird = QPixmap(alt)
         w, h = (int(v) for v in args.size.split("x"))

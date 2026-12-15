@@ -5,6 +5,7 @@ main.webp        — одиночное изображение, обои по у
 set-2x2.png      — набор «Четыре полёта»: сетка 2x2, каждая клетка ~836x470.
 nano/*           — отдельные обои: nano-00a..c (1672x941) и nano-01..16 (Nano Banana, 1344x756),
                    растяжение до 1920 в 1,15–1,43 раза.
+nature/NN.webp   — пейзажи 1672x941, заменяют птиц с номером NN (список NATURE).
 
 В систему идут только чёткие обои: клетка растягивается до 1920x1080 не больше чем
 в ~2,3 раза. Сетки 3x4, 4x3, 4x4 и новые коллажи на 12 клеток (клетка ~400 пикселей,
@@ -23,6 +24,8 @@ DST = os.path.join(HERE, "..", "overlay", "usr", "share", "backgrounds", "avix")
 SIZE = (1920, 1080)
 # имя файла -> (столбцов, строк, пропустить первую клетку, где птица: доля обрезки слева/сверху)
 GRIDS = [("set-2x2.png", 2, 2, False, 0.5, 0.5)]
+# пейзажи владельца (nature/, 1672x941) стоят вместо самых мыльных птиц, номер файла — номер обоев
+NATURE = (2, 3, 4, 5, 13, 16, 21, 22)
 INSET = 4  # отступ от разделителя, чтобы светлая линия не попала в кадр
 
 
@@ -68,6 +71,11 @@ def save(im, n):
     return path
 
 
+def nature():
+    for n in NATURE:
+        save(cover(Image.open(os.path.join(SRC, "nature", f"{n:02d}.webp")).convert("RGB")), n)
+
+
 def main():
     os.makedirs(DST, exist_ok=True)
     for f in os.listdir(DST):
@@ -91,6 +99,7 @@ def main():
         if f.lower().endswith((".jpg", ".png", ".webp")):
             n += 1
             save(cover(Image.open(os.path.join(nano, f)).convert("RGB")), n)
+    nature()
     print(f"{n} wallpapers -> {os.path.normpath(DST)}")
 
 
