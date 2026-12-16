@@ -11,6 +11,7 @@ curl -fsSLO https://github.com/neutrinolabs/xorgxrdp/releases/download/v0.10.5/x
 sha256sum *.tar.gz
 tar xf xrdp-0.10.7.tar.gz && tar xf xorgxrdp-0.10.5.tar.gz
 patch -d xrdp-0.10.7 -p0 --forward < avix-gfx-32bpp.patch || patch -d xrdp-0.10.7 -p1 --forward < avix-gfx-32bpp.patch
+patch -d xrdp-0.10.7 -p1 --forward < avix-clipboard.patch
 cd xrdp-0.10.7
 ./configure --prefix=/usr --sysconfdir=/etc --localstatedir=/var --libdir=/usr/lib/x86_64-linux-gnu \
   --enable-fuse --enable-jpeg --enable-x264 --enable-pixman --enable-opus --enable-mp3lame \

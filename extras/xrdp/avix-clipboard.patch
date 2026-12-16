@@ -1,0 +1,1296 @@
+AVIX: files pasted from the RDP client. One request to the client at a time, the others wait;
+retry a refused request; EIO instead of a silent end of file; give up after 20 s of silence;
+a copy in progress never gets the data of another file. Also logs whether the client offers
+a camera ([MS-RDPECAM]), without opening it.
+
+--- a/sesman/chansrv/chansrv.c	2026-12-04 09:01:57.000000000 -0600
++++ b/sesman/chansrv/chansrv.c	2026-12-16 00:17:45.759171209 -0600
+@@ -393,6 +393,9 @@
+     }
+ }
+ 
++static int g_camera_conn;
++static void camera_probe(void *data);
++
+ /*****************************************************************************/
+ /* returns error */
+ static int
+@@ -505,6 +508,7 @@
+     }
+ 
+     audin_init();
++    add_timeout(5000, camera_probe, (void *)(tintptr)g_camera_conn);
+ 
+     return rv;
+ }
+@@ -1648,10 +1652,98 @@
+ }
+ 
+ /*****************************************************************************/
++/* AVIX: does the client offer its cameras ([MS-RDPECAM])? Only the list is
++ * asked for and logged, no camera is ever opened */
++#define CAMERA_ENUM_NAME "RDCamera_Device_Enumerator"
++static int g_camera_chanid = 0;
++static int g_camera_conn; /* bumped on disconnect, old timers do nothing */
++
++/*****************************************************************************/
++static int
++camera_open_response(int chan_id, int creation_status)
++{
++    LOG(LOG_LEVEL_INFO, "camera: client %s camera redirection (0x%8.8x)",
++        creation_status == 0 ? "supports" : "does not offer", creation_status);
++    if (creation_status != 0)
++    {
++        g_camera_chanid = 0;
++    }
++    return 0;
++}
++
++/*****************************************************************************/
++static int
++camera_data(int chan_id, struct stream *s)
++{
++    int version;
++    int msg_id;
++    char reply[2];
++    char name[256];
++
++    if (!s_check_rem_and_log(s, 2, "Reading [MS-RDPECAM] header"))
++    {
++        return 0;
++    }
++    in_uint8(s, version);
++    in_uint8(s, msg_id);
++    switch (msg_id)
++    {
++        case 3: /* SelectVersionRequest */
++            reply[0] = version;
++            reply[1] = 4; /* SelectVersionResponse */
++            LOG(LOG_LEVEL_INFO, "camera: protocol version %d", version);
++            return chansrv_drdynvc_send_data(chan_id, reply, 2);
++        case 5: /* DeviceAddedNotification */
++            in_utf16_le_terminated_as_utf8(s, name, sizeof(name));
++            LOG(LOG_LEVEL_INFO, "camera: client has [%s]", name);
++            break;
++        default:
++            LOG(LOG_LEVEL_INFO, "camera: message %d, %d bytes", msg_id,
++                (int)s_rem(s));
++            break;
++    }
++    return 0;
++}
++
++/*****************************************************************************/
++static void
++camera_probe(void *data)
++{
++    struct chansrv_drdynvc_procs procs;
++
++    if (g_con_trans != NULL && (int)(tintptr)data == g_camera_conn)
++    {
++        g_memset(&procs, 0, sizeof(procs));
++        procs.open_response = camera_open_response;
++        procs.data = camera_data;
++        if (chansrv_drdynvc_open(CAMERA_ENUM_NAME, 1, &procs,
++                                 &g_camera_chanid) != 0)
++        {
++            LOG(LOG_LEVEL_INFO, "camera: can't open the channel");
++        }
++    }
++}
++
++/*****************************************************************************/
++static void
++camera_deinit(void)
++{
++    ++g_camera_conn;
++    if (g_camera_chanid > 0)
++    {
++        g_drdynvcs[g_camera_chanid].status = CHANSRV_DRDYNVC_STATUS_CLOSED;
++        dyn_dechunker_free(g_drdynvcs[g_camera_chanid].dc);
++        g_drdynvcs[g_camera_chanid].dc = NULL;
++        g_camera_chanid = 0;
++    }
++}
++
++/*****************************************************************************/
+ static void
+ deinit_all_modules(void)
+ {
+     int i;
++    camera_deinit();
+     clipboard_deinit();
+     sound_deinit();
+     devredir_deinit();
+@@ -1752,6 +1844,7 @@
+             sound_check_wait_objs();
+             devredir_check_wait_objs();
+             xfuse_check_wait_objs();
++            clipboard_check_timeouts();
+             timeout = -1;
+             num_objs = 0;
+             num_wobjs = 0;
+@@ -1770,8 +1863,9 @@
+             xcommon_get_wait_objs(objs, &num_objs, &timeout);
+             sound_get_wait_objs(objs, &num_objs, &timeout);
+             devredir_get_wait_objs(objs, &num_objs, &timeout);
+-            xfuse_get_wait_objs(objs, &num_objs, &timeout);
+             get_timeout(&timeout);
++            xfuse_get_wait_objs(objs, &num_objs, &timeout);
++            clipboard_get_timeout(&timeout);
+         } /* end while (g_obj_wait(objs, num_objs, 0, 0, timeout) == 0) */
+     }
+ 
+--- a/sesman/chansrv/chansrv_fuse.c	2026-12-04 09:01:57.000000000 -0600
++++ b/sesman/chansrv/chansrv_fuse.c	2026-12-16 00:17:45.667172628 -0600
+@@ -71,7 +71,13 @@
+ {
+     return 0;
+ }
+-int xfuse_file_contents_range(int stream_id, const char *data, int data_bytes)
++int xfuse_file_contents_range(int stream_id, int failed,
++                              const char *data, int data_bytes)
++{
++    return 0;
++}
++void xfuse_clip_list_changed(void) {}
++int xfuse_clip_open_files(void)
+ {
+     return 0;
+ }
+@@ -80,7 +86,7 @@
+     return 0;
+ }
+ int xfuse_add_clip_dir_item(const char *filename,
+-                            int flags, int size, int lindex)
++                            int flags, long long size, int lindex)
+ {
+     return 0;
+ }
+@@ -360,6 +366,11 @@
+      *       fields of this structure contain invalid values.
+      */
+     struct xfs_dir_handle *dir_handle;
++
++    /* a file in the .clipboard dir, as it was when opened */
++    int lindex;
++    off_t size;
++    unsigned int clip_list_gen;
+ };
+ typedef struct xfuse_handle XFUSE_HANDLE;
+ 
+@@ -369,12 +380,27 @@
+     fuse_req_t req;
+     int stream_id;
+     int lindex;
+-    int off;
+-    int size;
++    long long off;
++    int size;             /* bytes we must return */
++    int got;              /* bytes received so far in buf */
++    char *buf;
++    unsigned int sent_ms; /* when the client was asked */
+ };
+ 
++/* How long the client may keep silent before a read fails */
++#define CLIP_FILE_TIMEOUT_MS 20000
++/* After that, reads fail at once for this time: the kernel splits one failed
++ * read into several, and each of them would wait again */
++#define CLIP_FILE_FAIL_FAST_MS 3000
++
+ 
+ static struct list *g_req_list = 0;
++static int g_stream_id = 0;                  /* last one sent to the client */
++static int g_stream_ids_echoed = 0;          /* client returns our ids      */
++static unsigned int g_clip_list_gen = 0;     /* bumped with a new file list */
++static int g_clip_open_files = 0;
++static int g_clip_silent = 0;                /* client didn't answer ...    */
++static unsigned int g_clip_silent_ms = 0;    /* ... and when we noticed     */
+ static struct xfs_fs *g_xfs;                 /* an inst of xrdp file system */
+ static ino_t g_clipboard_inum;               /* inode of clipboard dir      */
+ static struct fuse_lowlevel_ops g_xfuse_ops; /* setup FUSE callbacks        */
+@@ -387,6 +413,9 @@
+ };
+ 
+ /* forward declarations for internal access */
++static void xfuse_clip_send_head(void);
++static void xfuse_clip_remove_head(void);
++static void xfuse_clip_fail_all(void);
+ static int xfuse_init_xrdp_fs(void);
+ static int xfuse_deinit_xrdp_fs(void);
+ static int xfuse_init_lib(struct fuse_args *args);
+@@ -687,6 +716,7 @@
+ {
+     if (g_se != NULL)
+     {
++        xfuse_clip_list_changed(); /* nobody will answer pending reads */
+         fuse_session_unmount(g_se);
+         fuse_session_destroy(g_se);
+         g_se = NULL;
+@@ -697,6 +727,9 @@
+ 
+     list_delete(g_req_list);
+     g_req_list = 0;
++    g_clip_open_files = 0;
++    g_clip_silent = 0;
++    g_stream_ids_echoed = 0;
+ 
+     xfuse_deinit_xrdp_fs();
+ 
+@@ -711,6 +744,19 @@
+  *****************************************************************************/
+ int xfuse_check_wait_objs(void)
+ {
++    struct req_list_item *rli;
++
++    if (g_req_list != NULL &&
++            (rli = (struct req_list_item *) list_get_item(g_req_list, 0)) != NULL &&
++            (unsigned int)g_time3() - rli->sent_ms > CLIP_FILE_TIMEOUT_MS)
++    {
++        LOG(LOG_LEVEL_WARNING, "clipboard: no file data from the client "
++            "for %d s, giving up", CLIP_FILE_TIMEOUT_MS / 1000);
++        g_clip_silent = 1;
++        g_clip_silent_ms = (unsigned int)g_time3();
++        xfuse_clip_fail_all();
++    }
++
+     if (g_se != NULL)
+     {
+         if (g_sck_can_recv(fuse_session_fd(g_se), 0))
+@@ -752,6 +798,13 @@
+         ++(*count);
+     }
+ 
++    /* wake up to notice a silent client */
++    if (g_req_list != NULL && g_req_list->count > 0 &&
++            (*timeout < 0 || *timeout > 1000))
++    {
++        *timeout = 1000;
++    }
++
+     return 0;
+ }
+ 
+@@ -831,43 +884,149 @@
+  *****************************************************************************/
+ 
+ int
+-xfuse_file_contents_range(int stream_id, const char *data, int data_bytes)
++xfuse_file_contents_range(int stream_id, int failed,
++                          const char *data, int data_bytes)
+ {
+-    LOG_DEVEL(LOG_LEVEL_DEBUG, "entered: stream_id=%d data_bytes=%d", stream_id, data_bytes);
+-
+     struct req_list_item *rli;
++    int left;
+ 
+-    if ((rli = (struct req_list_item *) list_get_item(g_req_list, 0)) == NULL)
++    if (g_req_list == NULL ||
++            (rli = (struct req_list_item *) list_get_item(g_req_list, 0)) == NULL)
+     {
+-        LOG_DEVEL(LOG_LEVEL_ERROR, "range error!");
++        LOG(LOG_LEVEL_INFO, "clipboard: late file data ignored");
+         return -1;
+     }
+ 
+-    LOG_DEVEL(LOG_LEVEL_DEBUG, "lindex=%d off=%d size=%d", rli->lindex, rli->off, rli->size);
+-
+-    fuse_reply_buf(rli->req, data, data_bytes);
++    /* The client echoes our stream id, so an answer to a request we have
++     * already given up on can be told from the one we are waiting for. A
++     * failure may come without an id (-1) */
++    if (stream_id == rli->stream_id)
++    {
++        g_stream_ids_echoed = 1;
++    }
++    else if (!(failed && stream_id == -1) &&
++             (stream_id != 0 || g_stream_ids_echoed))
++    {
++        LOG(LOG_LEVEL_INFO, "clipboard: late file data ignored");
++        return -1;
++    }
+ 
+-    list_remove_item(g_req_list, 0);
+-    if (g_req_list->count <= 0)
++    if (failed || data_bytes <= 0)
+     {
+-        LOG_DEVEL(LOG_LEVEL_DEBUG, "completed all requests");
++        /* An empty reply would look like the end of the file, and the user
++         * would be left with a truncated copy */
++        LOG(LOG_LEVEL_WARNING, "clipboard: client can't supply file data "
++            "(index %d, offset %lld)", rli->lindex, rli->off + rli->got);
++        fuse_reply_err(rli->req, EIO);
++        xfuse_clip_remove_head();
++        xfuse_clip_send_head();
+         return 0;
+     }
+ 
+-    /* send next request */
+-    rli = (struct req_list_item *) list_get_item(g_req_list, 0);
+-    if (rli == NULL)
++    left = rli->size - rli->got;
++    if (data_bytes > left)
+     {
+-        LOG_DEVEL(LOG_LEVEL_ERROR, "range error!");
+-        return -1;
++        data_bytes = left;
+     }
++    if (rli->got == 0 && data_bytes == left)
++    {
++        fuse_reply_buf(rli->req, data, data_bytes);
++    }
++    else
++    {
++        /* short answer: ask for the rest before replying */
++        if (rli->buf == NULL)
++        {
++            rli->buf = (char *)malloc(rli->size);
++        }
++        if (rli->buf == NULL)
++        {
++            fuse_reply_err(rli->req, ENOMEM);
++        }
++        else
++        {
++            memcpy(rli->buf + rli->got, data, data_bytes);
++            rli->got += data_bytes;
++            if (rli->got < rli->size)
++            {
++                xfuse_clip_send_head();
++                return 0;
++            }
++            fuse_reply_buf(rli->req, rli->buf, rli->size);
++        }
++    }
++    xfuse_clip_remove_head();
++    xfuse_clip_send_head();
++    return 0;
++}
+ 
+-    LOG_DEVEL(LOG_LEVEL_DEBUG, "requesting clipboard file data");
++/**
++ * The files on the client clipboard are no longer the ones we listed. Files
++ * opened before this point can't be read to the end
++ *****************************************************************************/
++void
++xfuse_clip_list_changed(void)
++{
++    ++g_clip_list_gen;
++    xfuse_clip_fail_all();
++}
+ 
+-    clipboard_request_file_data(rli->stream_id, rli->lindex,
+-                                rli->off, rli->size);
++/**
++ * @return number of clipboard files being read now
++ *****************************************************************************/
++int
++xfuse_clip_open_files(void)
++{
++    return g_clip_open_files;
++}
+ 
+-    return 0;
++/* Ask the client for the data of the first request in the list */
++static void
++xfuse_clip_send_head(void)
++{
++    struct req_list_item *rli;
++
++    while ((rli = (struct req_list_item *) list_get_item(g_req_list, 0)) != NULL)
++    {
++        g_stream_id = (g_stream_id >= 0x7ffffff0) ? 1 : g_stream_id + 1;
++        rli->stream_id = g_stream_id;
++        rli->sent_ms = (unsigned int)g_time3();
++        if (clipboard_request_file_data(rli->stream_id, rli->lindex,
++                                        rli->off + rli->got,
++                                        rli->size - rli->got) == 0)
++        {
++            return;
++        }
++        fuse_reply_err(rli->req, EIO);
++        xfuse_clip_remove_head();
++    }
++}
++
++/*****************************************************************************/
++static void
++xfuse_clip_remove_head(void)
++{
++    struct req_list_item *rli;
++
++    if ((rli = (struct req_list_item *) list_get_item(g_req_list, 0)) != NULL)
++    {
++        free(rli->buf);
++        list_remove_item(g_req_list, 0);
++    }
++}
++
++/*****************************************************************************/
++static void
++xfuse_clip_fail_all(void)
++{
++    struct req_list_item *rli;
++
++    while (g_req_list != NULL &&
++            (rli = (struct req_list_item *) list_get_item(g_req_list, 0)) != NULL)
++    {
++        fuse_reply_err(rli->req, EIO);
++        xfuse_clip_remove_head();
++    }
+ }
+ 
+ /**
+@@ -879,10 +1038,11 @@
+  *****************************************************************************/
+ 
+ int
+-xfuse_add_clip_dir_item(const char *filename, int flags, int size, int lindex)
++xfuse_add_clip_dir_item(const char *filename, int flags, long long size,
++                        int lindex)
+ {
+     LOG_DEVEL(LOG_LEVEL_DEBUG,
+-              "entered: filename=%s flags=%d size=%d lindex=%d",
++              "entered: filename=%s flags=%d size=%lld lindex=%d",
+               filename, flags, size, lindex);
+ 
+     int result = -1;
+@@ -2276,6 +2436,11 @@
+         {
+             XFUSE_HANDLE *fh = xfuse_handle_create();
+             fh->is_loc_resource = 1;
++            fh->lindex = xinode->lindex;
++            fh->size = xinode->size;
++            fh->clip_list_gen = g_clip_list_gen;
++            ++g_clip_open_files;
++            g_clip_silent = 0; /* a new attempt by the user */
+             fi->fh = xfuse_handle_to_fuse_handle(fh);
+             fuse_reply_open(req, fi);
+         }
+@@ -2340,6 +2505,11 @@
+     LOG_DEVEL(LOG_LEVEL_DEBUG, "entered: ino=%ld fi=%p fi->fh=0x%llx", ino, fi,
+               (long long) fi->fh);
+ 
++    if (handle != NULL && handle->is_loc_resource && g_clip_open_files > 0)
++    {
++        --g_clip_open_files;
++    }
++
+     if ((xinode = xfs_get(g_xfs, ino)) == NULL)
+     {
+         LOG_DEVEL(LOG_LEVEL_ERROR, "inode %ld is not valid", ino);
+@@ -2394,7 +2564,6 @@
+ {
+     XFUSE_HANDLE          *fh;
+     struct state_read *fusep;
+-    XFS_INODE            *xinode;
+     struct req_list_item  *rli;
+ 
+     LOG_DEVEL(LOG_LEVEL_DEBUG, "want_bytes %zd bytes at off %lld", size, (long long) off);
+@@ -2407,31 +2576,38 @@
+     {
+         /* target file is in .clipboard dir */
+ 
+-        LOG_DEVEL(LOG_LEVEL_DEBUG, "target file is in .clipboard dir");
+-
+-        if ((xinode = xfs_get(g_xfs, ino)) == NULL)
++        if (fh->clip_list_gen != g_clip_list_gen)
++        {
++            /* something else is on the client clipboard now, and this index
++             * would give us the data of another file */
++            fuse_reply_err(req, EIO);
++        }
++        else if (off >= fh->size)
+         {
+-            LOG_DEVEL(LOG_LEVEL_ERROR, "ino does not exist in xrdp_fs");
+             fuse_reply_buf(req, 0, 0);
+-            return;
+         }
+-
+-        rli = g_new0(struct req_list_item, 1);
+-
+-        rli->stream_id = 0;
+-        rli->req = req;
+-        rli->lindex = xinode->lindex;
+-        rli->off = off;
+-        rli->size = size;
+-        list_add_item(g_req_list, (tbus) rli);
+-
+-        if (g_req_list->count == 1)
++        else if (g_clip_silent &&
++                 (unsigned int)g_time3() - g_clip_silent_ms < CLIP_FILE_FAIL_FAST_MS)
+         {
+-            LOG_DEVEL(LOG_LEVEL_DEBUG, "requesting clipboard file data lindex = %d off = %lld size = %zd",
+-                      rli->lindex, (long long) off, size);
++            fuse_reply_err(req, EIO);
++        }
++        else if ((rli = g_new0(struct req_list_item, 1)) == NULL)
++        {
++            fuse_reply_err(req, ENOMEM);
++        }
++        else
++        {
++            g_clip_silent = 0;
++            rli->req = req;
++            rli->lindex = fh->lindex;
++            rli->off = off;
++            rli->size = (fh->size - off < (off_t)size) ? (int)(fh->size - off) : (int)size;
++            list_add_item(g_req_list, (tbus) rli);
+ 
+-            clipboard_request_file_data(rli->stream_id, rli->lindex,
+-                                        (int) off, (int) size);
++            if (g_req_list->count == 1)
++            {
++                xfuse_clip_send_head();
++            }
+         }
+     }
+     else
+--- a/sesman/chansrv/chansrv_fuse.h	2026-12-04 09:01:57.000000000 -0600
++++ b/sesman/chansrv/chansrv_fuse.h	2026-12-16 00:17:45.664172674 -0600
+@@ -54,10 +54,13 @@
+ void xfuse_delete_share(tui32 share_id);
+ 
+ int xfuse_clear_clip_dir(void);
+-int xfuse_file_contents_range(int stream_id, const char *data, int data_bytes);
++int xfuse_file_contents_range(int stream_id, int failed,
++                              const char *data, int data_bytes);
++void xfuse_clip_list_changed(void);
++int xfuse_clip_open_files(void);
+ int xfuse_file_contents_size(int stream_id, int file_size);
+ int xfuse_add_clip_dir_item(const char *filename,
+-                            int flags, int size, int lindex);
++                            int flags, long long size, int lindex);
+ 
+ /* State pointer types (opaque outside this module), used for
+  * callback data
+--- a/sesman/chansrv/clipboard.c	2026-12-04 09:01:57.000000000 -0600
++++ b/sesman/chansrv/clipboard.c	2026-12-16 00:17:45.715171888 -0600
+@@ -222,6 +222,45 @@
+ /* for image data */
+ static XSelectionRequestEvent g_saved_selection_req_event;
+ 
++/* Requests from X clients for data the client (RDP) has to supply. The client
++ * is asked for one thing at a time; the others wait here for their turn */
++struct sel_req
++{
++    XSelectionRequestEvent ev;
++    int clip_type; /* XRDP_CB_TEXT, XRDP_CB_BITMAP, XRDP_CB_FILE */
++    int internal;  /* our own check of the file list, ev is not used */
++};
++#define MAX_SEL_REQS 32
++static struct sel_req g_sel_reqs[MAX_SEL_REQS];
++static int g_num_sel_reqs = 0;
++
++#define SEL_REQ_TIMEOUT_MS 15000
++#define SEL_REQ_MAX_TRIES 3
++static struct sel_req g_sel_cur;           /* valid if g_clip_c2s.in_request */
++static int g_sel_cur_tries = 0;
++static int g_sel_cur_announce = 0;         /* g_announce_count when sent */
++static int g_sel_cur_abandoned = 0;        /* refused, answer still expected */
++static unsigned int g_sel_cur_ms = 0;      /* when sent */
++static unsigned int g_incr_ms = 0;         /* last step of an INCR transfer */
++
++static int g_announce_count = 0;
++static int g_sel_failed_count = 0;
++
++/* Last CLIPRDR_FILELIST from the client */
++static char *g_flist_raw = NULL;
++static int g_flist_raw_bytes = 0;
++static int g_flist_in_dir = 0;  /* its files are in the clipboard dir */
++static int g_flist_valid = 0;   /* nothing was announced since */
++
++static void clipboard_next_request(void);
++static void clipboard_queue_request(const XSelectionRequestEvent *ev,
++                                    int clip_type);
++static int clipboard_process_data_response_for_file(struct stream *s,
++        int populate, int provide);
++static void clipboard_fail_requests(int report);
++static void clipboard_forget_file_list(void);
++static int clipboard_refuse_selection(XSelectionRequestEvent *req);
++
+ /* xserver maximum request size in bytes */
+ static int g_incr_max_req_size = 0;
+ 
+@@ -486,6 +525,15 @@
+ clipboard_deinit(void)
+ {
+     LOG_DEVEL(LOG_LEVEL_INFO, "clipboard_deinit:");
++    if (g_clip_up)
++    {
++        clipboard_fail_requests(0);
++        clipboard_forget_file_list();
++        g_sel_cur_abandoned = 0;
++        g_clip_c2s.in_request = 0;
++        g_clip_c2s.incr_in_progress = 0;
++    }
++
+     if (g_wnd != 0)
+     {
+         XDestroyWindow(g_display, g_wnd);
+@@ -856,6 +904,7 @@
+     {
+         /* start the INCR process */
+         g_clip_c2s.incr_in_progress = 1;
++        g_incr_ms = (unsigned int)g_time3();
+         g_clip_c2s.incr_bytes_done = 0;
+         g_clip_c2s.type = type;
+         g_clip_c2s.property = req->property;
+@@ -933,6 +982,219 @@
+ }
+ 
+ /*****************************************************************************/
++/* The files in the clipboard dir are not those on the client clipboard */
++static void
++clipboard_forget_file_list(void)
++{
++    g_free(g_flist_raw);
++    g_flist_raw = NULL;
++    g_flist_raw_bytes = 0;
++    g_flist_in_dir = 0;
++    g_flist_valid = 0;
++    xfuse_clip_list_changed();
++    xfuse_clear_clip_dir();
++}
++
++/*****************************************************************************/
++/* Refuse a request the client gave no data for. If these were files, leave a
++ * note on the root window, so that the desktop can tell the user why nothing
++ * was pasted: the requesting window and a counter */
++static void
++clipboard_refuse_request(const struct sel_req *req, int report)
++{
++    long note[2];
++
++    if (req->internal)
++    {
++        clipboard_forget_file_list();
++        return;
++    }
++    clipboard_refuse_selection((XSelectionRequestEvent *)&req->ev);
++    if (report && req->clip_type == XRDP_CB_FILE)
++    {
++        note[0] = (long)req->ev.requestor;
++        note[1] = ++g_sel_failed_count;
++        XChangeProperty(g_display, RootWindowOfScreen(g_screen),
++                        XInternAtom(g_display, "_XRDP_CLIPBOARD_FAILED", False),
++                        XA_CARDINAL, 32, PropModeReplace,
++                        (unsigned char *)note, 2);
++    }
++}
++
++/*****************************************************************************/
++/* Refuse the request sent to the client and all waiting ones */
++static void
++clipboard_fail_requests(int report)
++{
++    int i;
++    int count = g_num_sel_reqs;
++
++    g_num_sel_reqs = 0;
++    if (g_clip_c2s.in_request && !g_sel_cur_abandoned)
++    {
++        clipboard_refuse_request(&g_sel_cur, report);
++    }
++    for (i = 0; i < count; i++)
++    {
++        clipboard_refuse_request(g_sel_reqs + i, report);
++    }
++}
++
++/*****************************************************************************/
++static int
++clipboard_send_current_request(void)
++{
++    int format_id;
++
++    if (g_sel_cur.clip_type == XRDP_CB_FILE)
++    {
++        format_id = g_file_group_descriptor_format_id;
++        if (clipboard_find_format_id(format_id) < 0)
++        {
++            return 1; /* no files there any more */
++        }
++    }
++    else
++    {
++        format_id = (g_sel_cur.clip_type == XRDP_CB_BITMAP) ?
++                    CF_DIB : CF_UNICODETEXT;
++    }
++    ++g_sel_cur_tries;
++    g_sel_cur_announce = g_announce_count;
++    g_sel_cur_abandoned = 0;
++    g_sel_cur_ms = (unsigned int)g_time3();
++    return clipboard_send_data_request(format_id);
++}
++
++/*****************************************************************************/
++/* Give the saved requestor the files we already know about */
++static int
++clipboard_provide_file_list(int populate)
++{
++    struct stream ls;
++
++    g_memset(&ls, 0, sizeof(ls));
++    ls.data = g_flist_raw;
++    ls.p = g_flist_raw;
++    ls.size = g_flist_raw_bytes;
++    ls.end = g_flist_raw + g_flist_raw_bytes;
++    return clipboard_process_data_response_for_file(&ls, populate,
++            !g_sel_cur.internal);
++}
++
++/*****************************************************************************/
++/* Serve waiting requests until the client has to be asked */
++static void
++clipboard_next_request(void)
++{
++    while (g_num_sel_reqs > 0 && !g_clip_c2s.in_request &&
++            !g_clip_c2s.incr_in_progress)
++    {
++        g_sel_cur = g_sel_reqs[0];
++        --g_num_sel_reqs;
++        memmove(g_sel_reqs, g_sel_reqs + 1,
++                g_num_sel_reqs * sizeof(g_sel_reqs[0]));
++
++        g_saved_selection_req_event = g_sel_cur.ev;
++        g_clip_c2s.type = g_sel_cur.internal ? g_file_atom1 : g_sel_cur.ev.target;
++        g_clip_c2s.xrdp_clip_type = g_sel_cur.clip_type;
++        g_clip_c2s.converted = 0;
++        g_sel_cur_tries = 0;
++
++        if (g_sel_cur.clip_type == XRDP_CB_FILE && g_flist_valid)
++        {
++            if (!g_sel_cur.internal)
++            {
++                clipboard_provide_file_list(0);
++            }
++        }
++        else if (clipboard_send_current_request() != 0)
++        {
++            g_clip_c2s.in_request = 0;
++            clipboard_refuse_request(&g_sel_cur, 0);
++        }
++    }
++}
++
++/*****************************************************************************/
++/* ev is NULL for our own check of the file list */
++static void
++clipboard_queue_request(const XSelectionRequestEvent *ev, int clip_type)
++{
++    struct sel_req req;
++
++    g_memset(&req, 0, sizeof(req));
++    req.clip_type = clip_type;
++    if (ev != NULL)
++    {
++        req.ev = *ev;
++    }
++    else
++    {
++        req.internal = 1;
++    }
++    if (g_num_sel_reqs >= MAX_SEL_REQS)
++    {
++        LOG(LOG_LEVEL_WARNING, "clipboard: too many requests are waiting");
++        clipboard_refuse_request(&req, 0);
++        return;
++    }
++    g_sel_reqs[g_num_sel_reqs++] = req;
++    clipboard_next_request();
++}
++
++/*****************************************************************************/
++void
++clipboard_check_timeouts(void)
++{
++    unsigned int now = (unsigned int)g_time3();
++
++    if (!g_clip_up)
++    {
++        return;
++    }
++    if (g_clip_c2s.incr_in_progress && now - g_incr_ms > SEL_REQ_TIMEOUT_MS)
++    {
++        LOG(LOG_LEVEL_INFO, "clipboard: an X client stopped taking its data");
++        g_clip_c2s.incr_in_progress = 0;
++        clipboard_next_request();
++        XFlush(g_display);
++    }
++    if (g_clip_c2s.in_request && now - g_sel_cur_ms > SEL_REQ_TIMEOUT_MS)
++    {
++        if (!g_sel_cur_abandoned)
++        {
++            /* Answers carry no id. Wait for this one some more before asking
++             * again, or it would be taken for the next one */
++            LOG(LOG_LEVEL_WARNING, "clipboard: no answer from the client "
++                "for %d s", SEL_REQ_TIMEOUT_MS / 1000);
++            clipboard_fail_requests(1);
++            g_sel_cur_abandoned = 1;
++            g_sel_cur_ms = now;
++        }
++        else
++        {
++            g_sel_cur_abandoned = 0;
++            g_clip_c2s.in_request = 0;
++            clipboard_next_request();
++        }
++        XFlush(g_display);
++    }
++}
++
++/*****************************************************************************/
++void
++clipboard_get_timeout(int *timeout)
++{
++    if (g_clip_up &&
++            (g_clip_c2s.in_request || g_clip_c2s.incr_in_progress) &&
++            (*timeout < 0 || *timeout > 1000))
++    {
++        *timeout = 1000;
++    }
++}
++
++/*****************************************************************************/
+ /* sent by client or server when its local system clipboard is
+    updated with new clipboard data; contains Clipboard Format ID
+    and name pairs of new Clipboard Formats on the clipboard. */
+@@ -942,12 +1204,15 @@
+     int formatId;
+     char desc[256];
+     int format_name_length;
++    int has_files;
+ 
+     LOG_DEVEL(LOG_LEVEL_DEBUG, "clipboard_process_format_announce: "
+               "CLIPRDR_FORMAT_ANNOUNCE");
+     clipboard_send_format_ack();
+ 
+-    xfuse_clear_clip_dir();
++    ++g_announce_count;
++    g_flist_valid = 0;
++    has_files = 0;
+     g_clip_c2s.converted = 0;
+ 
+     desc[0] = 0;
+@@ -989,9 +1254,23 @@
+         if (g_strcmp(desc, "FileGroupDescriptorW") == 0)
+         {
+             g_file_group_descriptor_format_id = formatId;
++            has_files = 1;
+         }
+     }
+ 
++    LOG(LOG_LEVEL_INFO, "clipboard: client announced %d formats%s",
++        g_num_formatIds, has_files ? ", with files" : "");
++    if (has_files && g_flist_in_dir && xfuse_clip_open_files() > 0)
++    {
++        /* Files are being copied right now. The client may have announced the
++         * same files again, so compare the lists before breaking the copy */
++        clipboard_queue_request(NULL, XRDP_CB_FILE);
++    }
++    else
++    {
++        clipboard_forget_file_list();
++    }
++
+     if ((g_num_formatIds > 0) &&
+             (g_clip_c2s.incr_in_progress == 0) && /* don't interrupt incr */
+             (g_clip_s2c.incr_in_progress == 0))
+@@ -1196,7 +1475,8 @@
+  * @return Status
+  */
+ static int
+-clipboard_process_data_response_for_file(struct stream *s, int clip_msg_status)
++clipboard_process_data_response_for_file(struct stream *s, int populate,
++        int provide)
+ {
+     XSelectionRequestEvent *lxev;
+     int rv = 0;
+@@ -1217,14 +1497,14 @@
+     else if (g_clip_c2s.type == g_file_atom1)
+     {
+         rv = clipboard_c2s_in_files(s, g_clip_c2s.data, flist_size,
+-                                    "file://");
++                                    "file://", populate);
+     }
+     /* x-special/gnome-copied-files */
+     else if (g_clip_c2s.type == g_file_atom2)
+     {
+         g_strcpy(g_clip_c2s.data, "copy\n");
+         rv = clipboard_c2s_in_files(s, g_clip_c2s.data + 5, flist_size - 5,
+-                                    "file://");
++                                    "file://", populate);
+     }
+     else if ((g_clip_c2s.type == XA_STRING) ||
+              (g_clip_c2s.type == g_utf8_atom))
+@@ -1242,14 +1522,14 @@
+             rv = clipboard_c2s_in_files(s,
+                                         g_clip_c2s.data + LIST_PREFIX_LEN,
+                                         flist_size - LIST_PREFIX_LEN - 1,
+-                                        "file://");
++                                        "file://", populate);
+             g_strcat(g_clip_c2s.data, "\n");
+ #undef LIST_PREFIX_LEN
+ #undef LIST_PREFIX
+         }
+         else
+         {
+-            rv = clipboard_c2s_in_files(s, g_clip_c2s.data, flist_size, "");
++            rv = clipboard_c2s_in_files(s, g_clip_c2s.data, flist_size, "", populate);
+         }
+     }
+     else
+@@ -1268,11 +1548,45 @@
+     g_clip_c2s.total_bytes =
+         (g_clip_c2s.data == NULL) ? 0 : g_strlen(g_clip_c2s.data);
+     g_clip_c2s.read_bytes_done = g_clip_c2s.total_bytes;
+-    clipboard_provide_selection_c2s(lxev, lxev->target);
++    if (rv == 0 && provide)
++    {
++        clipboard_provide_selection_c2s(lxev, lxev->target);
++    }
+ 
+     return rv;
+ }
+ 
++/*****************************************************************************/
++/* A CLIPRDR_FILELIST has come. Keep it: the next requests are answered without
++ * asking the client, and files being copied stay in the clipboard dir */
++static int
++clipboard_process_file_list(struct stream *s)
++{
++    int bytes = s_rem(s);
++    int same = g_flist_in_dir && g_flist_raw != NULL &&
++               g_flist_raw_bytes == bytes &&
++               memcmp(g_flist_raw, s->p, bytes) == 0;
++
++    if (!same)
++    {
++        clipboard_forget_file_list();
++        if (bytes < 4 || (g_flist_raw = (char *)g_malloc(bytes, 0)) == NULL)
++        {
++            return 1;
++        }
++        g_memcpy(g_flist_raw, s->p, bytes);
++        g_flist_raw_bytes = bytes;
++    }
++    if (clipboard_provide_file_list(!same) != 0)
++    {
++        clipboard_forget_file_list();
++        return 1;
++    }
++    g_flist_in_dir = 1;
++    g_flist_valid = 1;
++    return 0;
++}
++
+ /**************************************************************************//**
+  * Process a CB_FORMAT_DATA_RESPONSE for an X client requesting text
+  *
+@@ -1327,24 +1641,43 @@
+ {
+     int rv = 0;
+ 
+-    XSelectionRequestEvent *lxev = &g_saved_selection_req_event;
++    int failed = 0;
+ 
+     LOG_DEVEL(LOG_LEVEL_DEBUG, "clipboard_process_data_response:");
++    if (!g_clip_c2s.in_request)
++    {
++        LOG(LOG_LEVEL_INFO, "clipboard: late data ignored");
++        return 0;
++    }
+     g_clip_c2s.in_request = 0;
+ 
++    if (g_sel_cur_abandoned)
++    {
++        LOG(LOG_LEVEL_INFO, "clipboard: late data ignored");
++        g_sel_cur_abandoned = 0;
++        clipboard_next_request();
++        return 0;
++    }
++
+     if ((clip_msg_status & CB_RESPONSE_FAIL) != 0)
+     {
+         /* Requested data was not returned from the client. Most likely
+          * the client has lost the selection between announcing it and
+          * responding to our request */
+-        clipboard_refuse_selection(lxev);
++        failed = 1;
+     }
+     else if ((clip_msg_status & CB_RESPONSE_OK) == 0)
+     {
+         /* One of CB_RESPONSE_FAIL or CB_RESPONSE_OK MUST be set in
+          * a CLIPRDR_FORMAT_DATA_RESPONSE msg */
+         LOG(LOG_LEVEL_ERROR, "CLIPRDR_FORMAT_DATA_RESPONSE is badly formed");
+-        clipboard_refuse_selection(lxev);
++        failed = 1;
++    }
++    else if (g_sel_cur_announce != g_announce_count &&
++             g_sel_cur_tries < SEL_REQ_MAX_TRIES)
++    {
++        /* this is what was there before the client clipboard changed */
++        failed = 1;
+     }
+     else if (g_clip_c2s.xrdp_clip_type == XRDP_CB_BITMAP)
+     {
+@@ -1352,12 +1685,25 @@
+     }
+     else if (g_clip_c2s.xrdp_clip_type == XRDP_CB_FILE)
+     {
+-        clipboard_process_data_response_for_file(s, clip_msg_status);
++        failed = clipboard_process_file_list(s);
+     }
+     else
+     {
+         clipboard_process_data_response_for_text(s, clip_msg_status);
+     }
++
++    if (failed)
++    {
++        LOG(LOG_LEVEL_INFO, "clipboard: no data from the client, try %d",
++            g_sel_cur_tries);
++        if (g_sel_cur_tries >= SEL_REQ_MAX_TRIES ||
++                clipboard_send_current_request() != 0)
++        {
++            g_clip_c2s.in_request = 0;
++            clipboard_refuse_request(&g_sel_cur, 1);
++        }
++    }
++    clipboard_next_request();
+     return rv;
+ }
+ 
+@@ -2233,11 +2579,7 @@
+             }
+             else
+             {
+-                g_memcpy(&g_saved_selection_req_event, lxev,
+-                         sizeof(g_saved_selection_req_event));
+-                g_clip_c2s.type = lxev->target;
+-                g_clip_c2s.xrdp_clip_type = XRDP_CB_FILE;
+-                clipboard_send_data_request(g_file_group_descriptor_format_id);
++                clipboard_queue_request(lxev, XRDP_CB_FILE);
+             }
+ 
+         }
+@@ -2256,11 +2598,7 @@
+                 /* The client may have advertised CF_TEXT or CF_OEMTEXT,
+                  * but the Windows clipboard will convert these formats
+                  * to Unicode if asked */
+-                g_memcpy(&g_saved_selection_req_event, lxev,
+-                         sizeof(g_saved_selection_req_event));
+-                g_clip_c2s.type = lxev->target;
+-                g_clip_c2s.xrdp_clip_type = XRDP_CB_TEXT;
+-                clipboard_send_data_request(CF_UNICODETEXT);
++                clipboard_queue_request(lxev, XRDP_CB_TEXT);
+             }
+ 
+         }
+@@ -2269,7 +2607,8 @@
+     else if (lxev->target == g_image_bmp_atom)
+     {
+         LOG_DEVEL(LOG_LEVEL_DEBUG, "clipboard_event_selection_request: image/bmp");
+-        if ((g_clip_c2s.type == lxev->target) && g_clip_c2s.converted)
++        if ((g_clip_c2s.type == lxev->target) && g_clip_c2s.converted &&
++                !g_clip_c2s.in_request && !g_clip_c2s.incr_in_progress)
+         {
+             LOG_DEVEL(LOG_LEVEL_DEBUG, "clipboard_event_selection_request: -------------------------------------------");
+ 
+@@ -2295,11 +2634,7 @@
+         }
+         else
+         {
+-            g_memcpy(&g_saved_selection_req_event, lxev,
+-                     sizeof(g_saved_selection_req_event));
+-            g_clip_c2s.type = g_image_bmp_atom;
+-            g_clip_c2s.xrdp_clip_type = XRDP_CB_BITMAP;
+-            clipboard_send_data_request(CF_DIB);
++            clipboard_queue_request(lxev, XRDP_CB_BITMAP);
+         }
+         return 0;
+ 
+@@ -2307,7 +2642,8 @@
+     else if (lxev->target == g_file_atom1)
+     {
+         LOG_DEVEL(LOG_LEVEL_DEBUG, "clipboard_event_selection_request: g_file_atom1");
+-        if ((g_clip_c2s.type == lxev->target) && g_clip_c2s.converted)
++        if ((g_clip_c2s.type == lxev->target) && g_clip_c2s.converted &&
++                !g_clip_c2s.in_request && !g_clip_c2s.incr_in_progress)
+         {
+             LOG_DEVEL(LOG_LEVEL_DEBUG, "clipboard_event_selection_request: -------------------------------------------");
+             if (g_cfg->restrict_inbound_clipboard & CLIP_RESTRICT_FILE)
+@@ -2332,11 +2668,7 @@
+         }
+         else
+         {
+-            g_memcpy(&g_saved_selection_req_event, lxev,
+-                     sizeof(g_saved_selection_req_event));
+-            g_clip_c2s.type = g_file_atom1;
+-            g_clip_c2s.xrdp_clip_type = XRDP_CB_FILE;
+-            clipboard_send_data_request(g_file_group_descriptor_format_id);
++            clipboard_queue_request(lxev, XRDP_CB_FILE);
+             return 0;
+         }
+ 
+@@ -2345,7 +2677,8 @@
+     {
+         LOG_DEVEL(LOG_LEVEL_DEBUG, "clipboard_event_selection_request: g_file_atom2");
+ 
+-        if ((g_clip_c2s.type == lxev->target) && g_clip_c2s.converted)
++        if ((g_clip_c2s.type == lxev->target) && g_clip_c2s.converted &&
++                !g_clip_c2s.in_request && !g_clip_c2s.incr_in_progress)
+         {
+             LOG_DEVEL(LOG_LEVEL_DEBUG, "clipboard_event_selection_request: -------------------------------------------");
+             if (g_cfg->restrict_inbound_clipboard & CLIP_RESTRICT_FILE)
+@@ -2370,11 +2703,7 @@
+         }
+         else
+         {
+-            g_memcpy(&g_saved_selection_req_event, lxev,
+-                     sizeof(g_saved_selection_req_event));
+-            g_clip_c2s.type = g_file_atom2;
+-            g_clip_c2s.xrdp_clip_type = XRDP_CB_FILE;
+-            clipboard_send_data_request(g_file_group_descriptor_format_id);
++            clipboard_queue_request(lxev, XRDP_CB_FILE);
+             return 0;
+         }
+     }
+@@ -2465,6 +2794,7 @@
+             data_bytes = g_incr_max_req_size;
+         }
+         g_clip_c2s.incr_bytes_done += data_bytes;
++        g_incr_ms = (unsigned int)g_time3();
+         LOG_DEVEL(LOG_LEVEL_DEBUG, "clipboard_event_property_notify: data_bytes %d", data_bytes);
+         XChangeProperty(xevent->xproperty.display, xevent->xproperty.window,
+                         xevent->xproperty.atom, g_clip_c2s.type, 8,
+@@ -2477,6 +2807,7 @@
+             XSelectInput(xevent->xproperty.display, xevent->xproperty.window,
+                          NoEventMask);
+             g_clip_c2s.converted = 1;
++            clipboard_next_request();
+         }
+     }
+     if (g_clip_s2c.incr_in_progress &&
+--- a/sesman/chansrv/clipboard_file.c	2026-12-04 09:01:57.000000000 -0600
++++ b/sesman/chansrv/clipboard_file.c	2026-12-16 00:17:45.669172597 -0600
+@@ -570,14 +570,14 @@
+ /*****************************************************************************/
+ /* ask the client to send the file size */
+ int
+-clipboard_request_file_data(int stream_id, int lindex, int offset,
++clipboard_request_file_data(int stream_id, int lindex, long long offset,
+                             int request_bytes)
+ {
+     struct stream *s;
+     int size;
+     int rv;
+ 
+-    LOG_DEVEL(LOG_LEVEL_DEBUG, "clipboard_request_file_data: stream_id=%d lindex=%d off=%d request_bytes=%d",
++    LOG_DEVEL(LOG_LEVEL_DEBUG, "clipboard_request_file_data: stream_id=%d lindex=%d off=%lld request_bytes=%d",
+               stream_id, lindex, offset, request_bytes);
+ 
+     if (g_file_request_sent_type != 0)
+@@ -593,8 +593,8 @@
+     out_uint32_le(s, stream_id);
+     out_uint32_le(s, lindex);
+     out_uint32_le(s, CB_FILECONTENTS_RANGE);
+-    out_uint32_le(s, offset); /* nPositionLow */
+-    out_uint32_le(s, 0); /* nPositionHigh */
++    out_uint32_le(s, (tui32)offset); /* nPositionLow */
++    out_uint32_le(s, (tui32)(offset >> 32)); /* nPositionHigh */
+     out_uint32_le(s, request_bytes); /* cbRequested */
+     out_uint32_le(s, 0); /* clipDataId */
+     out_uint32_le(s, 0);
+@@ -654,9 +654,18 @@
+ {
+     int streamId;
+     int request_type = g_file_request_sent_type;
+-    g_file_request_sent_type = 0;
+ 
+     LOG_DEVEL(LOG_LEVEL_DEBUG, "clipboard_process_file_response:");
++    if ((clip_msg_status & CB_RESPONSE_FAIL) != 0)
++    {
++        streamId = -1;
++        if (s_check_rem(s, 4))
++        {
++            in_uint32_le(s, streamId);
++        }
++        (void)xfuse_file_contents_range(streamId, 1, NULL, 0);
++        return 0;
++    }
+     if (!s_check_rem_and_log(s, 4, "Reading CLIPRDR_FILECONTENTS_RESPONSE"))
+     {
+         return 1;
+@@ -678,7 +687,7 @@
+     }
+     else if (request_type == CB_FILECONTENTS_RANGE)
+     {
+-        xfuse_file_contents_range(streamId, s->p, s_rem(s));
++        xfuse_file_contents_range(streamId, 0, s->p, s_rem(s));
+     }
+     else
+     {
+@@ -734,7 +743,7 @@
+ /*****************************************************************************/
+ int
+ clipboard_c2s_in_files(struct stream *s, char *file_list, int file_list_size,
+-                       const char *fprefix)
++                       const char *fprefix, int populate)
+ {
+     int citems;
+     int lindex;
+@@ -761,7 +770,10 @@
+             "Bad number of files in list (%d)", citems);
+         return 1;
+     }
+-    xfuse_clear_clip_dir();
++    if (populate)
++    {
++        xfuse_clear_clip_dir();
++    }
+     LOG_DEVEL(LOG_LEVEL_DEBUG, "clipboard_c2s_in_files: cItems %d", citems);
+     ptr = file_list;
+     last = file_list + file_list_size - 1;
+@@ -800,7 +812,10 @@
+             continue;
+         }
+ 
+-        if (xfuse_add_clip_dir_item(cfd.cFileName, 0, cfd.fileSizeLow, lindex) == -1)
++        if (populate &&
++                xfuse_add_clip_dir_item(cfd.cFileName, 0,
++                                        ((long long)cfd.fileSizeHigh << 32) |
++                                        cfd.fileSizeLow, lindex) == -1)
+         {
+             LOG(LOG_LEVEL_WARNING, "clipboard_c2s_in_files: "
+                 "failed to add clip dir item %s", cfd.cFileName);
+--- a/sesman/chansrv/clipboard_file.h	2026-12-04 09:01:57.000000000 -0600
++++ b/sesman/chansrv/clipboard_file.h	2026-12-16 00:17:45.668172613 -0600
+@@ -47,13 +47,14 @@
+  */
+ int
+ clipboard_c2s_in_files(struct stream *s, char *file_list, int file_list_size,
+-                       const char *fprefix);
++                       const char *fprefix,
++                       int populate);
+ 
+ int
+ clipboard_request_file_size(int stream_id, int lindex);
+ 
+ int
+-clipboard_request_file_data(int stream_id, int lindex, int offset,
++clipboard_request_file_data(int stream_id, int lindex, long long offset,
+                             int request_bytes);
+ 
+ #endif
+--- a/sesman/chansrv/clipboard.h	2026-12-04 09:01:57.000000000 -0600
++++ b/sesman/chansrv/clipboard.h	2026-12-16 00:17:45.715171888 -0600
+@@ -31,5 +31,7 @@
+                       struct vc_dechunker *dc,
+                       int chan_id, int chan_flags, int total_length);
+ int clipboard_xevent(void *xevent);
++void clipboard_check_timeouts(void);
++void clipboard_get_timeout(int *timeout);
+ 
+ #endif

@@ -16,6 +16,9 @@ import struct
 import threading
 import time
 
+import gi
+gi.require_version("GdkX11", "3.0")
+from gi.repository import GdkX11  # noqa: F401  (даёт get_xid)
 from gi.repository import Gio, GLib, Gtk, Pango
 
 ACCESS, OPEN = 0x1, 0x20
@@ -138,7 +141,10 @@ class PasteProgress:
         self.got = 0                # сколько файлов уже получено за эту вставку
         self.broken = []            # неполные файлы, о которых ещё не решили
         self.read = set()           # файлы, из которых только что пришли данные
+        self.mine = Gtk.Invisible()
+        self.mine.realize()
         threading.Thread(target=self.watch, daemon=True).start()
+        threading.Thread(target=self.watch_refused, args=(self.mine.get_window().get_xid() >> 21,), daemon=True).start()
 
     # --- наблюдение, отдельный поток: папка живёт в xrdp и может отвечать не сразу
     def watch(self):
@@ -157,6 +163,23 @@ class PasteProgress:
                 if fd >= 0:
                     os.close(fd)
             time.sleep(3)           # нет подключения по RDP или xrdp перезапустился
+
+    def watch_refused(self, mine):
+        """Компьютер не отдал даже список файлов. Наш xrdp отмечает это на корневом окне: кто просил и который раз."""
+        try:
+            from Xlib import X, display
+            d = display.Display()
+            root, note = d.screen().root, d.intern_atom("_XRDP_CLIPBOARD_FAILED")
+            root.change_attributes(event_mask=X.PropertyChangeMask)
+            while True:
+                e = d.next_event()
+                if e.type != X.PropertyNotify or e.atom != note:
+                    continue
+                value = root.get_full_property(note, X.AnyPropertyType)
+                if value and value.value[0] >> 21 != mine:      # сами виджеты тоже смотрят в буфер, это не вставка
+                    GLib.idle_add(self.refused)
+        except Exception as e:
+            print("avix-widgets: отказы буфера не отслеживаются:", e, flush=True)
 
     def listen(self, fd):
         while True:
@@ -266,12 +289,27 @@ class PasteProgress:
         else:
             self.got, self.since = 0, time.time()
         self.busy = name
+        self.prepare()
+        if not self.broken:         # сообщение об ошибке не закрывать следующим файлом
+            self.window.progress(name, "Получаю, " + megabytes(size), 0)
+            self.window.show()
+        return False
+
+    def prepare(self):
         if not self.window:
             self.window = Window()
             self.window.drop.connect("clicked", self.on_drop)
             self.window.shut.connect("clicked", lambda _b: self.hide())
-        if not self.broken:         # сообщение об ошибке не закрывать следующим файлом
-            self.window.progress(name, "Получаю, " + megabytes(size), 0)
+
+    def refused(self):
+        self.prepare()
+        if not self.broken and not self.busy:
+            if self.hiding:
+                GLib.source_remove(self.hiding)
+                self.hiding = 0
+            self.window.error("Не удалось вставить", "Файлы из буфера обмена",
+                              "Ваш компьютер их не отдал: связь прервалась или в буфере уже другое. "
+                              "Скопируйте файлы заново и вставьте ещё раз.", False)
             self.window.show()
         return False
 
