@@ -127,12 +127,12 @@ update-alternatives --install "$T/default.plymouth" default.plymouth "$T/avix/av
 update-alternatives --set default.plymouth "$T/avix/avix.plymouth"
 
 echo "--- права на программы AVIX (файлы могли прийти без флага запуска)"
-chmod 755 /usr/local/bin/avix-* /usr/local/sbin/avix-* /usr/local/bin/xfdesktop-settings /usr/local/bin/gnome-software 2>/dev/null || true
+chmod 755 /usr/local/bin/avix-* /usr/local/sbin/avix-* /usr/local/bin/xfdesktop-settings 2>/dev/null || true
 
 echo "--- меню и «Настройки»: свои окна AVIX вместо дублей и английских ярлыков пакетов"
-# xscreensaver-settings → «Заставка»; nm-connection-editor → «Сеть»; GNOME Software → «Магазин
-# приложений» и «Обновления»; calamares → «Установить AVIX OS» (только в доке живого режима)
-for f in xscreensaver-settings.desktop nm-connection-editor.desktop org.gnome.Software.desktop \
+# xscreensaver-settings → «Заставка»; nm-connection-editor → «Сеть»;
+# calamares → «Установить AVIX OS» (только в доке живого режима)
+for f in xscreensaver-settings.desktop nm-connection-editor.desktop \
          calamares.desktop install-debian.desktop; do
     f=/usr/share/applications/$f
     if [ -f "$f" ] && ! grep -q '^NoDisplay=' "$f"; then

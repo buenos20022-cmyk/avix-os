@@ -26,6 +26,7 @@ import time
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+import zoneinfo
 
 import cairo
 import gi
@@ -740,31 +741,142 @@ def option_combo(w, key, choices):
     return c
 
 
+def zone_now(tz):
+    """Время в часовом поясе tz (например America/Argentina/Buenos_Aires); пусто — время этого компьютера."""
+    if tz:
+        try:
+            return datetime.datetime.now(zoneinfo.ZoneInfo(tz))
+        except (zoneinfo.ZoneInfoNotFoundError, ValueError):
+            pass
+    return datetime.datetime.now()
+
+
+def place_name(p):
+    return ", ".join(x for x in (p["name"], p.get("admin1"), p.get("country")) if x)
+
+
+def place_search(win, current, note, choose, need=()):
+    """Поиск города (Open-Meteo, по-русски): строка, кнопка, список найденного и подсказка.
+    choose(p) получает выбранное место; need — какие ещё поля нужны в ответе (например timezone)."""
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+    entry = Gtk.SearchEntry(text=current, placeholder_text="Начните вводить город")
+    button = Gtk.Button(label="Найти")
+    row = Gtk.Box(spacing=6)
+    row.pack_start(entry, True, True, 0)
+    row.pack_start(button, False, False, 0)
+    found = Gtk.ListBox(activate_on_single_click=True, no_show_all=True)
+    found.set_selection_mode(Gtk.SelectionMode.NONE)
+    info = Gtk.Label(xalign=0, label=note)
+    info.get_style_context().add_class("dim-label")
+    info.set_ellipsize(Pango.EllipsizeMode.END)     # длинные названия не растягивают окно
+    info.set_max_width_chars(24)
+    asked = [0]
+    shown = [current]       # название в строке; его повторно не ищем
+    keys = {"name", "latitude", "longitude", *need}
+
+    def picked(_l, r):
+        choose(r.place)
+        shown[0] = r.place["name"]
+        entry.set_text(r.place["name"])
+        info.set_text("Выбрано: " + place_name(r.place))
+        found.hide()
+
+    def got(d, number):
+        if win.gone or number != asked[0]:      # окно закрыли или уже ищут другое
+            return
+        for r in found.get_children():
+            r.destroy()
+        places = [p for p in (d or {}).get("results", []) if keys <= p.keys()]
+        for p in places:
+            name = Gtk.Label(label=place_name(p), xalign=0, margin=6, tooltip_text=place_name(p))
+            name.set_ellipsize(Pango.EllipsizeMode.END)
+            name.set_max_width_chars(24)
+            r = Gtk.ListBoxRow()
+            r.place = p
+            r.add(name)
+            r.show_all()
+            found.add(r)
+        found.set_visible(bool(places))
+        info.set_text("Выберите город из списка" if places else
+                      "Город не найден" if d is not None else "Нет связи с интернетом")
+
+    def search(*_a):
+        name = entry.get_text().strip()
+        asked[0] += 1
+        if len(name) < 2 or name == shown[0]:
+            found.hide()
+            return
+        number = asked[0]
+        info.set_text("Ищу…")
+        fetch_json("https://geocoding-api.open-meteo.com/v1/search?" + urllib.parse.urlencode(
+            {"name": name, "count": 6, "language": "ru"}), lambda d: got(d, number))
+    entry.connect("search-changed", search)     # с небольшой паузой после последней буквы
+    entry.connect("activate", search)
+    button.connect("clicked", search)
+    found.connect("row-activated", picked)
+    for x in (row, found, info):
+        box.pack_start(x, False, False, 0)
+    return box
+
+
+def option_zone(w, win):
+    """Часовой пояс часов: город из поиска или время этого компьютера."""
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+
+    def choose(p):
+        w.conf.update(tz=p["timezone"], place=p["name"])
+        w.changed()
+        local.set_sensitive(True)
+    note = "Сейчас: " + (w.conf["place"] or w.conf["tz"]) if w.conf["tz"] else "Сейчас время этого компьютера"
+    search = place_search(win, w.conf["place"], note, choose, need=("timezone",))
+    local = Gtk.Button(label="Время этого компьютера", halign=Gtk.Align.START, sensitive=bool(w.conf["tz"]))
+
+    def reset(_b):
+        w.conf.update(tz="", place="")
+        w.changed()
+        local.set_sensitive(False)
+        search.get_children()[2].set_text("Время этого компьютера")
+    local.connect("clicked", reset)
+    box.pack_start(search, False, False, 0)
+    box.pack_start(local, False, False, 0)
+    return box
+
+
 # ---------------------------------------------------------------- виджеты
 class Clock(Widget):
     kind, title, note = "clock", "Часы и календарь", "Крупное время, дата и месяц"
     W, H = 290, 336
     place0 = (0.16, 0.07)
-    defaults = {"on": True, "glass": 0, "month": True}
+    defaults = {"on": True, "glass": 0, "month": True, "tz": "", "place": ""}
 
     def start(self):
         self.seen = None
 
     def fit(self):
-        self.H = 336 if self.conf["month"] else 144
+        self.H = (336 if self.conf["month"] else 144) + (24 if self.conf["tz"] else 0)
 
     def update(self):
-        key = time.strftime("%Y%m%d%H%M")
+        key = zone_now(self.conf["tz"]).strftime("%Y%m%d%H%M")
         was, self.seen = self.seen, key
         return was != key
 
+    def changed(self):
+        self.seen = None
+        super().changed()
+
     def draw(self, cr):
-        now = datetime.datetime.now()
+        now = zone_now(self.conf["tz"])
         mid, room = self.W / 2, self.W - 12
-        spec = [(-2, 72, "head", 0.8), (98, 19, "head", 1.08)]
+        top = 24 if self.conf["tz"] else 0
+        spec = [(4, 14, "small", 1.08)] if top else []        # город над временем
+        spec += [(-2 + top, 72, "head", 0.8), (98 + top, 19, "head", 1.08)]
         if self.conf["month"]:
-            spec += [(134, 15, "head", 1.08), (160, 12, "small", 1.08)] + [(182 + 26 * r, 13, "small", 1.08) for r in range(6)]
+            spec += [(134 + top, 15, "head", 1.08), (160 + top, 12, "small", 1.08)] + \
+                [(182 + top + 26 * r, 13, "small", 1.08) for r in range(6)]
         y = self.rows(spec)
+        if top:
+            text(cr, self.conf["place"] or self.conf["tz"], mid, y[0], 14, SOFT, "center", room=room, middle=True)
+            y = y[1:]
         text(cr, now.strftime("%H:%M"), mid, y[0], 72, align="center", weight=300, room=room, middle=True)
         text(cr, f"{DAYS[now.weekday()]}, {now.day} {MONTHS_GEN[now.month - 1]}", mid, y[1], 19, align="center",
              room=room, middle=True)
@@ -772,8 +884,8 @@ class Clock(Widget):
             text(cr, f"{MONTHS[now.month - 1]} {now.year}", mid, y[2], 15, align="center", weight=700, room=room, middle=True)
             draw_month(cr, 28, self.W - 56, y[3:], now.year, now.month, now)
 
-    def options(self, _win):
-        return [("Показывать календарь", option_switch(self, "month"))]
+    def options(self, win):
+        return [("Часовой пояс", option_zone(self, win)), ("Показывать календарь", option_switch(self, "month"))]
 
 
 class Analog(Widget):
@@ -781,19 +893,23 @@ class Analog(Widget):
     W = H = 180
     place0 = (0.5, 0.02)
     letters = False
-    defaults = {"seconds": True, "glass": 0}
+    defaults = {"seconds": True, "glass": 0, "tz": "", "place": ""}
 
     def start(self):
         self.seen = None
 
+    def changed(self):
+        self.seen = None
+        super().changed()
+
     def update(self):
         self.period = 1 if self.conf["seconds"] else 5
-        key = time.strftime("%H%M%S" if self.conf["seconds"] else "%H%M")
+        key = zone_now(self.conf["tz"]).strftime("%H%M%S" if self.conf["seconds"] else "%H%M")
         was, self.seen = self.seen, key
         return was != key
 
     def draw(self, cr):
-        now = datetime.datetime.now()
+        now = zone_now(self.conf["tz"])
         cr.translate(90, 90)
         face = cairo.RadialGradient(-20, -30, 8, 0, 0, 80)
         face.add_color_stop_rgba(0, 1, 1, 1, 0.97)
@@ -993,66 +1109,10 @@ class Weather(Widget):
         return [("Обновить", again), ("Выбрать город…", lambda: self.app.open_settings(self.key))]
 
     def options(self, win):
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        entry = Gtk.SearchEntry(text=self.conf["city"], placeholder_text="Начните вводить город")
-        button = Gtk.Button(label="Найти")
-        row = Gtk.Box(spacing=6)
-        row.pack_start(entry, True, True, 0)
-        row.pack_start(button, False, False, 0)
-        found = Gtk.ListBox(activate_on_single_click=True, no_show_all=True)
-        found.set_selection_mode(Gtk.SelectionMode.NONE)
-        info = Gtk.Label(xalign=0, label="Прогноз: Open-Meteo.com")
-        info.get_style_context().add_class("dim-label")
-        info.set_ellipsize(Pango.EllipsizeMode.END)     # длинные названия не растягивают окно
-        info.set_max_width_chars(24)
-        asked = [0]
-
-        def full(p):
-            return ", ".join(x for x in (p["name"], p.get("admin1"), p.get("country")) if x)
-
-        def choose(_l, r):
-            p = r.place
+        def choose(p):
             self.conf.update(city=p["name"], lat=float(p["latitude"]), lon=float(p["longitude"]))
             self.changed()
-            info.set_text("Выбрано: " + full(p))
-            found.hide()
-
-        def got(d, number):
-            if win.gone or number != asked[0]:      # окно закрыли или уже ищут другое
-                return
-            for r in found.get_children():
-                r.destroy()
-            places = [p for p in (d or {}).get("results", []) if {"name", "latitude", "longitude"} <= p.keys()]
-            for p in places:
-                name = Gtk.Label(label=full(p), xalign=0, margin=6, tooltip_text=full(p))
-                name.set_ellipsize(Pango.EllipsizeMode.END)
-                name.set_max_width_chars(24)
-                r = Gtk.ListBoxRow()
-                r.place = p
-                r.add(name)
-                r.show_all()
-                found.add(r)
-            found.set_visible(bool(places))
-            info.set_text("Выберите город из списка" if places else
-                          "Город не найден" if d is not None else "Нет связи с интернетом")
-
-        def search(*_a):
-            name = entry.get_text().strip()
-            if len(name) < 2 or name == self.conf["city"]:
-                asked[0] += 1
-                found.hide()
-                return
-            asked[0] += 1
-            number = asked[0]
-            info.set_text("Ищу…")
-            fetch_json("https://geocoding-api.open-meteo.com/v1/search?" + urllib.parse.urlencode(
-                {"name": name, "count": 6, "language": "ru"}), lambda d: got(d, number))
-        entry.connect("search-changed", search)     # с небольшой паузой после последней буквы
-        entry.connect("activate", search)
-        button.connect("clicked", search)
-        found.connect("row-activated", choose)
-        for x in (row, found, info):
-            box.pack_start(x, False, False, 0)
+        box = place_search(win, self.conf["city"], "Прогноз: Open-Meteo.com", choose)
         return [("Город", box), ("Прогноз", option_combo(self, "days", [
             (0, "На сегодня"), (3, "На 3 дня"), (7, "На неделю")]))]
 
@@ -1114,14 +1174,17 @@ class Cpu(Widget):
 
 
 CURRENCIES = {"RUB": "₽", "USD": "$", "EUR": "€", "UAH": "₴", "KZT": "₸", "BYN": "Br", "CNY": "¥",
-              "GBP": "£", "TRY": "₺", "GEL": "₾", "AED": "AED", "BOB": "Bs"}
+              "GBP": "£", "TRY": "₺", "GEL": "₾", "AED": "AED", "BOB": "Bs", "ARS": "ARS", "AMD": "֏", "UZS": "сўм",
+              "KGS": "сом", "TJS": "SM", "AZN": "₼", "MDL": "L", "PLN": "zł", "CHF": "CHF", "JPY": "JP¥", "INR": "₹",
+              "BRL": "R$", "MXN": "MX$", "CLP": "CLP", "THB": "฿", "VND": "₫", "ILS": "₪", "KRW": "₩", "CAD": "CA$"}
 
 
 class Currency(Widget):
     kind, title, note = "currency", "Валюта", "Курсы на сегодня"
     W, H = 220, 150
     place0 = (0.76, 0.02)
-    defaults = {"base": "RUB", "codes": "USD EUR CNY"}
+    # mode "in": сколько стоит каждая валюта в основной (USD 90 ₽); "for": сколько каждой дают за 1 основную (за 1 $: RUB 90)
+    defaults = {"base": "RUB", "codes": "USD EUR CNY", "mode": "in"}
 
     def start(self):
         self.rates = {}
@@ -1156,14 +1219,17 @@ class Currency(Widget):
     def draw(self, cr):
         base = self.conf["base"]
         rows = self.rows([(10, 14, "head", 1.08)] + [(40 + 28 * i, 15, "small", 1.08) for i in range(max(1, len(self.codes())))])
-        text(cr, "Курс валют", 16, rows[0], 14, weight=700, room=self.W - 32 - 56, middle=True)
+        per = self.conf["mode"] == "for"
+        head = f"За 1 {CURRENCIES.get(base, base)}" if per else "Курс валют"
+        text(cr, head, 16, rows[0], 14, weight=700, room=self.W - 32 - 56, middle=True)
         text(cr, self.date, self.W - 16, rows[0], 12, SOFT, "right", room=50, middle=True)
         for code, y in zip(self.codes(), rows[1:]):
             text(cr, code, 16, y, 15, SOFT, room=58, middle=True)
             if code in self.rates and base in self.rates:
-                v = self.rates[base] / self.rates[code]
-                s = f"{v:,.2f}" if v >= 1 else f"{v:.4f}"
-                value = s.replace(",", " ").replace(".", ",") + " " + CURRENCIES.get(base, base)
+                v = self.rates[code] / self.rates[base] if per else self.rates[base] / self.rates[code]
+                s = f"{v:,.0f}" if v >= 10000 else f"{v:,.2f}" if v >= 1 else f"{v:.4f}"
+                sign = CURRENCIES.get(code, code) if per else CURRENCIES.get(base, base)
+                value = s.replace(",", " ").replace(".", ",") + ("" if sign == code else " " + sign)
             else:
                 value = "нет данных" if self.rates else "…"
             text(cr, value, self.W - 16, y, 15, align="right", room=self.W - 32 - 64, middle=True)
@@ -1179,7 +1245,8 @@ class Currency(Widget):
         e.connect("focus-out-event", keep)
         src = Gtk.LinkButton(uri="https://www.exchangerate-api.com", label="Rates By Exchange Rate API",
                              halign=Gtk.Align.START)
-        return [("Показывать", e), ("Считать в", option_combo(self, "base", [(c, f"{c}  {s}") for c, s in CURRENCIES.items()])),
+        return [("Режим", option_combo(self, "mode", [("in", "Цена валют в основной"), ("for", "Сколько дают за 1 основную")])),
+                ("Показывать", e), ("Основная", option_combo(self, "base", [(c, f"{c}  {s}") for c, s in CURRENCIES.items()])),
                 ("Источник", src)]
 
 

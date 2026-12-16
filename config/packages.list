@@ -44,7 +44,7 @@ bluez blueman
 gnome-disk-utility gparted synaptic
 # --- магазин приложений: установка, удаление и обновления мышкой. Программы Ubuntu (apt через
 # PackageKit) и Flathub (flatpak). Плагин snap не ставим: snap в системе запрещён (apt-preferences)
-gnome-software gnome-software-plugin-flatpak packagekit appstream flatpak
+packagekit appstream flatpak
 # удалённый рабочий стол по RDP (вход по IP из Windows App / mstsc), по умолчанию выключен;
 # при удалённом входе спрашивается ещё и облачный пароль; fail2ban блокирует подбор пароля
 xrdp xorgxrdp pipewire-module-xrdp fail2ban
