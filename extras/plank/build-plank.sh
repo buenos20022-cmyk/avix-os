@@ -1,7 +1,9 @@
 # Сборка в чистой Ubuntu 24.04 (контейнер или chroot): правки лежат в /src, готовые пакеты — в /out.
 set -e
 export DEBIAN_FRONTEND=noninteractive
-sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources
+f=/etc/apt/sources.list.d/ubuntu.sources
+if [ -f $f ]; then sed -i 's/^Types: deb$/Types: deb deb-src/' $f
+else grep -q '^deb-src' /etc/apt/sources.list || sed -n 's/^deb /deb-src /p' /etc/apt/sources.list >> /etc/apt/sources.list; fi
 apt-get update -qq
 apt-get install -y -qq dpkg-dev devscripts equivs python3 >/dev/null
 mkdir -p /build && cd /build
@@ -10,8 +12,10 @@ cd plank-*/
 apt-get build-dep -y -qq . >/dev/null
 python3 /src/avix-damped-bounce.py
 python3 /src/avix-zoom-wave.py
+python3 /src/avix-dock-30fps.py
 for text in "Затухающий отскок значков (как у мяча) вместо одинаковых прыжков по синусоиде." \
-            "Увеличение значков волной на три соседа, движение по долям пикселя."; do
+            "Увеличение значков волной на три соседа, движение по долям пикселя." \
+            "Док перерисовывается не чаще 30 раз в секунду: через RDP каждая перерисовка — кадр видео."; do
     DEBFULLNAME="AVIX OS" DEBEMAIL="avix@localhost" dch -l +avix "$text" >/dev/null
 done
 EDITOR=true dpkg-source --commit . avix-dock >/dev/null 2>&1 || true

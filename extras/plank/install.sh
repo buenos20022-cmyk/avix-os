@@ -6,5 +6,5 @@
 # и по долям пикселя. Сборка: build-plank.sh.
 # Пакеты из этой папки ставятся до этого скрипта. Обновление Ubuntu не должно вернуть старый Plank.
 set -e
-dpkg -l plank | grep -q 'avix2' || { echo "AVIX Plank не установлен"; exit 1; }
+dpkg -l plank | grep -q 'avix3' || { echo "AVIX Plank не установлен"; exit 1; }
 apt-mark hold plank libplank1 libplank-common
