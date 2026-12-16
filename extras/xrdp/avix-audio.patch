@@ -1,8 +1,9 @@
-AVIX: sound to the client in AAC (libavcodec, loaded at run time), 16 kHz mono microphone,
-one skip instead of seconds of broken sound when the client is late.
+AVIX: sound to the client in AAC (libavcodec, loaded at run time); if the client
+takes only PCM (Windows App on the Mac), PCM at 22050 Hz, half of 176 KB/s;
+16 kHz mono microphone; one skip instead of seconds of broken sound when the client is late.
 
---- a/sesman/chansrv/audin.c	2026-12-04 09:01:57.000000000 -0600
-+++ b/sesman/chansrv/audin.c	2026-12-16 01:56:12.475754281 -0600
+--- a/sesman/chansrv/audin.c	2026-12-16 03:16:14.120560766 -0600
++++ b/sesman/chansrv/audin.c	2026-12-16 03:16:14.123560720 -0600
 @@ -74,11 +74,30 @@
      g_pcm_44100_data /* data */
  };
@@ -97,8 +98,8 @@ one skip instead of seconds of broken sound when the client is late.
  
      error = chansrv_drdynvc_open(AUDIN_NAME, AUDIN_FLAGS,
                                   &g_audin_info, /* callback functions */
---- a/sesman/chansrv/sound.c	2026-12-04 09:01:57.000000000 -0600
-+++ b/sesman/chansrv/sound.c	2026-12-16 01:56:12.518753613 -0600
+--- a/sesman/chansrv/sound.c	2026-12-16 03:16:14.120560766 -0600
++++ b/sesman/chansrv/sound.c	2026-12-16 03:16:14.123560720 -0600
 @@ -79,6 +79,7 @@
  int    g_bytes_in_fifo = 0;
  static int    g_time_diff = 0;
@@ -142,7 +143,7 @@ one skip instead of seconds of broken sound when the client is late.
  #if defined(XRDP_OPUS)
  static tui8 g_opus_44100_data[] = { 0 };
  static struct xr_wave_format_ex g_opus_44100 =
-@@ -190,6 +219,9 @@
+@@ -190,10 +219,17 @@
  #if defined(XRDP_MP3LAME)
      &g_mp3lame_44100,
  #endif
@@ -152,7 +153,15 @@ one skip instead of seconds of broken sound when the client is late.
      0
  };
  
-@@ -224,6 +256,12 @@
+ static int g_client_does_fdk_aac = 0;
++/* AVIX: PCM at 22050 Hz, half of 176 KB/s. Microsoft's clients on the Mac
++ * don't take AAC, so this is the lightest they play */
++static int g_client_pcm22_index = -1;
++static short g_pcm22_prev[2];
+ static int g_client_fdk_aac_index = 0;
+ 
+ static int g_client_does_opus = 0;
+@@ -224,6 +260,12 @@
  
      num_formats = sizeof(g_wave_outp_formats) /
                    sizeof(g_wave_outp_formats[0]) - 1;
@@ -165,7 +174,24 @@ one skip instead of seconds of broken sound when the client is late.
      LOG_DEVEL(LOG_LEVEL_DEBUG, "sound_send_server_output_formats: num_formats %d", num_formats);
  
      make_stream(s);
-@@ -366,6 +404,11 @@
+@@ -344,6 +386,16 @@
+         g_current_client_format_index = aindex;
+         g_current_server_format_index = 0;
+     }
++    if (wFormatTag == g_pcm_22050.wFormatTag &&
++            nChannels == g_pcm_22050.nChannels &&
++            nSamplesPerSec == g_pcm_22050.nSamplesPerSec &&
++            nAvgBytesPerSec == g_pcm_22050.nAvgBytesPerSec &&
++            nBlockAlign == g_pcm_22050.nBlockAlign &&
++            wBitsPerSample == g_pcm_22050.wBitsPerSample)
++    {
++        g_client_pcm22_index = aindex;
++        LOG(LOG_LEVEL_INFO, "sound: 22050 Hz, 88 KB/s instead of 176");
++    }
+ #if 0
+     for (lindex = 0; lindex < NUM_BUILT_IN; lindex++)
+     {
+@@ -366,6 +418,11 @@
              LOG_DEVEL(LOG_LEVEL_INFO, "wFormatTag, fdk aac");
              g_client_does_fdk_aac = 1;
              g_client_fdk_aac_index = aindex;
@@ -177,7 +203,7 @@ one skip instead of seconds of broken sound when the client is late.
              break;
          case WAVE_FORMAT_MPEGLAYER3:
              LOG_DEVEL(LOG_LEVEL_INFO, "wFormatTag, mp3");
-@@ -646,10 +689,109 @@
+@@ -646,10 +703,109 @@
  #else
  
  /*****************************************************************************/
@@ -288,7 +314,37 @@ one skip instead of seconds of broken sound when the client is late.
  }
  
  #endif
-@@ -823,7 +965,7 @@
+@@ -818,12 +974,37 @@
+ #endif
+ 
+ /*****************************************************************************/
++/* 44100 stereo to 22050 stereo in place: every second sample, through a
++ * 1-2-1 filter so nothing above 11 kHz folds back as noise */
++static int
++sound_wave_half_rate(char *data, int data_bytes, int *format_index)
++{
++    short *in = (short *)data;
++    int frames = data_bytes / 8; /* pairs of stereo frames */
++    int i;
++    int c;
++
++    for (i = 0; i < frames; i++)
++    {
++        for (c = 0; c < 2; c++)
++        {
++            int a = in[i * 4 + c];
++            int b = in[i * 4 + 2 + c];
++            in[i * 2 + c] = (short)((g_pcm22_prev[c] + 2 * a + b) / 4);
++            g_pcm22_prev[c] = (short)b;
++        }
++    }
++    *format_index = g_client_pcm22_index;
++    return frames * 4;
++}
++
++/*****************************************************************************/
+ static int
+ sound_wave_compress(char *data, int data_bytes, int *format_index)
  {
      if (g_client_does_fdk_aac)
      {
@@ -297,7 +353,18 @@ one skip instead of seconds of broken sound when the client is late.
          return sound_wave_compress_fdk_aac(data, data_bytes, format_index);
      }
      else if (g_client_does_opus)
-@@ -861,6 +1003,10 @@
+@@ -836,6 +1017,10 @@
+         g_bbuf_size = 11520;
+         return sound_wave_compress_mp3lame(data, data_bytes, format_index);
+     }
++    else if (g_client_pcm22_index >= 0)
++    {
++        return sound_wave_half_rate(data, data_bytes, format_index);
++    }
+     return data_bytes;
+ }
+ 
+@@ -861,6 +1046,10 @@
      /* compress, if available */
      format_index = g_current_client_format_index;
      data_bytes = sound_wave_compress(data, data_bytes, &format_index);
@@ -308,7 +375,7 @@ one skip instead of seconds of broken sound when the client is late.
  
      LOG(LOG_LEVEL_TRACE, "sound_send_wave_data_chunk: wFormatNo %d", format_index);
  
-@@ -919,12 +1065,23 @@
+@@ -919,12 +1108,23 @@
      int res;
  
      LOG_DEVEL(LOG_LEVEL_DEBUG, "sound_send_wave_data: sending %d bytes", data_bytes);
@@ -337,7 +404,7 @@ one skip instead of seconds of broken sound when the client is late.
      }
      data_index = 0;
      error = 0;
-@@ -1066,7 +1223,12 @@
+@@ -1066,7 +1266,12 @@
          case 0:
              if ((g_client_does_fdk_aac || g_client_does_mp3lame) && sending_silence)
              {
@@ -351,11 +418,12 @@ one skip instead of seconds of broken sound when the client is late.
                  {
                      /* do not send data within msec_do_not_send msec after SNDC_CLOSE is sent, to avoid stutter. setting from sesman.ini */
                      return 0;
-@@ -1240,6 +1402,12 @@
+@@ -1240,6 +1445,13 @@
  {
      LOG_DEVEL(LOG_LEVEL_INFO, "sound_init:");
  
 +    g_bbuf_size = 1024 * 8;
++    g_client_pcm22_index = -1;
 +    g_buf_index = 0;
 +    g_time_diff = 0;
 +    g_best_time_diff = 0;
