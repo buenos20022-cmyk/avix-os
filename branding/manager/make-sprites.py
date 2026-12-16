@@ -6,12 +6,10 @@
 как у «idle», и сдвигается, чтобы верх и середина экрана совпали с «idle». У «search» левую часть экрана
 закрывает лупа: середина считается от правого края. Щели прозрачности внутри робота (следы вырезания фона)
 заделываются цветом соседних точек.
-Моргание («blink») делается из «idle»: вместо глаз светящиеся черты, остальное не двигается ни на точку.
 У кадра можно задать масштаб вручную (SCALE), если экран-лицо закрыто свечением и мерится неверно.
 python3 make-sprites.py ИСХОДНИКИ ПАПКА_ДЛЯ_КАДРОВ
 (в проекте: branding/manager/src overlay/usr/share/avix/manager/robot)
 """
-import math
 import os
 import sys
 from collections import deque
@@ -25,7 +23,7 @@ SRC, DIR = sys.argv[1], sys.argv[2]
 OUT, WIDE = 256, 320            # высота и ширина клетки; лишняя ширина — для вещей в руках
 FRAMES = ["idle", "greeting", "search", "thinking", "install", "remove", "success", "error"]
 RIGHT_EDGE = {"search"}         # середина экрана — от правого края
-SCALE = {"success": 1.07}       # имя -> масштаб вручную; у «success» лицо закрыто жёлтым свечением
+SCALE = {"success": 1.0}       # имя -> масштаб вручную; у «success» лицо меряется мельче из-за поднятых рук
 
 
 def load(name):
@@ -83,7 +81,7 @@ def visor(pb):
     for y in range(H):
         for x in range(W):
             k = y * st + x * 4
-            if px[k + 3] > 200 and max(px[k], px[k + 1], px[k + 2]) < 40:
+            if px[k + 3] > 200 and px[k] < 25 and px[k + 1] < 45 and px[k + 2] < 75:
                 dark[y * W + x] = 1
     seen, best = bytearray(W * H), None
     for i in range(W * H):
@@ -136,68 +134,6 @@ def main():
         cr.paint()
         surf.write_to_png(os.path.join(DIR, n + ".png"))
         print(f"{n:9} масштаб {k:.3f} сдвиг {icx - cx * k:+.0f},{iy0 - y0 * k:+.0f}  щелей заделано {holes}")
-    blink()
-
-
-def blink():
-    """blink.png: «idle» с закрытыми глазами: глаз закрашен цветом экрана, на его месте светящаяся черта."""
-    img = cairo.ImageSurface.create_from_png(os.path.join(DIR, "idle.png"))
-    W, H, st = img.get_width(), img.get_height(), img.get_stride()
-    px = img.get_data()
-    # глаза — яркие голубые точки в верхней половине; две самые крупные области
-    bright = lambda x, y: (lambda b, g, r, a: a > 200 and b > 200 and g > 170 and r < 170)(*px[y * st + x * 4:y * st + x * 4 + 4])
-    seen, blobs = set(), []
-    for y in range(H // 2):
-        for x in range(W):
-            if (x, y) not in seen and bright(x, y):
-                q, pts = deque([(x, y)]), []
-                seen.add((x, y))
-                while q:
-                    p = q.popleft()
-                    pts.append(p)
-                    for d in ((1, 0), (-1, 0), (0, 1), (0, -1)):
-                        n = (p[0] + d[0], p[1] + d[1])
-                        if 0 <= n[0] < W and 0 <= n[1] < H // 2 and n not in seen and bright(*n):
-                            seen.add(n)
-                            q.append(n)
-                blobs.append(pts)
-    eyes = sorted(blobs, key=len)[-2:]
-    out = cairo.ImageSurface(cairo.FORMAT_ARGB32, W, H)
-    cr = cairo.Context(out)
-    cr.set_source_surface(img, 0, 0)
-    cr.paint()
-    for pts in eyes:
-        xs, ys = [p[0] for p in pts], [p[1] for p in pts]
-        x0, x1, y0, y1 = min(xs) - 11, max(xs) + 11, min(ys) - 11, max(ys) + 11      # с ореолом свечения
-        # закрасить глаз цветом экрана рядом с ним (слева от глаза)
-        k = ((y0 + y1) // 2) * st + (x0 - 2) * 4
-        b, g, r = px[k], px[k + 1], px[k + 2]
-        cr.save()
-        cr.translate((x0 + x1) / 2, (y0 + y1) / 2)
-        cr.scale((x1 - x0) / 2, (y1 - y0) / 2)
-        soft = cairo.RadialGradient(0, 0, 0, 0, 0, 1)        # край мягкий: заплатка не видна
-        soft.add_color_stop_rgba(0, r / 255, g / 255, b / 255, 1)
-        soft.add_color_stop_rgba(0.72, r / 255, g / 255, b / 255, 1)
-        soft.add_color_stop_rgba(1, r / 255, g / 255, b / 255, 0)
-        cr.set_source(soft)
-        cr.arc(0, 0, 1, 0, 2 * math.pi)
-        cr.fill()
-        cr.restore()
-        # закрытый глаз: светящаяся черта цвета глаза чуть ниже середины, с мягким свечением
-        mx, my = (min(xs) + max(xs)) // 2, (min(ys) + max(ys)) // 2
-        k = my * st + mx * 4
-        eb, eg, er = px[k], px[k + 1], px[k + 2]
-        cy = my + (max(ys) - min(ys)) * 0.18
-        half = (max(xs) - min(xs)) * 0.42
-        cr.set_line_cap(cairo.LINE_CAP_ROUND)
-        for width, alpha in ((9, 0.18), (6, 0.35), (3.2, 1.0)):
-            cr.set_source_rgba(er / 255, eg / 255, eb / 255, alpha)
-            cr.set_line_width(width)
-            cr.move_to(mx - half, cy)
-            cr.curve_to(mx - half / 2, cy + 2.5, mx + half / 2, cy + 2.5, mx + half, cy)
-            cr.stroke()
-    out.write_to_png(os.path.join(DIR, "blink.png"))
-    print("blink    глаз найдено", len(eyes), [len(e) for e in eyes])
 
 
 main()
