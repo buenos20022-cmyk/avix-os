@@ -45,6 +45,7 @@ static double last_write, last_users, last_free;
 static uint8_t version = 2;
 static char device[300];            /* канал камеры, пусто — камеры нет */
 static uint8_t *msg;                /* последнее сообщение */
+static int showing;                 /* с Mac уже пришёл кадр: между кадрами держать его, а не чёрный */
 
 static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
 
@@ -90,8 +91,9 @@ static int wanted(void)
     if (fd >= 0) { if (read(fd, b, sizeof b - 1) < 0) b[0] = 0; close(fd); }
     if (atoi(b) > 1) last_users = t; else last_free = t;
     if (!on && t - last_free > 0.7) { on = 1; say("камеру открыла программа"); }
-    if (on && t - last_users > 2) { on = 0; say("камера больше не нужна"); }
-    if (atoi(b) > 1 && t - last_write > 0.2) put(black);    /* пока видео нет, программа не должна ждать впустую */
+    if (on && t - last_users > 2) { on = 0; showing = 0; say("камера больше не нужна"); }
+    /* программа не должна ждать впустую: пока видео нет, чёрный, а когда кадры редкие, последний кадр ещё раз */
+    if (atoi(b) > 1 && t - last_write > 0.2) put(showing ? frame : black);
     return on;
 }
 
@@ -195,17 +197,20 @@ static void pace(size_t bytes)
     }
 }
 
-static void stop_stream(void)
+/* keep: камеру Mac перезапускаем (картинка меньше, сбой), программе показывать последний кадр, а не чёрный */
+static void stop_stream_keep(int keep)
 {
     if (stream >= 0) {
         tell(stream, STOP, NULL, 0); tell(stream, DEACTIVATE, NULL, 0);
         while (hear(stream, 1) > 0 && msg[1] != FAIL) if (msg[1] == OK) break;
         close(stream); stream = -1;
-        for (int i = 0; i < 3; i++) put(black);     /* не оставлять последний кадр следующей программе */
+        if (!keep) { showing = 0; for (int i = 0; i < 3; i++) put(black); }    /* не оставлять последний кадр следующей программе */
         say("камера компьютера выключена, кадров %d за %.0f с", frames, now() - started);
     }
     avcodec_free_context(&dec); sws_freeContext(sws); sws = NULL; fw = fh = 0;
 }
+static void stop_stream(void) { stop_stream_keep(0); }
+static void restart_stream(void) { stop_stream_keep(1); }
 
 static int start_stream(void)
 {
@@ -236,7 +241,7 @@ static int start_stream(void)
     if (ask_frame() < 0) goto bad;
     return 0;
 bad:
-    stop_stream();
+    restart_stream();
     return -1;
 }
 
@@ -254,7 +259,7 @@ static void show(void)
     uint8_t *to[3] = { frame + y * W + x, frame + W * H + y / 2 * (W / 2) + x / 2, frame + W * H * 5 / 4 + y / 2 * (W / 2) + x / 2 };
     int step[3] = { W, W / 2, W / 2 };
     sws_scale(sws, (const uint8_t *const *)pic->data, pic->linesize, 0, pic->height, to, step);
-    put(frame);
+    put(frame); showing = 1;
     if (!frames++) say("первый кадр через %.1f с", now() - started);
 }
 
@@ -309,11 +314,11 @@ static void serve(int session)
             int r = on_list(list);
             if (r < 0) { close(list); list = -1; device[0] = 0; tries++; ask_list = now() + 5; }
             if (r) stop_stream();
-        } else if (p[2].revents && on_stream() < 0) { stop_stream(); retry = now() + 3; }
-        if (stream >= 0 && ask_frame() < 0) { stop_stream(); retry = now() + 3; }
-        if (stream >= 0 && !small && now() - slow_since > 5) { say("канал слабый, беру картинку меньше"); small = 1; stop_stream(); }
+        } else if (p[2].revents && on_stream() < 0) { restart_stream(); retry = now() + 3; }
+        if (stream >= 0 && ask_frame() < 0) { restart_stream(); retry = now() + 3; }
+        if (stream >= 0 && !small && now() - slow_since > 5) { say("канал слабый, беру картинку меньше"); small = 1; restart_stream(); }
         int on = wanted();
-        if (stream >= 0 && now() - last_sample > 6) { say("кадров нет 6 с"); stop_stream(); retry = now() + 3; }
+        if (stream >= 0 && now() - last_sample > 6) { say("кадров нет 6 с"); restart_stream(); retry = now() + 3; }
         if (stream >= 0 && !on) stop_stream();
         if (stream < 0 && on && device[0] && now() > retry && start_stream() < 0) retry = now() + 5;
     }
