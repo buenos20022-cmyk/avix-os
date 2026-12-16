@@ -1,0 +1,168 @@
+AVIX: message boundaries for dynamic channels in xrdpapi (WTS_CHANNEL_OPTION_DYNAMIC_FRAMED),
+used by extras/camera; such channels are closed when the client disconnects.
+
+--- a/common/channel_defs.h	2026-12-04 09:01:57.000000000 -0600
++++ b/common/channel_defs.h	2026-12-16 01:24:44.624951226 -0600
+@@ -47,6 +47,11 @@
+ #define XRDPAPI_CONNECT_PDU_LEN 384 // Connect PDU is always this length
+ #define XRDPAPI_CONNECT_PDU_VERSION 1 // Current connnect PDU version
+ 
++// AVIX: flag for a dynamic channel. Each message in both directions is
++// preceded by its length (uint32_t, host order), so boundaries are kept
++#define WTS_CHANNEL_OPTION_DYNAMIC_FRAMED 0x00000100
++#define XRDPAPI_FRAMED_MAX_WRITE 4096
++
+ struct xrdp_chan_connect
+ {
+     uint32_t version;
+--- a/sesman/chansrv/chansrv.c	2026-12-16 01:24:44.468953622 -0600
++++ b/sesman/chansrv/chansrv.c	2026-12-16 01:24:44.624951226 -0600
+@@ -110,6 +110,10 @@
+     int chan_flags;
+     int chan_id;
+     struct vc_dechunker *vc_dc;  // Used for static channel connections
++    // Used for WTS_CHANNEL_OPTION_DYNAMIC_FRAMED. Data from the application
++    // which doesn't make a whole message yet
++    int in_bytes;
++    char in_data[XRDPAPI_FRAMED_MAX_WRITE + 4];
+ };
+ 
+ // Session state passed to xrdpapi
+@@ -1239,6 +1243,65 @@
+ }
+ 
+ /*****************************************************************************/
++/* A whole message for an application which asked to keep their boundaries */
++static int
++my_api_data_framed(int chan_id, struct stream *s)
++{
++    struct trans *trans;
++    struct stream *out_s;
++    int bytes = s_rem(s);
++
++    trans = get_api_trans_from_chan_id(chan_id);
++    if (trans == NULL || (out_s = trans_get_out_s(trans, 4 + bytes)) == NULL)
++    {
++        return 1;
++    }
++    out_uint32_pe(out_s, bytes);
++    out_uint8a(out_s, s->p, bytes);
++    s_mark_end(out_s);
++    return trans_write_copy(trans) != 0;
++}
++
++/*****************************************************************************/
++/* Data from such an application: length, then the message, in any pieces */
++static int
++my_api_framed_in(struct xrdp_api_data *ad, const char *data, int bytes)
++{
++    uint32_t length;
++    int todo;
++
++    while (bytes > 0)
++    {
++        todo = MIN(bytes, (int)sizeof(ad->in_data) - ad->in_bytes);
++        g_memcpy(ad->in_data + ad->in_bytes, data, todo);
++        ad->in_bytes += todo;
++        data += todo;
++        bytes -= todo;
++        while (ad->in_bytes >= 4)
++        {
++            g_memcpy(&length, ad->in_data, 4);
++            if (length < 1 || length > XRDPAPI_FRAMED_MAX_WRITE)
++            {
++                LOG(LOG_LEVEL_ERROR, "xrdpapi: bad message length %u", length);
++                return 1;
++            }
++            if (ad->in_bytes < 4 + (int)length)
++            {
++                break;
++            }
++            if (chansrv_drdynvc_send_data(ad->chan_id, ad->in_data + 4,
++                                          length) != 0)
++            {
++                return 1;
++            }
++            ad->in_bytes -= 4 + length;
++            memmove(ad->in_data, ad->in_data + 4 + length, ad->in_bytes);
++        }
++    }
++    return 0;
++}
++
++/*****************************************************************************/
+ static int
+ my_api_data(int chan_id, struct stream *s)
+ {
+@@ -1357,11 +1420,23 @@
+         procs.close_response = my_api_close_response;
+         procs.data_first = my_api_data_first;
+         procs.data = my_api_data;
+-        rv = chansrv_drdynvc_open(connect_data.name, ad->chan_flags,
++        if ((ad->chan_flags & WTS_CHANNEL_OPTION_DYNAMIC_FRAMED) != 0)
++        {
++            procs.data_first = NULL; // we want whole messages
++            procs.data = my_api_data_framed;
++        }
++        rv = chansrv_drdynvc_open(connect_data.name, ad->chan_flags & 0xff,
+                                   &procs, &(ad->chan_id));
+         //LOG_DEVEL(LOG_LEVEL_DEBUG, "my_api_trans_data_in: chansrv_drdynvc_open rv %d "
+         //          "chan_id %d", rv, ad->chan_id);
+-        g_drdynvcs[ad->chan_id].xrdp_api_trans = trans;
++        if (rv == 0)
++        {
++            g_drdynvcs[ad->chan_id].xrdp_api_trans = trans;
++        }
++        else
++        {
++            trans->status = TRANS_STATUS_DOWN; // tell the application
++        }
+     }
+ 
+     return rv;
+@@ -1422,7 +1497,9 @@
+         {
+             /* DVS */
+             //LOG_DEVEL(LOG_LEVEL_DEBUG, "my_api_trans_data_in: s->size %d bytes %d", s->size, bytes);
+-            rv = chansrv_drdynvc_send_data(ad->chan_id, s->data, bytes);
++            rv = (ad->chan_flags & WTS_CHANNEL_OPTION_DYNAMIC_FRAMED) != 0
++                 ? my_api_framed_in(ad, s->data, bytes)
++                 : chansrv_drdynvc_send_data(ad->chan_id, s->data, bytes);
+         }
+         init_stream(s, 0);
+     }
+@@ -1596,7 +1673,9 @@
+                 /* disconnect */
+                 list_remove_item(g_api_con_trans_list, api_con_index);
+                 ad = (struct xrdp_api_data *) (ltran->callback_data);
+-                if (ad->chan_flags != 0)
++                if (ad->chan_flags != 0 &&
++                        (g_drdynvcs[ad->chan_id].status == CHANSRV_DRDYNVC_STATUS_OPEN ||
++                         g_drdynvcs[ad->chan_id].status == CHANSRV_DRDYNVC_STATUS_OPEN_SENT))
+                 {
+                     chansrv_drdynvc_close(ad->chan_id);
+                 }
+@@ -1652,6 +1731,23 @@
+ deinit_all_modules(void)
+ {
+     int i;
++    struct trans *trans;
++
++    /* The client has gone and its dynamic channels with it */
++    for (i = 0; i < DRDYNVC_CHANNEL_COUNT; ++i)
++    {
++        trans = g_drdynvcs[i].xrdp_api_trans;
++        if (trans != NULL && trans->callback_data != NULL &&
++                (((struct xrdp_api_data *)trans->callback_data)->chan_flags &
++                 WTS_CHANNEL_OPTION_DYNAMIC_FRAMED) != 0)
++        {
++            g_drdynvcs[i].status = CHANSRV_DRDYNVC_STATUS_CLOSED;
++            g_drdynvcs[i].xrdp_api_trans = NULL;
++            dyn_dechunker_free(g_drdynvcs[i].dc);
++            g_drdynvcs[i].dc = NULL;
++            trans->status = TRANS_STATUS_DOWN; /* closed by the main loop */
++        }
++    }
+     clipboard_deinit();
+     sound_deinit();
+     devredir_deinit();

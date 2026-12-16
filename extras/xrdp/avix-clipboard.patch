@@ -1,128 +1,10 @@
 AVIX: files pasted from the RDP client. One request to the client at a time, the others wait;
 retry a refused request; EIO instead of a silent end of file; give up after 20 s of silence;
-a copy in progress never gets the data of another file. Also logs whether the client offers
-a camera ([MS-RDPECAM]), without opening it.
+a copy in progress never gets the data of another file.
 
 --- a/sesman/chansrv/chansrv.c	2026-12-04 09:01:57.000000000 -0600
-+++ b/sesman/chansrv/chansrv.c	2026-12-16 00:17:45.759171209 -0600
-@@ -393,6 +393,9 @@
-     }
- }
- 
-+static int g_camera_conn;
-+static void camera_probe(void *data);
-+
- /*****************************************************************************/
- /* returns error */
- static int
-@@ -505,6 +508,7 @@
-     }
- 
-     audin_init();
-+    add_timeout(5000, camera_probe, (void *)(tintptr)g_camera_conn);
- 
-     return rv;
- }
-@@ -1648,10 +1652,98 @@
- }
- 
- /*****************************************************************************/
-+/* AVIX: does the client offer its cameras ([MS-RDPECAM])? Only the list is
-+ * asked for and logged, no camera is ever opened */
-+#define CAMERA_ENUM_NAME "RDCamera_Device_Enumerator"
-+static int g_camera_chanid = 0;
-+static int g_camera_conn; /* bumped on disconnect, old timers do nothing */
-+
-+/*****************************************************************************/
-+static int
-+camera_open_response(int chan_id, int creation_status)
-+{
-+    LOG(LOG_LEVEL_INFO, "camera: client %s camera redirection (0x%8.8x)",
-+        creation_status == 0 ? "supports" : "does not offer", creation_status);
-+    if (creation_status != 0)
-+    {
-+        g_camera_chanid = 0;
-+    }
-+    return 0;
-+}
-+
-+/*****************************************************************************/
-+static int
-+camera_data(int chan_id, struct stream *s)
-+{
-+    int version;
-+    int msg_id;
-+    char reply[2];
-+    char name[256];
-+
-+    if (!s_check_rem_and_log(s, 2, "Reading [MS-RDPECAM] header"))
-+    {
-+        return 0;
-+    }
-+    in_uint8(s, version);
-+    in_uint8(s, msg_id);
-+    switch (msg_id)
-+    {
-+        case 3: /* SelectVersionRequest */
-+            reply[0] = version;
-+            reply[1] = 4; /* SelectVersionResponse */
-+            LOG(LOG_LEVEL_INFO, "camera: protocol version %d", version);
-+            return chansrv_drdynvc_send_data(chan_id, reply, 2);
-+        case 5: /* DeviceAddedNotification */
-+            in_utf16_le_terminated_as_utf8(s, name, sizeof(name));
-+            LOG(LOG_LEVEL_INFO, "camera: client has [%s]", name);
-+            break;
-+        default:
-+            LOG(LOG_LEVEL_INFO, "camera: message %d, %d bytes", msg_id,
-+                (int)s_rem(s));
-+            break;
-+    }
-+    return 0;
-+}
-+
-+/*****************************************************************************/
-+static void
-+camera_probe(void *data)
-+{
-+    struct chansrv_drdynvc_procs procs;
-+
-+    if (g_con_trans != NULL && (int)(tintptr)data == g_camera_conn)
-+    {
-+        g_memset(&procs, 0, sizeof(procs));
-+        procs.open_response = camera_open_response;
-+        procs.data = camera_data;
-+        if (chansrv_drdynvc_open(CAMERA_ENUM_NAME, 1, &procs,
-+                                 &g_camera_chanid) != 0)
-+        {
-+            LOG(LOG_LEVEL_INFO, "camera: can't open the channel");
-+        }
-+    }
-+}
-+
-+/*****************************************************************************/
-+static void
-+camera_deinit(void)
-+{
-+    ++g_camera_conn;
-+    if (g_camera_chanid > 0)
-+    {
-+        g_drdynvcs[g_camera_chanid].status = CHANSRV_DRDYNVC_STATUS_CLOSED;
-+        dyn_dechunker_free(g_drdynvcs[g_camera_chanid].dc);
-+        g_drdynvcs[g_camera_chanid].dc = NULL;
-+        g_camera_chanid = 0;
-+    }
-+}
-+
-+/*****************************************************************************/
- static void
- deinit_all_modules(void)
- {
-     int i;
-+    camera_deinit();
-     clipboard_deinit();
-     sound_deinit();
-     devredir_deinit();
-@@ -1752,6 +1844,7 @@
++++ b/sesman/chansrv/chansrv.c	2026-12-16 01:24:44.468953622 -0600
+@@ -1752,6 +1752,7 @@
              sound_check_wait_objs();
              devredir_check_wait_objs();
              xfuse_check_wait_objs();
@@ -130,7 +12,7 @@ a camera ([MS-RDPECAM]), without opening it.
              timeout = -1;
              num_objs = 0;
              num_wobjs = 0;
-@@ -1770,8 +1863,9 @@
+@@ -1770,8 +1771,9 @@
              xcommon_get_wait_objs(objs, &num_objs, &timeout);
              sound_get_wait_objs(objs, &num_objs, &timeout);
              devredir_get_wait_objs(objs, &num_objs, &timeout);
@@ -142,7 +24,7 @@ a camera ([MS-RDPECAM]), without opening it.
      }
  
 --- a/sesman/chansrv/chansrv_fuse.c	2026-12-04 09:01:57.000000000 -0600
-+++ b/sesman/chansrv/chansrv_fuse.c	2026-12-16 00:17:45.667172628 -0600
++++ b/sesman/chansrv/chansrv_fuse.c	2026-12-16 01:24:44.417954405 -0600
 @@ -71,7 +71,13 @@
  {
      return 0;
@@ -547,7 +429,7 @@ a camera ([MS-RDPECAM]), without opening it.
      }
      else
 --- a/sesman/chansrv/chansrv_fuse.h	2026-12-04 09:01:57.000000000 -0600
-+++ b/sesman/chansrv/chansrv_fuse.h	2026-12-16 00:17:45.664172674 -0600
++++ b/sesman/chansrv/chansrv_fuse.h	2026-12-16 01:24:44.414954451 -0600
 @@ -54,10 +54,13 @@
  void xfuse_delete_share(tui32 share_id);
  
@@ -565,7 +447,7 @@ a camera ([MS-RDPECAM]), without opening it.
  /* State pointer types (opaque outside this module), used for
   * callback data
 --- a/sesman/chansrv/clipboard.c	2026-12-04 09:01:57.000000000 -0600
-+++ b/sesman/chansrv/clipboard.c	2026-12-16 00:17:45.715171888 -0600
++++ b/sesman/chansrv/clipboard.c	2026-12-16 01:24:44.467953637 -0600
 @@ -222,6 +222,45 @@
  /* for image data */
  static XSelectionRequestEvent g_saved_selection_req_event;
@@ -1174,7 +1056,7 @@ a camera ([MS-RDPECAM]), without opening it.
      }
      if (g_clip_s2c.incr_in_progress &&
 --- a/sesman/chansrv/clipboard_file.c	2026-12-04 09:01:57.000000000 -0600
-+++ b/sesman/chansrv/clipboard_file.c	2026-12-16 00:17:45.669172597 -0600
++++ b/sesman/chansrv/clipboard_file.c	2026-12-16 01:24:44.419954374 -0600
 @@ -570,14 +570,14 @@
  /*****************************************************************************/
  /* ask the client to send the file size */
@@ -1266,7 +1148,7 @@ a camera ([MS-RDPECAM]), without opening it.
              LOG(LOG_LEVEL_WARNING, "clipboard_c2s_in_files: "
                  "failed to add clip dir item %s", cfd.cFileName);
 --- a/sesman/chansrv/clipboard_file.h	2026-12-04 09:01:57.000000000 -0600
-+++ b/sesman/chansrv/clipboard_file.h	2026-12-16 00:17:45.668172613 -0600
++++ b/sesman/chansrv/clipboard_file.h	2026-12-16 01:24:44.418954390 -0600
 @@ -47,13 +47,14 @@
   */
  int
@@ -1285,7 +1167,7 @@ a camera ([MS-RDPECAM]), without opening it.
  
  #endif
 --- a/sesman/chansrv/clipboard.h	2026-12-04 09:01:57.000000000 -0600
-+++ b/sesman/chansrv/clipboard.h	2026-12-16 00:17:45.715171888 -0600
++++ b/sesman/chansrv/clipboard.h	2026-12-16 01:24:44.468953622 -0600
 @@ -31,5 +31,7 @@
                        struct vc_dechunker *dc,
                        int chan_id, int chan_flags, int total_length);
