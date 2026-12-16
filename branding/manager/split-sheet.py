@@ -3,7 +3,7 @@
 
 Позы на листе стоят не строго по сетке: корзина «удаления» и звёзды «успеха» заходят друг к другу. Поэтому лист
 делится на связные куски (робот, звезда, корзина, «!»), и каждый кусок уходит к позе, в чью четверть попала его середина.
-python3 split-sheet.py ЛИСТ.png ПАПКА_src
+python3 split-sheet.py ЛИСТ.png ПАПКА_src [имя1,имя2,…]   (8 имён слева направо, сверху вниз)
 """
 import sys
 from collections import deque
@@ -15,6 +15,9 @@ from gi.repository import Gdk, GdkPixbuf  # noqa: E402
 
 NAMES = ["idle", "greeting", "search", "thinking", "install", "remove", "success", "error"]
 src, out = sys.argv[1], sys.argv[2]
+if len(sys.argv) > 3:
+    NAMES = sys.argv[3].split(",")
+    assert len(NAMES) == 8, "нужно 8 имён"
 pb = GdkPixbuf.Pixbuf.new_from_file(src)
 W, H, st, px = pb.get_width(), pb.get_height(), pb.get_rowstride(), pb.get_pixels()
 solid = bytearray(1 if px[(i // W) * st + (i % W) * 4 + 3] > 8 else 0 for i in range(W * H))

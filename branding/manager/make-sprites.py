@@ -21,8 +21,10 @@ from gi.repository import Gdk, GdkPixbuf, GLib  # noqa: E402
 
 SRC, DIR = sys.argv[1], sys.argv[2]
 OUT, WIDE = 256, 320            # высота и ширина клетки; лишняя ширина — для вещей в руках
-FRAMES = ["idle", "greeting", "search", "thinking", "install", "remove", "success", "error"]
+FRAMES = ["idle", "greeting", "search", "thinking", "install", "remove", "success", "error",
+          "wink", "cheer", "curious", "idea", "card", "rush", "gift", "sleep"]
 RIGHT_EDGE = {"search"}         # середина экрана — от правого края
+MAX_HOLE = 250                  # точек: больше — это задумано прозрачным, не щель
 SCALE = {"success": 1.0}       # имя -> масштаб вручную; у «success» лицо меряется мельче из-за поднятых рук
 
 
@@ -36,7 +38,7 @@ def load(name):
 
 
 def fill_holes(pb):
-    """Прозрачные точки, до которых нельзя дойти от края кадра по прозрачному, становятся непрозрачными."""
+    """Мелкие прозрачные места, до которых нельзя дойти от края кадра по прозрачному, становятся непрозрачными."""
     W, H, st = pb.get_width(), pb.get_height(), pb.get_rowstride()
     px = bytearray(pb.get_pixels())
     clear = lambda i: px[(i // W) * st + (i % W) * 4 + 3] < 128
@@ -52,7 +54,22 @@ def fill_holes(pb):
             if 0 <= j < W * H and not seen[j] and clear(j):
                 seen[j] = 1
                 q.append(j)
-    holes = [i for i in range(W * H) if clear(i) and not seen[i]]
+    # закрытые прозрачные места: мелкие — щели от вырезания фона, крупные (середина кольца под ногами) — оставить
+    holes = []
+    for i in range(W * H):
+        if clear(i) and not seen[i]:
+            seen[i] = 1
+            q, part = deque([i]), []
+            while q:
+                j = q.popleft()
+                part.append(j)
+                x = j % W
+                for m in (j - W, j + W, j - 1 if x else -1, j + 1 if x < W - 1 else -1):
+                    if 0 <= m < W * H and not seen[m] and clear(m):
+                        seen[m] = 1
+                        q.append(m)
+            if len(part) <= MAX_HOLE:
+                holes += part
     todo = set(holes)
     while todo:                                     # слоями от краёв щели внутрь
         layer = []
