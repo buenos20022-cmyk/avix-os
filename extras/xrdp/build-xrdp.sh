@@ -3,7 +3,7 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq build-essential autoconf automake libtool pkg-config nasm curl ca-certificates \
   libssl-dev libpam0g-dev libx11-dev libxfixes-dev libxrandr-dev libjpeg-turbo8-dev libfuse3-dev \
-  libmp3lame-dev libopus-dev libx264-dev libpixman-1-dev libimlib2-dev libxkbfile-dev check \
+  libmp3lame-dev libopus-dev libx264-dev libpixman-1-dev libimlib2-dev libxkbfile-dev check libavcodec-dev libavutil-dev \
   xserver-xorg-dev libepoxy-dev libgbm-dev libdrm-dev >/dev/null
 cd /src
 curl -fsSLO https://github.com/neutrinolabs/xrdp/releases/download/v0.10.7/xrdp-0.10.7.tar.gz
@@ -13,6 +13,7 @@ tar xf xrdp-0.10.7.tar.gz && tar xf xorgxrdp-0.10.5.tar.gz
 patch -d xrdp-0.10.7 -p0 --forward < avix-gfx-32bpp.patch || patch -d xrdp-0.10.7 -p1 --forward < avix-gfx-32bpp.patch
 patch -d xrdp-0.10.7 -p1 --forward < avix-clipboard.patch
 patch -d xrdp-0.10.7 -p1 --forward < avix-camera.patch
+patch -d xrdp-0.10.7 -p1 --forward < avix-audio.patch
 cd xrdp-0.10.7
 ./configure --prefix=/usr --sysconfdir=/etc --localstatedir=/var --libdir=/usr/lib/x86_64-linux-gnu \
   --enable-fuse --enable-jpeg --enable-x264 --enable-pixman --enable-opus --enable-mp3lame \

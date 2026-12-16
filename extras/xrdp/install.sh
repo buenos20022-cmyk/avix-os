@@ -3,13 +3,14 @@
 # Зачем: 0.9 передаёт экран кусками картинок, 0.10 — видеопотоком H.264, движение плавнее.
 # Вторая правка, avix-clipboard.patch: файлы из буфера не теряются и не обрезаются, при обрыве связи ошибка вместо зависания.
 # Третья, avix-camera.patch: границы сообщений в xrdpapi, нужны программе extras/camera.
+# Четвёртая, avix-audio.patch: звук в AAC (libavcodec60, без неё несжатый), микрофон 16 кГц моно.
 # Исходники: github.com/neutrinolabs, сборка — build-xrdp.sh, правка — avix-gfx-32bpp.patch
 # (Windows App на Mac просит H.264, но не ставит флаг 32 бит, и xrdp откатывался на старый способ).
 # Ключей в архиве нет: они свои у каждого компьютера (см. avix-remote-access).
 # Выполняется внутри собираемой системы, пакет xrdp из Ubuntu уже стоит (пользователь xrdp, службы).
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
-SHA256=390abc9c11d5a762f5a0fcdec96ff8451bb2836b2e3e00c7a8e5a9279d0dbea7
+SHA256=aa395f52cc09bf55365b4f63433cf17d2ef1ffe28fcba69a33575f333dcef74f
 getent passwd xrdp >/dev/null || { echo "нет пользователя xrdp: пакет xrdp не установлен"; exit 1; }
 echo "$SHA256  $HERE/xrdp-0.10.7-avix.tar.xz" | sha256sum -c -
 

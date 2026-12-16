@@ -1,0 +1,366 @@
+AVIX: sound to the client in AAC (libavcodec, loaded at run time), 16 kHz mono microphone,
+one skip instead of seconds of broken sound when the client is late.
+
+--- a/sesman/chansrv/audin.c	2026-12-04 09:01:57.000000000 -0600
++++ b/sesman/chansrv/audin.c	2026-12-16 01:56:12.475754281 -0600
+@@ -74,11 +74,30 @@
+     g_pcm_44100_data /* data */
+ };
+ 
++/* AVIX: 32 KB/s instead of 176. On a slow uplink the uncompressed stereo
++ * sound delays the mouse and the keyboard, which share the connection */
++static struct xr_wave_format_ex g_pcm_16000 =
++{
++    WAVE_FORMAT_PCM, /* wFormatTag */
++    1,               /* num of channels */
++    16000,           /* samples per sec */
++    32000,           /* avg bytes per sec */
++    2,               /* block align */
++    16,              /* bits per sample */
++    0,               /* data size */
++    g_pcm_44100_data /* data */
++};
++
++/* State of the conversion from 16000 mono to 44100 stereo */
++static int g_resample_phase;
++static int g_resample_prev;
++
+ static struct chansrv_drdynvc_procs g_audin_info;
+ static int g_audin_chanid;
+ 
+ static struct xr_wave_format_ex *g_server_formats[] =
+ {
++    &g_pcm_16000,
+     &g_pcm_44100,
+     NULL
+ };
+@@ -360,9 +379,52 @@
+ }
+ 
+ /*****************************************************************************/
++/* The sound server always reads 44100 stereo */
++static int
++audin_process_data_16000(struct stream *s)
++{
++    int samples = s_rem(s) / 2;
++    int frames;
++    int x;
++    int y;
++    struct stream *ls;
++
++    frames = samples * 44100 - g_resample_phase;
++    if (samples < 1 || samples > 32768 || frames < 1)
++    {
++        return 0;
++    }
++    frames = (frames + 16000 - 1) / 16000;
++    xstream_new(ls, frames * 4);
++    while (samples-- > 0)
++    {
++        in_sint16_le(s, x);
++        for (; g_resample_phase < 44100; g_resample_phase += 16000)
++        {
++            y = g_resample_prev + (int)((long long)(x - g_resample_prev) *
++                                        g_resample_phase / 44100);
++            out_uint16_le(ls, y);
++            out_uint16_le(ls, y);
++        }
++        g_resample_phase -= 44100;
++        g_resample_prev = x;
++    }
++    s_mark_end(ls);
++    fifo_add_item(g_in_fifo, (void *) ls);
++    g_bytes_in_fifo += frames * 4;
++    return 0;
++}
++
++/*****************************************************************************/
+ static int
+ audin_process_data(int chan_id, struct stream *s)
+ {
++    if (g_current_format < g_num_client_formats &&
++            g_client_formats[g_current_format].nSamplesPerSec == 16000)
++    {
++        return audin_process_data_16000(s);
++    }
++
+     int data_bytes;
+     struct stream *ls;
+ 
+@@ -499,6 +561,9 @@
+     /* if there is any data in FIFO, discard it */
+     fifo_clear(g_in_fifo, NULL);
+     g_bytes_in_fifo = 0;
++    g_current_format = 0;
++    g_resample_phase = 0;
++    g_resample_prev = 0;
+ 
+     error = chansrv_drdynvc_open(AUDIN_NAME, AUDIN_FLAGS,
+                                  &g_audin_info, /* callback functions */
+--- a/sesman/chansrv/sound.c	2026-12-04 09:01:57.000000000 -0600
++++ b/sesman/chansrv/sound.c	2026-12-16 01:56:12.518753613 -0600
+@@ -79,6 +79,7 @@
+ int    g_bytes_in_fifo = 0;
+ static int    g_time_diff = 0;
+ static int    g_best_time_diff = 0;
++static int g_skip_bytes = 0;
+ 
+ 
+ static struct stream *g_stream_inp = NULL;
+@@ -147,6 +148,34 @@
+ };
+ #endif
+ 
++#if !defined(XRDP_FDK_AAC)
++/* AVIX: AAC from libavcodec, 16 KB/s instead of 176. Microsoft's clients
++ * play it. The library is loaded at run time; without it AAC isn't offered */
++#include <dlfcn.h>
++#include <libavcodec/avcodec.h>
++
++static tui8 g_aac_44100_data[] = { 0 };
++static struct xr_wave_format_ex g_aac_44100 =
++{
++    WAVE_FORMAT_AAC,     /* wFormatTag */
++    2,                   /* num of channels */
++    44100,               /* samples per sec */
++    16000,               /* avg bytes per sec */
++    4,                   /* block align */
++    16,                  /* bits per sample */
++    0,                   /* data size */
++    g_aac_44100_data     /* data */
++};
++#define AVIX_AAC_BLOCK 4096 /* 1024 stereo samples, one AAC frame */
++
++static AVCodecContext *g_aac_ctx;
++static AVFrame *g_aac_frame;
++static AVPacket *g_aac_packet;
++static int (*g_aac_send)(AVCodecContext *, const AVFrame *);
++static int (*g_aac_receive)(AVCodecContext *, AVPacket *);
++static int aac_encoder_start(void);
++#endif
++
+ #if defined(XRDP_OPUS)
+ static tui8 g_opus_44100_data[] = { 0 };
+ static struct xr_wave_format_ex g_opus_44100 =
+@@ -190,6 +219,9 @@
+ #if defined(XRDP_MP3LAME)
+     &g_mp3lame_44100,
+ #endif
++#if !defined(XRDP_FDK_AAC)
++    &g_aac_44100, /* must be the last one */
++#endif
+     0
+ };
+ 
+@@ -224,6 +256,12 @@
+ 
+     num_formats = sizeof(g_wave_outp_formats) /
+                   sizeof(g_wave_outp_formats[0]) - 1;
++#if !defined(XRDP_FDK_AAC)
++    if (aac_encoder_start() != 0)
++    {
++        --num_formats;
++    }
++#endif
+     LOG_DEVEL(LOG_LEVEL_DEBUG, "sound_send_server_output_formats: num_formats %d", num_formats);
+ 
+     make_stream(s);
+@@ -366,6 +404,11 @@
+             LOG_DEVEL(LOG_LEVEL_INFO, "wFormatTag, fdk aac");
+             g_client_does_fdk_aac = 1;
+             g_client_fdk_aac_index = aindex;
++#if !defined(XRDP_FDK_AAC)
++            g_bbuf_size = AVIX_AAC_BLOCK;
++            g_buf_index = 0;
++            LOG(LOG_LEVEL_INFO, "sound: the client plays AAC, using it");
++#endif
+             break;
+         case WAVE_FORMAT_MPEGLAYER3:
+             LOG_DEVEL(LOG_LEVEL_INFO, "wFormatTag, mp3");
+@@ -646,10 +689,109 @@
+ #else
+ 
+ /*****************************************************************************/
++/* A block of 44100 stereo in, an AAC frame out. Returns its size or 0 */
++static int
++aac_encode(const short *pcm, char *out, int out_bytes)
++{
++    float *left = (float *)g_aac_frame->data[0];
++    float *right = (float *)g_aac_frame->data[1];
++    int index;
++    int rv = 0;
++
++    for (index = 0; index < 1024; index++)
++    {
++        left[index] = pcm == NULL ? 0 : pcm[index * 2] / 32768.0f;
++        right[index] = pcm == NULL ? 0 : pcm[index * 2 + 1] / 32768.0f;
++    }
++    if (g_aac_send(g_aac_ctx, g_aac_frame) == 0 &&
++            g_aac_receive(g_aac_ctx, g_aac_packet) == 0)
++    {
++        if (g_aac_packet->size <= out_bytes)
++        {
++            rv = g_aac_packet->size;
++            g_memcpy(out, g_aac_packet->data, rv);
++        }
++    }
++    return rv;
++}
++
++/*****************************************************************************/
++static int
++aac_encoder_start(void)
++{
++    static int tried = 0;
++    static float planes[2][1024] __attribute__((aligned(64)));
++    void *lib;
++    const AVCodec *codec;
++    const AVCodec *(*find)(enum AVCodecID);
++    AVCodecContext *(*alloc)(const AVCodec *);
++    int (*open2)(AVCodecContext *, const AVCodec *, AVDictionary **);
++    AVPacket *(*packet)(void);
++    static AVFrame *(*frame)(void);
++    char name[64];
++
++    if (tried)
++    {
++        return g_aac_ctx == NULL;
++    }
++    tried = 1;
++    g_snprintf(name, sizeof(name), "libavcodec.so.%d", LIBAVCODEC_VERSION_MAJOR);
++    if ((lib = dlopen(name, RTLD_NOW | RTLD_LOCAL)) == NULL)
++    {
++        LOG(LOG_LEVEL_INFO, "sound: no %s, AAC is off", name);
++        return 1;
++    }
++    *(void **)&find = dlsym(lib, "avcodec_find_encoder");
++    *(void **)&alloc = dlsym(lib, "avcodec_alloc_context3");
++    *(void **)&open2 = dlsym(lib, "avcodec_open2");
++    *(void **)&packet = dlsym(lib, "av_packet_alloc");
++    *(void **)&frame = dlsym(lib, "av_frame_alloc"); /* from libavutil */
++    *(void **)&g_aac_send = dlsym(lib, "avcodec_send_frame");
++    *(void **)&g_aac_receive = dlsym(lib, "avcodec_receive_packet");
++    if (!find || !alloc || !open2 || !packet || !frame || !g_aac_send ||
++            !g_aac_receive || (codec = find(AV_CODEC_ID_AAC)) == NULL ||
++            (g_aac_packet = packet()) == NULL ||
++            (g_aac_frame = frame()) == NULL ||
++            (g_aac_ctx = alloc(codec)) == NULL)
++    {
++        LOG(LOG_LEVEL_INFO, "sound: no AAC encoder in %s", name);
++        g_aac_ctx = NULL;
++        return 1;
++    }
++    g_aac_ctx->sample_fmt = AV_SAMPLE_FMT_FLTP;
++    g_aac_ctx->sample_rate = g_aac_44100.nSamplesPerSec;
++    g_aac_ctx->ch_layout = (AVChannelLayout)AV_CHANNEL_LAYOUT_STEREO;
++    g_aac_ctx->bit_rate = g_aac_44100.nAvgBytesPerSec * 8;
++    g_aac_ctx->thread_count = 1;
++    g_aac_ctx->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
++    if (open2(g_aac_ctx, codec, NULL) < 0 || g_aac_ctx->frame_size != 1024)
++    {
++        LOG(LOG_LEVEL_INFO, "sound: the AAC encoder doesn't start");
++        g_aac_ctx = NULL;
++        return 1;
++    }
++    g_aac_frame->nb_samples = 1024;
++    g_aac_frame->format = AV_SAMPLE_FMT_FLTP;
++    g_aac_frame->sample_rate = g_aac_ctx->sample_rate;
++    g_aac_frame->ch_layout = g_aac_ctx->ch_layout;
++    g_aac_frame->data[0] = (uint8_t *)planes[0];
++    g_aac_frame->data[1] = (uint8_t *)planes[1];
++    g_aac_frame->linesize[0] = sizeof(planes[0]);
++    g_aac_frame->extended_data = g_aac_frame->data;
++    aac_encode(NULL, name, 0); /* the first frame gives no packet */
++    return 0;
++}
++
++/*****************************************************************************/
+ static int
+ sound_wave_compress_fdk_aac(char *data, int data_bytes, int *format_index)
+ {
+-    return data_bytes;
++    if (data_bytes != AVIX_AAC_BLOCK)
++    {
++        return 0;
++    }
++    *format_index = g_client_fdk_aac_index;
++    return aac_encode((const short *)data, data, data_bytes);
+ }
+ 
+ #endif
+@@ -823,7 +965,7 @@
+ {
+     if (g_client_does_fdk_aac)
+     {
+-        g_bbuf_size = 4096;
++        g_bbuf_size = 4096; /* == AVIX_AAC_BLOCK */
+         return sound_wave_compress_fdk_aac(data, data_bytes, format_index);
+     }
+     else if (g_client_does_opus)
+@@ -861,6 +1003,10 @@
+     /* compress, if available */
+     format_index = g_current_client_format_index;
+     data_bytes = sound_wave_compress(data, data_bytes, &format_index);
++    if (data_bytes < 4)
++    {
++        return 0; /* nothing to play in this one */
++    }
+ 
+     LOG(LOG_LEVEL_TRACE, "sound_send_wave_data_chunk: wFormatNo %d", format_index);
+ 
+@@ -919,12 +1065,23 @@
+     int res;
+ 
+     LOG_DEVEL(LOG_LEVEL_DEBUG, "sound_send_wave_data: sending %d bytes", data_bytes);
+-    if (g_time_diff > g_best_time_diff + 250)
+-    {
+-        data_bytes = data_bytes / 4;
+-        data_bytes = data_bytes & ~3;
+-        g_memset(data, 0, data_bytes);
++    /* AVIX: the sound is late. Skip as much as it is late by, once. The
++     * old way replaced 3/4 of every block with silence for seconds */
++    if (g_time_diff > g_best_time_diff + (g_client_does_fdk_aac ? 500 : 250))
++    {
++        g_skip_bytes = MIN(g_time_diff - g_best_time_diff, 2000) * 1764 / 10;
++        g_skip_bytes &= ~3;
++        LOG(LOG_LEVEL_INFO, "sound: late by %d ms, skipping",
++            g_time_diff - g_best_time_diff);
+         g_time_diff = 0;
++        list_clear(g_ack_time_diff);
++    }
++    if (g_skip_bytes > 0)
++    {
++        chunk_bytes = MIN(g_skip_bytes, data_bytes);
++        g_skip_bytes -= chunk_bytes;
++        data += chunk_bytes;
++        data_bytes -= chunk_bytes;
+     }
+     data_index = 0;
+     error = 0;
+@@ -1066,7 +1223,12 @@
+         case 0:
+             if ((g_client_does_fdk_aac || g_client_does_mp3lame) && sending_silence)
+             {
+-                if ((g_time3() - silence_start_time) < (int)g_cfg->msec_do_not_send)
++#if defined(XRDP_FDK_AAC)
++                int mute = 1;
++#else
++                int mute = !g_client_does_fdk_aac;
++#endif
++                if (mute && (g_time3() - silence_start_time) < (int)g_cfg->msec_do_not_send)
+                 {
+                     /* do not send data within msec_do_not_send msec after SNDC_CLOSE is sent, to avoid stutter. setting from sesman.ini */
+                     return 0;
+@@ -1240,6 +1402,12 @@
+ {
+     LOG_DEVEL(LOG_LEVEL_INFO, "sound_init:");
+ 
++    g_bbuf_size = 1024 * 8;
++    g_buf_index = 0;
++    g_time_diff = 0;
++    g_best_time_diff = 0;
++    g_skip_bytes = 0;
++
+     /* init sound output */
+     sound_send_server_output_formats();
+     sound_start_sink_listener();

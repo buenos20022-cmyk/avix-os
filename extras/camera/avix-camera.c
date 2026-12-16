@@ -29,7 +29,7 @@
 
 #define DEVICE "/dev/video10"
 #define USERS "/sys/module/v4l2loopback/refcnt"
-#define CREDITS 5                   /* столько кадров просим вперёд: ответ идёт через полмира */
+#define CREDITS 4                   /* больше кадров вперёд не просим: ответ идёт через полмира */
 #define FRAMED 0x100
 #define SESSION_INFO (('x' << 24) | ('r' << 16) | ('d' << 8) | 'p')
 #define MAX_MSG (8 << 20)
@@ -166,6 +166,35 @@ static AVCodecContext *dec; static AVFrame *pic; static AVPacket *pkt; static st
 static int stream = -1, stream_index, errors, frames, fw, fh;
 static double last_sample, started;
 
+/* Видео идёт тем же соединением, что мышь и клавиатура. Если канал от компьютера забит, кадры копятся в очереди
+ * и задерживают ввод. Поэтому следим, за сколько приходит кадр: стало дольше обычного, просим реже. */
+static double asked[CREDITS], period, next_ask, base, slow_since, stat_time; static int flying, got; static size_t got_bytes;
+static int small;                   /* канал не тянет 640x480, берём меньше */
+
+static int ask_frame(void)
+{
+    uint8_t i = stream_index; double t = now();
+    if (flying >= (frames < 3 ? 1 : CREDITS) || t < next_ask || (flying && t - asked[0] > base + 0.35)) return 0;
+    asked[flying++] = t; next_ask = t + period;
+    return tell(stream, SAMPLE_ASK, &i, 1);
+}
+
+static void pace(size_t bytes)
+{
+    double t = now(), d;
+    if (!flying) return;
+    d = t - asked[0]; memmove(asked, asked + 1, --flying * sizeof *asked);
+    base = d < base ? d : base + (d - base) * 0.002;
+    if (d > base + 0.2) period = period * 1.3 > 1 ? 1 : period * 1.3;
+    else period = period * 0.96 < 1 / 30. ? 1 / 30. : period * 0.96;
+    got++; got_bytes += bytes;
+    if (period < 0.15) slow_since = t;
+    if (t - stat_time > 10) {
+        say("  %.0f к/с, %.0f КБ/с, кадр идёт %.2f с (лучшее %.2f)", got / (t - stat_time), got_bytes / 1024. / (t - stat_time), d, base);
+        stat_time = t; got = 0; got_bytes = 0;
+    }
+}
+
 static void stop_stream(void)
 {
     if (stream >= 0) {
@@ -182,6 +211,7 @@ static int start_stream(void)
 {
     static const char *names[] = { "?", "H264", "MJPG", "YUY2", "NV12", "I420", "RGB24", "RGB32" };
     uint8_t idx = 0, info[27]; const uint8_t *best = NULL; double best_score = 0; int n;
+    double aim = small ? 320 * 240 : W * H;
     if ((stream = channel(device, 0, FRAMED | 1)) < 0) { say("канал камеры не открылся"); return -1; }
     frames = errors = 0; started = last_sample = now();
     if (ask(stream, ACTIVATE, NULL, 0, OK) < 0) goto bad;
@@ -192,7 +222,7 @@ static int start_stream(void)
         double w = u32(t + 1), h = u32(t + 5), fps = u32(t + 13) ? (double)u32(t + 9) / u32(t + 13) : 0, score;
         say("  предлагает %s %.0fx%.0f %.1f к/с", names[t[0] < 8 ? t[0] : 0], w, h, fps);
         if ((t[0] != 1 && t[0] != 2) || w < 1 || h < 1 || w > 4096 || h > 4096) continue;
-        score = (t[0] == 1 ? 1e9 : 0) - (w * h > W * H ? w * h - W * H : 2 * (W * H - w * h)) - (fps > 31 ? 1e5 : 0) + fps;
+        score = (t[0] == 1 ? 1e9 : 0) - (w * h > aim ? w * h - aim : 2 * (aim - w * h)) - (fps > 31 ? 1e5 : 0) + fps;
         if (!best || score > best_score) { best = t; best_score = score; }
     }
     if (!best) { say("нет ни H264, ни MJPG"); goto bad; }
@@ -202,8 +232,8 @@ static int start_stream(void)
     if (avcodec_open2(dec, NULL, NULL) < 0) goto bad;
     say("беру %s %ux%u", names[best[0]], u32(best + 1), u32(best + 5));
     if (ask(stream, START, info, 27, OK) < 0) goto bad;
-    for (int i = 0; i < CREDITS; i++) if (tell(stream, SAMPLE_ASK, &idx, 1) < 0) goto bad;
-    last_sample = now();
+    flying = got = 0; got_bytes = 0; period = 0.1; next_ask = 0; base = 1; last_sample = slow_since = stat_time = now();
+    if (ask_frame() < 0) goto bad;
     return 0;
 bad:
     stop_stream();
@@ -230,17 +260,17 @@ static void show(void)
 
 static int on_stream(void)
 {
-    uint8_t idx = stream_index; int n = hear(stream, 5);
+    int n = hear(stream, 5);
     if (n < 0) { say("канал камеры закрылся"); return -1; }
     if (msg[1] == SAMPLE && n > 3) {
         last_sample = now(); errors = 0;
-        if (tell(stream, SAMPLE_ASK, &idx, 1) < 0) return -1;
+        pace(n);
         pkt->data = msg + 3; pkt->size = n - 3;
         if (avcodec_send_packet(dec, pkt) >= 0) while (avcodec_receive_frame(dec, pic) >= 0) show();
     } else if (msg[1] == SAMPLE_FAIL || msg[1] == FAIL) {
         if (++errors > 10) { say("камера отказывает"); return -1; }
-        usleep(50000);
-        if (tell(stream, SAMPLE_ASK, &idx, 1) < 0) return -1;
+        if (flying) memmove(asked, asked + 1, --flying * sizeof *asked);
+        next_ask = now() + 0.1;
     }
     return 0;
 }
@@ -265,7 +295,7 @@ static int on_list(int fd)
 static void serve(int session)
 {
     double retry = 0, ask_list = 0; int list = -1, tries = 0; uint32_t state;
-    device[0] = 0;
+    device[0] = 0; small = 0;
     for (;;) {
         struct pollfd p[3] = { { session, POLLIN, 0 }, { list, POLLIN, 0 }, { stream, POLLIN, 0 } };
         if (list < 0 && tries < 4 && now() > ask_list) {
@@ -273,13 +303,15 @@ static void serve(int session)
             if (list < 0 && ++tries == 4) say("компьютер не отдаёт камеру (выключена в настройках подключения?)");
             continue;
         }
-        if (poll(p, 3, 200) < 0 && errno != EINTR) break;
+        if (poll(p, 3, stream >= 0 ? 15 : 200) < 0 && errno != EINTR) break;
         if (p[0].revents) { if (rd(session, &state, 4, 1) < 0 || !state) break; }
         if (p[1].revents) {
             int r = on_list(list);
             if (r < 0) { close(list); list = -1; device[0] = 0; tries++; ask_list = now() + 5; }
             if (r) stop_stream();
         } else if (p[2].revents && on_stream() < 0) { stop_stream(); retry = now() + 3; }
+        if (stream >= 0 && ask_frame() < 0) { stop_stream(); retry = now() + 3; }
+        if (stream >= 0 && !small && now() - slow_since > 5) { say("канал слабый, беру картинку меньше"); small = 1; stop_stream(); }
         int on = wanted();
         if (stream >= 0 && now() - last_sample > 6) { say("кадров нет 6 с"); stop_stream(); retry = now() + 3; }
         if (stream >= 0 && !on) stop_stream();
