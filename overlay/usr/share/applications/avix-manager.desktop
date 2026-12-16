@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Менеджер приложений
+Name[en]=App Manager
+Comment=Найти, установить, удалить и обновить программы. Помогает робот Викс
+Comment[en]=Find, install, remove and update applications
+Exec=avix-manager
+Icon=avix-manager
+Terminal=false
+Categories=System;PackageManager;GTK;
+Keywords=программы;приложения;установить;удалить;обновить;магазин;flatpak;flathub;appimage;apt;store;software;
+StartupNotify=true
+StartupWMClass=avix-manager

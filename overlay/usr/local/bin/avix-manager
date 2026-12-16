@@ -1,0 +1,4 @@
+#!/bin/bash
+# Менеджер приложений AVIX OS: Flathub и AppImage без пароля, программы Ubuntu — командой. Помощник — Викс.
+# Второе окно не открывается: команда передаётся уже работающему.
+exec python3 -I /usr/share/avix/manager/avix_manager.py "$@"

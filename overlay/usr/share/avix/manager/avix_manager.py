@@ -1,0 +1,931 @@
+#!/usr/bin/env python3
+"""Менеджер приложений AVIX OS. Помощник — робот Викс: доставляет программы, следит за обновлениями, помогает.
+
+Без пароля администратора, в папке пользователя:
+  • Flathub — поиск, установка (`flatpak install --user`), удаление, обновление;
+  • AppImage — «Добавить AppImage…»: файл кладётся в ~/Applications, ярлык — в меню.
+Системное (нужен пароль) — только готовая команда с кнопкой «Скопировать»:
+  • программы Ubuntu (apt) — поиск, установка, удаление, обновление;
+  • Flatpak, поставленные для всех пользователей.
+
+Каталог Flathub: `flatpak search` отвечает ~12 с (каждый раз читает каталог 53 МБ), поэтому каталог
+разбирается сам раз в сутки (~1,5 с) в ~/.cache/avix-manager/flathub.json, поиск по нему мгновенный.
+Викс двигается только при деле и 4 с после, не чаще 30 кадров/с; в покое картинка стоит — экран по RDP
+не перерисовывается зря. Через 3 минуты без дела Викс засыпает.
+"""
+import glob
+import gzip
+import json
+import math
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import xml.etree.ElementTree as ET
+
+import cairo
+import gi
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango  # noqa: E402
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROBOT = os.path.join(HERE, "robot")
+HOME = os.path.expanduser("~")
+CACHE = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.join(HOME, ".cache"), "avix-manager")
+INDEX = os.path.join(CACHE, "flathub.json")
+FLAT = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.join(HOME, ".local", "share"), "flatpak")
+STREAM = os.path.join(FLAT, "appstream", "flathub", "x86_64", "active")
+APPS = os.path.join(HOME, "Applications")
+DATA = os.environ.get("XDG_DATA_HOME") or os.path.join(HOME, ".local", "share")
+MENU = os.path.join(DATA, "applications")
+ICONS = os.path.join(DATA, "icons", "avix-appimage")
+FLATHUB_REPO = "https://dl.flathub.org/repo/flathub.flatpakrepo"
+DAY = 24 * 3600
+C = dict(os.environ, LC_ALL="C.UTF-8", LANG="C.UTF-8")      # вывод программ — для разбора, не для людей
+# части оболочки: удалять их командой из Менеджера опасно, кнопки нет
+CORE = re.compile(r"^(xfce4|xfwm4|xfdesktop4|xfconf|thunar|plank|libplank|lightdm|xrdp|xorgxrdp|xserver|ubuntu-|"
+                  r"pipewire|pulseaudio|network-manager|policykit|gnome-keyring|dbus|systemd|python3|libgtk|gtk|avix)")
+
+
+def run(cmd, timeout=600):
+    """Команда без окна: (код, вывод, ошибки)."""
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=C, stdin=subprocess.DEVNULL)
+        return p.returncode, p.stdout, p.stderr
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 1, "", str(e)
+
+
+def later(fn, *a):
+    GLib.idle_add(lambda: fn(*a) and False)
+
+
+def in_thread(work, done=None):
+    def go():
+        try:
+            r = work()
+        except Exception as e:      # noqa: BLE001 — показать ошибку Викса, а не уронить окно
+            r = e
+        if done:
+            later(done, r)
+    threading.Thread(target=go, daemon=True).start()
+
+
+def last_line(text):
+    lines = [x.strip() for x in (text or "").splitlines() if x.strip()]
+    return lines[-1][:200] if lines else ""
+
+
+# ---------------------------------------------------------------- каталог Flathub
+class Flathub:
+    def __init__(self):
+        self.apps = []
+        self.ready = False
+
+    def has_remote(self):
+        code, out, _e = run(["flatpak", "remotes", "--user", "--columns=name"])
+        return code == 0 and "flathub" in out.split()
+
+    def prepare(self, say):
+        """Свой каталог Flathub у пользователя: подключить, обновить раз в сутки, разобрать. Долго — в потоке."""
+        if not self.has_remote():
+            say("Подключаю каталог Flathub. Это один раз: около 120 МБ и полминуты.")
+            code, _o, err = run(["flatpak", "remote-add", "--user", "--if-not-exists", "flathub", FLATHUB_REPO], 120)
+            if code:
+                raise RuntimeError("Каталог Flathub не подключился: " + last_line(err))
+        xml_path = os.path.join(STREAM, "appstream.xml")
+        gz_path = xml_path + ".gz"
+        have = xml_path if os.path.exists(xml_path) else gz_path if os.path.exists(gz_path) else None
+        if not have or time.time() - os.path.getmtime(INDEX if os.path.exists(INDEX) else have) > DAY:
+            if have:
+                say("Обновляю каталог Flathub…")
+            code, _o, err = run(["flatpak", "update", "--user", "--appstream", "flathub"], 600)
+            if code and not have:
+                raise RuntimeError("Каталог Flathub не скачался: " + last_line(err))
+            have = xml_path if os.path.exists(xml_path) else gz_path if os.path.exists(gz_path) else None
+        if have and (not os.path.exists(INDEX) or os.path.getmtime(INDEX) < os.path.getmtime(have)):
+            self.build(have)
+        self.load()
+
+    @staticmethod
+    def build(path):
+        apps = []
+        lang = "{http://www.w3.org/XML/1998/namespace}lang"
+        f = gzip.open(path) if path.endswith(".gz") else open(path, "rb")
+        with f:
+            for _ev, el in ET.iterparse(f):
+                if el.tag != "component":
+                    continue
+                if el.get("type") in ("desktop-application", "desktop", "console-application"):
+                    bundle = el.findtext("bundle") or ""
+                    if bundle.startswith("app/"):
+                        a = {"id": el.findtext("id") or bundle.split("/")[1], "name": "", "ru": "", "sum": "", "sru": "",
+                             "icon": "", "con": el.get("type") == "console-application"}
+                        for n in el.findall("name"):
+                            a["ru" if n.get(lang) == "ru" else "name" if not n.get(lang) else "_"] = (n.text or "").strip()
+                        for n in el.findall("summary"):
+                            a["sru" if n.get(lang) == "ru" else "sum" if not n.get(lang) else "_"] = (n.text or "").strip()
+                        for n in el.findall("icon"):
+                            if n.get("type") == "cached" and (n.get("height") in ("64", None) or not a["icon"]):
+                                a["icon"] = (n.text or "").strip()
+                        a.pop("_", None)
+                        if a["name"]:
+                            apps.append(a)
+                el.clear()
+        os.makedirs(CACHE, exist_ok=True)
+        tmp = INDEX + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(apps, f, ensure_ascii=False)
+        os.replace(tmp, INDEX)
+
+    def load(self):
+        try:
+            with open(INDEX, encoding="utf-8") as f:
+                self.apps = json.load(f)
+        except (OSError, ValueError):
+            self.apps = []
+        self.ready = bool(self.apps)
+
+    def search(self, q, limit=40):
+        q = q.lower().strip()
+        words = q.split()
+        found = []
+        for a in self.apps:
+            names = (a["ru"].lower(), a["name"].lower())
+            text = " ".join(names + (a["id"].lower(), a["sru"].lower(), a["sum"].lower()))
+            if not all(w in text for w in words):
+                continue
+            score = 0
+            for n in names:
+                if n == q:
+                    score = max(score, 100)
+                elif n.startswith(q):
+                    score = max(score, 70)
+                elif q in n:
+                    score = max(score, 50)
+            if q in a["id"].lower():
+                score = max(score, 40)
+            score -= 15 * a["con"] + len(a["name"]) / 100
+            found.append((score, a))
+        found.sort(key=lambda x: -x[0])
+        return [a for _s, a in found[:limit]]
+
+    @staticmethod
+    def icon(a):
+        for size in ("64x64", "128x128"):
+            p = os.path.join(STREAM, "icons", size, a.get("icon") or "")
+            if a.get("icon") and os.path.isfile(p):
+                return p
+        return None
+
+
+def flatpak_installed():
+    """{id: (installation, имя, версия)} для приложений Flatpak."""
+    code, out, _e = run(["flatpak", "list", "--app", "--columns=application,installation,name,version"])
+    got = {}
+    for line in out.splitlines() if code == 0 else []:
+        f = line.split("\t")
+        if len(f) >= 3:
+            got[f[0]] = (f[1], f[2], f[3] if len(f) > 3 else "")
+    return got
+
+
+def apt_search(q, limit=25):
+    code, out, _e = run(["apt-cache", "search", "--", q], 30)
+    rows = []
+    for line in out.splitlines() if code == 0 else []:
+        name, _, summary = line.partition(" - ")
+        if name:
+            rows.append((name.strip(), summary.strip()))
+    ql = q.lower()
+    rows.sort(key=lambda r: (r[0] != ql, not r[0].startswith(ql), ql not in r[0], len(r[0])))
+    rows = rows[:limit]
+    state = {}
+    if rows:
+        _c, out, _e = run(["dpkg-query", "-W", "-f", "${Package}\t${db:Status-Abbrev}\n"] + [r[0] for r in rows])
+        for line in out.splitlines():
+            p, _, st = line.partition("\t")
+            state[p] = st.startswith("ii")
+    return [{"src": "apt", "id": n, "name": n, "summary": s, "installed": "system" if state.get(n) else None}
+            for n, s in rows]
+
+
+def desktop_apps():
+    """Программы Ubuntu с ярлыками в меню: [(пакет, DesktopAppInfo)]."""
+    files = sorted(glob.glob("/usr/share/applications/*.desktop"))
+    _c, out, _e = run(["dpkg-query", "-S"] + files) if files else (0, "", "")
+    owner = {}
+    for line in out.splitlines():
+        pkgs, _, path = line.partition(": ")
+        if path:
+            owner[path.strip()] = pkgs.split(",")[0].strip()
+    apps = []
+    for f in files:
+        info = Gio.DesktopAppInfo.new_from_filename(f)
+        if info and info.should_show() and f in owner:
+            apps.append((owner[f], info))
+    apps.sort(key=lambda x: x[1].get_name().lower())
+    return apps
+
+
+# ---------------------------------------------------------------- Викс
+class Vix(Gtk.DrawingArea):
+    POSES = ["idle", "greeting", "search", "thinking", "install", "remove", "success", "error",
+             "wink", "cheer", "curious", "idea", "card", "rush", "gift", "sleep"]
+
+    def __init__(self):
+        super().__init__()
+        self.set_size_request(240, 192)
+        self.frames = {}
+        self.pose, self.old, self.fade = "greeting", None, 1.0
+        self.busy = False
+        self.until = time.monotonic() + 4
+        self.last_deed = time.monotonic()
+        self.t0 = time.monotonic()
+        self.timer = None
+        self.back = None
+        self.connect("draw", self.on_draw)
+        self.connect("map", lambda *_a: self.wake())
+        GLib.timeout_add_seconds(20, self.doze)
+
+    def frame(self, name):
+        if name not in self.frames:
+            try:
+                self.frames[name] = cairo.ImageSurface.create_from_png(os.path.join(ROBOT, name + ".png"))
+            except (cairo.Error, OSError):
+                self.frames[name] = None
+        return self.frames[name]
+
+    def show_pose(self, pose, hold=None):
+        """Сменить позу плавно; hold — через сколько секунд вернуться к «idle»."""
+        self.last_deed = time.monotonic()
+        if self.back:
+            GLib.source_remove(self.back)
+            self.back = None
+        if pose != self.pose:
+            self.old, self.pose, self.fade = self.pose, pose, 0.0
+        if hold:
+            self.back = GLib.timeout_add(int(hold * 1000), self.rest)
+        self.wake()
+
+    def rest(self):
+        self.back = None
+        if not self.busy:
+            self.show_pose("idle")
+        return False
+
+    def working(self, on, pose="rush"):
+        self.busy = on
+        if on:
+            self.show_pose(pose)
+        self.wake()
+
+    def wake(self, secs=4):
+        self.until = max(self.until, time.monotonic() + secs)
+        if self.timer is None and self.get_mapped():
+            self.timer = GLib.timeout_add(33, self.tick)        # не чаще 30 кадров/с
+
+    def doze(self):
+        if not self.busy and time.monotonic() - self.last_deed > 180 and self.pose != "sleep":
+            self.old, self.pose, self.fade = self.pose, "sleep", 0.0
+            self.wake(2)
+        return True
+
+    def tick(self):
+        win = self.get_toplevel()
+        hidden = not self.get_mapped() or (win.get_window() and
+                                            win.get_window().get_state() & Gdk.WindowState.ICONIFIED)
+        t = time.monotonic() - self.t0
+        calm = abs(math.sin(t * 2 * math.pi / 2.6)) < 0.12
+        if hidden or (not self.busy and time.monotonic() > self.until and self.fade >= 1 and calm):
+            self.timer = None
+            self.queue_draw()
+            return False
+        self.fade = min(1.0, self.fade + 0.12)
+        self.queue_draw()
+        return True
+
+    def on_draw(self, _w, cr):
+        w, h = self.get_allocated_width(), self.get_allocated_height()
+        moving = self.timer is not None and self.pose != "sleep"
+        t = time.monotonic() - self.t0
+        dy = 4 * math.sin(t * 2 * math.pi / 2.6) if moving else 0
+        tilt = (0.035 if self.busy else 0.015) * math.sin(t * 2 * math.pi / 3.7) if moving else 0
+        k = min(w / 320, h / 256)
+        for name, alpha in ((self.old, 1 - self.fade), (self.pose, self.fade)):
+            img = self.frame(name) if name else None
+            if not img or alpha <= 0:
+                continue
+            cr.save()
+            cr.translate(w / 2, h / 2 + dy)
+            cr.rotate(tilt)
+            cr.scale(k, k)
+            cr.translate(-160, -128)
+            cr.set_source_surface(img, 0, 0)
+            cr.get_source().set_filter(cairo.FILTER_GOOD)
+            cr.paint_with_alpha(alpha)
+            cr.restore()
+
+
+# ---------------------------------------------------------------- окно
+CSS = b"""
+.vix-panel { background-image: linear-gradient(180deg, #0d1a52, #0a1440); }
+.vix-bubble { background-color: rgba(92, 224, 255, 0.13); border-radius: 14px; padding: 12px 14px; }
+.vix-panel label { color: #ffffff; }
+.vix-panel label.vix-name { color: #5ce0ff; font-weight: 700; font-size: 120%; }
+.src { color: #6b7aa8; font-size: 90%; }
+.command { font-family: monospace; background-color: rgba(10, 20, 64, 0.08); border-radius: 6px; padding: 6px 8px; }
+.section { font-weight: 700; font-size: 110%; margin-top: 10px; }
+"""
+
+
+class Manager(Gtk.ApplicationWindow):
+    def __init__(self, app):
+        super().__init__(application=app, title="Менеджер приложений")
+        self.set_default_size(1000, 640)
+        self.set_icon_name("avix-manager")
+        self.hub = Flathub()
+        self.installed = {}
+        self.query_no = 0
+        css = Gtk.CssProvider()
+        css.load_from_data(CSS)
+        Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+        root = Gtk.Box()
+        self.add(root)
+        # слева Викс и его слова
+        left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin=14)
+        left.set_size_request(270, -1)
+        panel = Gtk.Box()
+        panel.get_style_context().add_class("vix-panel")
+        panel.pack_start(left, True, True, 0)
+        root.pack_start(panel, False, False, 0)
+        self.vix = Vix()
+        left.pack_start(self.vix, False, False, 0)
+        name = Gtk.Label(label="Викс", xalign=0)
+        name.get_style_context().add_class("vix-name")
+        left.pack_start(name, False, False, 0)
+        self.words = Gtk.Label(xalign=0, yalign=0, wrap=True, max_width_chars=28, selectable=False)
+        self.words.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
+        bubble = Gtk.Box()
+        bubble.get_style_context().add_class("vix-bubble")
+        bubble.pack_start(self.words, True, True, 0)
+        left.pack_start(bubble, False, False, 0)
+
+        # справа вкладки
+        right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=12)
+        root.pack_start(right, True, True, 0)
+        self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE)
+        switch = Gtk.StackSwitcher(stack=self.stack, halign=Gtk.Align.CENTER)
+        right.pack_start(switch, False, False, 0)
+        right.pack_start(self.stack, True, True, 0)
+        self.stack.add_titled(self.search_page(), "search", "Поиск")
+        self.stack.add_titled(self.installed_page(), "installed", "Установленные")
+        self.stack.add_titled(self.updates_page(), "updates", "Обновления")
+        self.stack.connect("notify::visible-child-name", self.on_page)
+
+        self.say("Привет! Я Викс. Доставляю программы, слежу за обновлениями и помогаю с установленными. "
+                 "Напишите, что нужно: «фото», «видео», «telegram»…", "greeting", 5)
+        self.show_all()
+        self.vix.working(True, "rush")
+        in_thread(lambda: self.hub.prepare(lambda t: later(self.say, t, "rush")), self.hub_ready)
+
+    # --- Викс говорит
+    def say(self, text, pose=None, hold=None):
+        self.words.set_text(text)
+        if pose:
+            self.vix.show_pose(pose, hold)
+        else:
+            self.vix.wake()
+
+    def hub_ready(self, r):
+        self.vix.working(False)
+        if isinstance(r, Exception):
+            self.say(f"{r}\nПрограммы Ubuntu ищу как обычно. Проверьте интернет и откройте меня снова.", "error", 6)
+        else:
+            self.say(f"Каталог готов: {len(self.hub.apps)} программ Flathub. Что найти?", "wink", 4)
+            if self.entry.get_text().strip():
+                self.on_search(self.entry)
+        self.entry.grab_focus()
+
+    def on_page(self, *_a):
+        page = self.stack.get_visible_child_name()
+        if page == "installed":
+            self.fill_installed()
+        elif page == "updates" and not self.checked:
+            self.check_updates()
+
+    # ------------------------------------------------------------ поиск
+    def search_page(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.entry = Gtk.SearchEntry(placeholder_text="Название или для чего: «редактор фото», «vlc», «торрент»")
+        self.entry.connect("search-changed", self.on_search)
+        box.pack_start(self.entry, False, False, 0)
+        self.results = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        scroll.add(self.results)
+        box.pack_start(scroll, True, True, 0)
+        return box
+
+    def on_search(self, entry):
+        q = entry.get_text().strip()
+        self.query_no += 1
+        number = self.query_no
+        for r in self.results.get_children():
+            r.destroy()
+        if len(q) < 2:
+            return
+        self.say(f"Ищу «{q}»…", "search")
+
+        def work():
+            inst = flatpak_installed()
+            hub = [{"src": "flathub", "id": a["id"], "name": a["ru"] or a["name"], "summary": a["sru"] or a["sum"],
+                    "icon": Flathub.icon(a), "installed": inst.get(a["id"], (None,))[0]} for a in self.hub.search(q)]
+            return inst, hub, apt_search(q)
+        in_thread(work, lambda r: self.found(r, number, q))
+
+    def found(self, r, number, q):
+        if number != self.query_no:         # уже ищут другое
+            return
+        if isinstance(r, Exception):
+            self.say(f"Поиск не вышел: {r}", "error", 5)
+            return
+        self.installed, hub, apt = r
+        if hub:
+            self.results.add(self.header("Flathub — ставлю сам, без пароля"))
+            for item in hub:
+                self.results.add(self.row(item))
+        if apt:
+            self.results.add(self.header("Ubuntu — нужен пароль администратора, дам команду"))
+            for item in apt:
+                self.results.add(self.row(item))
+        self.results.show_all()
+        if not hub and not apt:
+            self.say(f"По «{q}» ничего нет. Попробуйте другое слово или по-английски: «photo», «music».", "curious", 5)
+        elif not self.hub.ready:
+            self.say(f"Нашёл в Ubuntu: {len(apt)}. Каталог Flathub ещё готовится.", "idea", 4)
+        else:
+            self.say(f"Нашёл: Flathub {len(hub)}, Ubuntu {len(apt)}. Программы Flathub ставлю сам одной кнопкой.",
+                     "idea", 4)
+
+    @staticmethod
+    def header(text):
+        r = Gtk.ListBoxRow(activatable=False, selectable=False)
+        lab = Gtk.Label(label=text, xalign=0, margin_top=8, margin_bottom=2, margin_start=6)
+        lab.get_style_context().add_class("section")
+        r.add(lab)
+        return r
+
+    def row(self, item):
+        r = Gtk.ListBoxRow(activatable=False, selectable=False)
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, margin=6)
+        line = Gtk.Box(spacing=10)
+        outer.pack_start(line, False, False, 0)
+        icon = None
+        if item.get("icon") and os.path.isfile(item["icon"]):
+            try:
+                icon = Gtk.Image.new_from_pixbuf(GdkPixbuf.Pixbuf.new_from_file_at_size(item["icon"], 48, 48))
+            except GLib.Error:
+                icon = None
+        if icon is None:
+            icon = Gtk.Image.new_from_icon_name(item.get("icon_name") or (
+                "application-x-executable" if item["src"] == "appimage" else "package-x-generic"), Gtk.IconSize.DIALOG)
+            icon.set_pixel_size(48)
+        line.pack_start(icon, False, False, 0)
+        text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        name = Gtk.Label(xalign=0)
+        name.set_markup(f"<b>{GLib.markup_escape_text(item['name'])}</b>")
+        name.set_ellipsize(Pango.EllipsizeMode.END)
+        summary = Gtk.Label(label=item.get("summary") or "", xalign=0)
+        summary.set_ellipsize(Pango.EllipsizeMode.END)
+        src = Gtk.Label(label=self.where(item), xalign=0)
+        src.get_style_context().add_class("src")
+        for x in (name, summary, src):
+            text.pack_start(x, False, False, 0)
+        line.pack_start(text, True, True, 0)
+        buttons = Gtk.Box(spacing=6, valign=Gtk.Align.CENTER)
+        line.pack_start(buttons, False, False, 0)
+        extra = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        outer.pack_start(extra, False, False, 0)
+        r.add(outer)
+        r.item, r.buttons, r.extra, r.src = item, buttons, extra, src
+        self.fill_buttons(r)
+        return r
+
+    @staticmethod
+    def where(item):
+        return {"flathub": "Flathub · " + item["id"], "apt": "Ubuntu · пакет " + item["id"],
+                "appimage": "AppImage · " + item.get("path", ""), "desktop": "Ubuntu · пакет " + item["id"]}.get(
+            item["src"], item["src"]) + {"user": " · установлена у вас", "system": " · установлена для всех"}.get(
+            item.get("installed"), "")
+
+    def fill_buttons(self, r):
+        for b in r.buttons.get_children():
+            b.destroy()
+        item = r.item
+        r.src.set_text(self.where(item))        # «установлена у вас» появляется сразу после установки
+        add = lambda label, fn, style=None: self.button(r.buttons, label, fn, style)   # noqa: E731
+        src, inst = item["src"], item.get("installed")
+        if src == "flathub":
+            if inst:
+                add("Открыть", lambda *_a: self.launch_flatpak(item))
+            if inst == "user":
+                add("Удалить", lambda *_a: self.remove_flatpak(r), "destructive-action")
+            elif inst == "system":
+                add("Как удалить", lambda *_a: self.command(r, f"sudo flatpak uninstall -y {item['id']}", "удалить"))
+            else:
+                add("Установить", lambda *_a: self.install_flatpak(r), "suggested-action")
+        elif src in ("apt", "desktop"):
+            if item.get("app"):
+                add("Открыть", lambda *_a: item["app"].launch([], None))
+            if inst:
+                if CORE.match(item["id"]):
+                    lab = Gtk.Label(label="часть системы")
+                    lab.get_style_context().add_class("src")
+                    r.buttons.pack_start(lab, False, False, 0)
+                else:
+                    add("Как удалить", lambda *_a: self.command(r, f"sudo apt remove {item['id']}", "удалить"))
+            else:
+                add("Как установить", lambda *_a: self.command(r, f"sudo apt install {item['id']}", "установить"),
+                    "suggested-action")
+        elif src == "appimage":
+            if item.get("app"):
+                add("Открыть", lambda *_a: item["app"].launch([], None))
+            add("Удалить", lambda *_a: self.remove_appimage(r), "destructive-action")
+        r.buttons.show_all()
+
+    @staticmethod
+    def button(box, label, fn, style=None):
+        b = Gtk.Button(label=label)
+        if style:
+            b.get_style_context().add_class(style)
+        b.connect("clicked", fn)
+        box.pack_start(b, False, False, 0)
+        return b
+
+    # --- команда для терминала
+    def command(self, r, cmd, what):
+        for x in r.extra.get_children():
+            x.destroy()
+        line = Gtk.Box(spacing=6)
+        text = Gtk.Label(label=cmd, xalign=0, selectable=True)
+        text.get_style_context().add_class("command")
+        line.pack_start(text, True, True, 0)
+        copy = Gtk.Button(label="Скопировать")
+
+        def do_copy(_b):
+            Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(cmd, -1)
+            copy.set_label("Скопировано")
+        copy.connect("clicked", do_copy)
+        line.pack_start(copy, False, False, 0)
+        r.extra.pack_start(line, False, False, 0)
+        r.extra.show_all()
+        self.say(f"Чтобы {what} это, нужен пароль администратора. Скопируйте команду, вставьте в терминал "
+                 "и нажмите Enter: терминал спросит пароль.", "card", 6)
+
+    # --- Flatpak
+    def progress(self, r, text):
+        for x in r.extra.get_children():
+            x.destroy()
+        bar = Gtk.ProgressBar(show_text=True, text=text)
+        r.extra.pack_start(bar, False, False, 0)
+        r.extra.show_all()
+        for b in r.buttons.get_children():
+            b.set_sensitive(False)
+
+        def pulse():
+            if bar.get_parent() is None:
+                return False
+            bar.pulse()
+            return True
+        GLib.timeout_add(200, pulse)
+        return bar
+
+    def flatpak_job(self, r, cmd, doing, done_text, pose_do, after):
+        bar = self.progress(r, doing)
+        self.vix.working(True, pose_do)
+        self.say(doing, pose_do)
+
+        def work():
+            # обычный язык: ошибку Викс покажет по-русски; проценты разбираются и так
+            p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                 stdin=subprocess.DEVNULL)
+            tail = []
+            for chunk in iter(lambda: p.stdout.readline(), ""):
+                for part in chunk.replace("\r", "\n").splitlines():
+                    part = part.strip()
+                    if part:
+                        tail = (tail + [part])[-6:]
+                        m = re.search(r"(\d{1,3})%", part)
+                        if m:
+                            later(lambda v=int(m.group(1)): bar.set_fraction(min(v, 100) / 100) or bar.set_text(
+                                f"{doing} {v}%"))
+            return p.wait(), "\n".join(tail)
+
+        def finish(res):
+            self.vix.working(False)
+            for x in r.extra.get_children():
+                x.destroy()
+            if isinstance(res, Exception) or res[0]:
+                why = str(res) if isinstance(res, Exception) else last_line(res[1])
+                self.say(f"Не получилось. {why}", "error", 8)
+            else:
+                after()
+                self.say(done_text, "cheer", 5)
+            self.fill_buttons(r)
+        in_thread(work, finish)
+
+    def install_flatpak(self, r):
+        item = r.item
+
+        def after():
+            item["installed"] = "user"
+        self.flatpak_job(r, ["flatpak", "install", "--user", "-y", "--noninteractive", "flathub", item["id"]],
+                         f"Доставляю {item['name']}…", f"Готово! Доставил {item['name']}: уже в меню, открыть можно и здесь.",
+                         "install", after)
+
+    def remove_flatpak(self, r):
+        item = r.item
+        if not self.ask(f"Удалить {item['name']}?", "Программа уйдёт из меню. Её настройки и файлы в папке "
+                        "~/.var/app останутся, если захотите вернуть."):
+            return
+
+        def after():
+            item["installed"] = None
+            run(["flatpak", "uninstall", "--user", "-y", "--noninteractive", "--unused"], 300)   # ненужные библиотеки
+        self.flatpak_job(r, ["flatpak", "uninstall", "--user", "-y", "--noninteractive", item["id"]],
+                         f"Убираю {item['name']}…", f"Убрал {item['name']}. Вернуть можно здесь же.", "remove", after)
+
+    def launch_flatpak(self, item):
+        subprocess.Popen(["flatpak", "run", item["id"]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         stdin=subprocess.DEVNULL, start_new_session=True)
+        self.say(f"Открываю {item['name']}.", "wink", 3)
+
+    def ask(self, title, text):
+        d = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.QUESTION,
+                              buttons=Gtk.ButtonsType.OK_CANCEL, text=title)
+        d.format_secondary_text(text)
+        d.set_default_response(Gtk.ResponseType.OK)
+        ok = d.run() == Gtk.ResponseType.OK
+        d.destroy()
+        return ok
+
+    # ------------------------------------------------------------ установленные
+    def installed_page(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        top = Gtk.Box(spacing=8)
+        self.button(top, "Добавить AppImage…", self.add_appimage)
+        box.pack_start(top, False, False, 0)
+        self.mine = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        scroll.add(self.mine)
+        box.pack_start(scroll, True, True, 0)
+        return box
+
+    def fill_installed(self):
+        self.say("Смотрю, что установлено…", "search")
+
+        def work():
+            return flatpak_installed(), appimages(), desktop_apps()
+        in_thread(work, self.show_installed)
+
+    def show_installed(self, res):
+        for x in self.mine.get_children():
+            x.destroy()
+        if isinstance(res, Exception):
+            self.say(f"Не смог прочитать список: {res}", "error", 5)
+            return
+        flat, imgs, debs = res
+        icons = {a["id"]: Flathub.icon(a) for a in self.hub.apps if a["id"] in flat}
+        user = [k for k, v in flat.items() if v[0] == "user"]
+        system = [k for k, v in flat.items() if v[0] != "user"]
+        groups = [
+            ("Ваши программы Flatpak — без пароля", [
+                {"src": "flathub", "id": k, "name": flat[k][1], "summary": "Версия " + flat[k][2] if flat[k][2] else "",
+                 "icon": icons.get(k), "installed": "user"} for k in sorted(user, key=lambda k: flat[k][1].lower())]),
+            ("AppImage — папка ~/Applications", imgs),
+            ("Flatpak для всех пользователей — нужен пароль", [
+                {"src": "flathub", "id": k, "name": flat[k][1], "summary": "Версия " + flat[k][2] if flat[k][2] else "",
+                 "icon": icons.get(k), "installed": "system"} for k in sorted(system, key=lambda k: flat[k][1].lower())]),
+            ("Программы Ubuntu — нужен пароль", [
+                {"src": "desktop", "id": pkg, "name": info.get_name(), "summary": info.get_description() or "",
+                 "icon_name": None, "installed": "system", "app": info, "gicon": info.get_icon()}
+                for pkg, info in debs]),
+        ]
+        for title, items in groups:
+            if not items:
+                continue
+            self.mine.add(self.header(f"{title} ({len(items)})"))
+            for it in items:
+                row = self.row(it)
+                if it.get("gicon"):
+                    img = row.get_child().get_children()[0].get_children()[0]
+                    img.set_from_gicon(it["gicon"], Gtk.IconSize.DIALOG)
+                    img.set_pixel_size(48)
+                self.mine.add(row)
+        self.mine.show_all()
+        self.say(f"У вас в папке: Flatpak {len(user)}, AppImage {len(imgs)}. Для всех: Flatpak {len(system)}, "
+                 f"программ Ubuntu {len(debs)}.", "card", 4)
+
+    # --- AppImage
+    def add_appimage(self, *_a):
+        d = Gtk.FileChooserNative(title="Выберите AppImage", transient_for=self, action=Gtk.FileChooserAction.OPEN)
+        f = Gtk.FileFilter()
+        f.set_name("AppImage")
+        f.add_pattern("*.AppImage")
+        f.add_pattern("*.appimage")
+        d.add_filter(f)
+        if d.run() != Gtk.ResponseType.ACCEPT:
+            return
+        path = d.get_filename()
+        self.vix.working(True, "install")
+        self.say(f"Ставлю {os.path.basename(path)}…", "install")
+        in_thread(lambda: install_appimage(path), self.appimage_done)
+
+    def appimage_done(self, r):
+        self.vix.working(False)
+        if isinstance(r, Exception):
+            self.say(f"Не получилось: {r}", "error", 6)
+        else:
+            self.say(f"Готово! Доставил {r}: уже в меню и в списке ниже.", "cheer", 5)
+        self.fill_installed()
+
+    def remove_appimage(self, r):
+        item = r.item
+        if not self.ask(f"Удалить {item['name']}?", f"Файл {item['path']} и ярлык в меню будут удалены."):
+            return
+        for p in (item["path"], item.get("desktop"), item.get("iconfile")):
+            if p and os.path.exists(p):
+                os.remove(p)
+        r.destroy()
+        self.say(f"Убрал {item['name']}.", "remove", 4)
+
+    # ------------------------------------------------------------ обновления
+    def updates_page(self):
+        self.checked = False
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        top = Gtk.Box(spacing=8)
+        self.button(top, "Проверить", lambda *_a: self.check_updates())
+        self.update_all = self.button(top, "Обновить всё (Flatpak)", lambda *_a: self.do_update(), "suggested-action")
+        self.update_all.set_sensitive(False)
+        box.pack_start(top, False, False, 0)
+        self.upd = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        scroll.add(self.upd)
+        box.pack_start(scroll, True, True, 0)
+        return box
+
+    def check_updates(self):
+        self.checked = True
+        self.vix.working(True, "search")
+        self.say("Проверяю обновления: Flathub и Ubuntu…", "search")
+        in_thread(check_updates, self.show_updates)
+
+    def show_updates(self, res):
+        self.vix.working(False)
+        for x in self.upd.get_children():
+            x.destroy()
+        if isinstance(res, Exception):
+            self.say(f"Проверка не вышла: {res}", "error", 5)
+            return
+        user, system, apt, apt_date = res
+        self.update_all.set_sensitive(bool(user))
+
+        def group(title, names, cmd=None):
+            if not names:
+                return
+            self.upd.add(self.header(f"{title} ({len(names)})"))
+            for n in names[:60]:
+                r = Gtk.ListBoxRow(activatable=False, selectable=False)
+                r.add(Gtk.Label(label=n, xalign=0, margin_start=12))
+                self.upd.add(r)
+            if len(names) > 60:
+                r = Gtk.ListBoxRow(activatable=False, selectable=False)
+                r.add(Gtk.Label(label=f"…и ещё {len(names) - 60}", xalign=0, margin_start=12))
+                self.upd.add(r)
+            if cmd:
+                r = Gtk.ListBoxRow(activatable=False, selectable=False)
+                holder = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, margin=6)
+                r.add(holder)
+                r.extra = holder
+                self.upd.add(r)
+                self.command(r, cmd, "обновить")
+        group("Ваши программы Flatpak — обновлю сам", user)
+        group("Flatpak для всех пользователей", system, "sudo flatpak update -y")
+        group(f"Программы Ubuntu (список от {apt_date})", apt, "sudo apt update && sudo apt upgrade")
+        self.upd.show_all()
+        if user or system or apt:
+            self.say(f"Есть обновления: ваших {len(user)}, для всех {len(system) + len(apt)}. "
+                     + ("Ваши обновлю кнопкой «Обновить всё»." if user else "Их ставят командой с паролем."), "gift", 6)
+        else:
+            self.say("Всё свежее, обновлять нечего.", "success", 4)
+
+    def do_update(self):
+        self.update_all.set_sensitive(False)
+        self.vix.working(True, "rush")
+        self.say("Обновляю ваши программы Flatpak…", "rush")
+        in_thread(lambda: run(["flatpak", "update", "--user", "-y", "--noninteractive"], 3600), self.updated)
+
+    def updated(self, res):
+        self.vix.working(False)
+        if isinstance(res, Exception) or res[0]:
+            self.say("Обновление не вышло: " + (str(res) if isinstance(res, Exception) else last_line(res[2] or res[1])),
+                     "error", 8)
+        else:
+            self.say("Готово, ваши программы обновлены.", "cheer", 5)
+        self.check_updates()
+
+
+def check_updates():
+    def ids(scope):
+        code, out, _e = run(["flatpak", "remote-ls", scope, "--updates", "--app", "--columns=application"], 300)
+        return sorted(x.strip() for x in out.splitlines() if x.strip()) if code == 0 else []
+    _c, out, _e = run(["apt", "list", "--upgradable"], 60)
+    apt = [line.split("/")[0] for line in out.splitlines() if "/" in line and "upgradable" in line]
+    lists = glob.glob("/var/lib/apt/lists/*_InRelease")
+    when = time.strftime("%d.%m", time.localtime(max(map(os.path.getmtime, lists)))) if lists else "?"
+    return ids("--user"), ids("--system"), apt, when
+
+
+def appimages():
+    found = []
+    desktops = {}
+    for d in glob.glob(os.path.join(MENU, "appimage-*.desktop")):
+        info = Gio.DesktopAppInfo.new_from_filename(d)
+        if info:
+            desktops[info.get_string("X-AVIX-AppImage") or ""] = (d, info)
+    for p in sorted(glob.glob(os.path.join(APPS, "*.AppImage")) + glob.glob(os.path.join(APPS, "*.appimage"))):
+        d, info = desktops.get(p, (None, None))
+        found.append({"src": "appimage", "id": os.path.basename(p), "path": p, "desktop": d, "app": info,
+                      "name": info.get_name() if info else os.path.basename(p),
+                      "summary": (info.get_description() if info else "") or "",
+                      "icon": info.get_string("Icon") if info else None,
+                      "iconfile": info.get_string("Icon") if info else None, "installed": "user"})
+    return found
+
+
+def install_appimage(src):
+    """Копия в ~/Applications, флаг запуска, ярлык в меню с названием и значком из самого AppImage."""
+    os.makedirs(APPS, exist_ok=True)
+    dst = os.path.join(APPS, os.path.basename(src))
+    if os.path.abspath(src) != os.path.abspath(dst):
+        shutil.copy2(src, dst)
+    os.chmod(dst, 0o755)
+    base = re.sub(r"[^A-Za-z0-9._-]", "_", os.path.basename(dst).rsplit(".", 1)[0])
+    name, icon, cats = base, None, "Utility;"
+    with tempfile.TemporaryDirectory() as tmp:
+        for pattern in ("*.desktop", ".DirIcon", "*.png", "*.svg"):
+            subprocess.run([dst, "--appimage-extract", pattern], cwd=tmp, capture_output=True, timeout=120,
+                           stdin=subprocess.DEVNULL)
+        root = os.path.join(tmp, "squashfs-root")
+        for d in glob.glob(os.path.join(root, "*.desktop")):
+            kf = GLib.KeyFile()
+            try:
+                kf.load_from_file(d, GLib.KeyFileFlags.NONE)
+                name = kf.get_locale_string("Desktop Entry", "Name", None) or name
+                cats = kf.get_string("Desktop Entry", "Categories") or cats
+                icon_name = kf.get_string("Desktop Entry", "Icon")
+            except GLib.Error:
+                icon_name = None
+            for c in ([os.path.join(root, icon_name + ext) for ext in (".png", ".svg")] if icon_name else []) + \
+                     [os.path.join(root, ".DirIcon")]:
+                if os.path.isfile(c):
+                    icon = c
+                    break
+            break
+        icon_path = None
+        if icon:
+            os.makedirs(ICONS, exist_ok=True)
+            ext = ".svg" if open(icon, "rb").read(256).lstrip().startswith((b"<?xml", b"<svg")) else ".png"
+            icon_path = os.path.join(ICONS, base + ext)
+            shutil.copyfile(icon, icon_path)
+    os.makedirs(MENU, exist_ok=True)
+    entry = os.path.join(MENU, f"appimage-{base}.desktop")
+    q = dst.replace("\\", "\\\\").replace('"', '\\"')
+    with open(entry, "w", encoding="utf-8") as f:
+        f.write("[Desktop Entry]\nType=Application\n"
+                f"Name={name}\nExec=\"{q}\" %U\nIcon={icon_path or 'application-x-executable'}\n"
+                f"Categories={cats}\nTerminal=false\nX-AVIX-AppImage={dst}\n")
+    return name
+
+
+class App(Gtk.Application):
+    def __init__(self):
+        super().__init__(application_id="uk.avix.Manager", flags=Gio.ApplicationFlags.FLAGS_NONE)
+        self.win = None
+
+    def do_activate(self):
+        if self.win is None:
+            self.win = Manager(self)
+        self.win.present()
+
+
+if __name__ == "__main__":
+    GLib.set_prgname("avix-manager")        # класс окна: док показывает один значок, а не два
+    sys.exit(App().run(sys.argv))
