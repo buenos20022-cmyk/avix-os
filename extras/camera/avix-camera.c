@@ -72,6 +72,9 @@ static int open_video(void)
     f.fmt.pix.field = V4L2_FIELD_NONE; f.fmt.pix.bytesperline = W; f.fmt.pix.sizeimage = W * H * 3 / 2;
     f.fmt.pix.colorspace = V4L2_COLORSPACE_SMPTE170M;
     if (ioctl(video, VIDIOC_S_FMT, &f) < 0) { say("формат камеры: %s", strerror(errno)); return -1; }
+    /* Без STREAMON модуль 0.12.7 не замечает, что писавшая программа закрылась, и следующий запуск получает EINVAL */
+    int type = V4L2_BUF_TYPE_VIDEO_OUTPUT;
+    if (ioctl(video, VIDIOC_STREAMON, &type) < 0) { say("включение камеры: %s", strerror(errno)); return -1; }
     frame_size = W * H * 3 / 2;
     frame = malloc(frame_size); black = malloc(frame_size);
     if (!frame || !black) return -1;
