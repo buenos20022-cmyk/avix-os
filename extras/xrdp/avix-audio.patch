@@ -1,10 +1,11 @@
 AVIX: sound to the client in AAC (libavcodec, loaded at run time); if the client
 takes only PCM (Windows App on the Mac), PCM at 22050 Hz, half of 176 KB/s;
-16 kHz mono microphone; one skip instead of seconds of broken sound when the client is late.
+16 kHz mono microphone with gain x4 and a limiter (the Mac's microphone arrives quiet);
+one skip instead of seconds of broken sound when the client is late.
 
---- a/sesman/chansrv/audin.c	2026-12-16 03:16:14.120560766 -0600
-+++ b/sesman/chansrv/audin.c	2026-12-16 03:16:14.123560720 -0600
-@@ -74,11 +74,30 @@
+--- a/sesman/chansrv/audin.c	2026-12-16 04:39:18.664254251 -0600
++++ b/sesman/chansrv/audin.c	2026-12-16 04:39:18.667254204 -0600
+@@ -74,11 +74,36 @@
      g_pcm_44100_data /* data */
  };
  
@@ -25,6 +26,12 @@ takes only PCM (Windows App on the Mac), PCM at 22050 Hz, half of 176 KB/s;
 +/* State of the conversion from 16000 mono to 44100 stereo */
 +static int g_resample_phase;
 +static int g_resample_prev;
++/* AVIX: the Mac's built-in microphone arrives 15-20 dB below normal speech
++ * level. Gain x4 with a limiter: a loud sound is turned down at once to
++ * AVIX_MIC_LIMIT, the gain comes back in about a second. No clipping */
++#define AVIX_MIC_GAIN 4.0
++#define AVIX_MIC_LIMIT 24000.0
++static double g_mic_gain = AVIX_MIC_GAIN;
 +
  static struct chansrv_drdynvc_procs g_audin_info;
  static int g_audin_chanid;
@@ -35,7 +42,7 @@ takes only PCM (Windows App on the Mac), PCM at 22050 Hz, half of 176 KB/s;
      &g_pcm_44100,
      NULL
  };
-@@ -360,9 +379,52 @@
+@@ -360,9 +385,66 @@
  }
  
  /*****************************************************************************/
@@ -59,6 +66,20 @@ takes only PCM (Windows App on the Mac), PCM at 22050 Hz, half of 176 KB/s;
 +    while (samples-- > 0)
 +    {
 +        in_sint16_le(s, x);
++        {
++            double v = x * g_mic_gain;
++            double a = v < 0 ? -v : v;
++            if (a > AVIX_MIC_LIMIT)
++            {
++                g_mic_gain = AVIX_MIC_LIMIT / (x < 0 ? -x : x);
++                v = v < 0 ? -AVIX_MIC_LIMIT : AVIX_MIC_LIMIT;
++            }
++            else
++            {
++                g_mic_gain += (AVIX_MIC_GAIN - g_mic_gain) * 0.00006;
++            }
++            x = (int)v;
++        }
 +        for (; g_resample_phase < 44100; g_resample_phase += 16000)
 +        {
 +            y = g_resample_prev + (int)((long long)(x - g_resample_prev) *
@@ -88,18 +109,19 @@ takes only PCM (Windows App on the Mac), PCM at 22050 Hz, half of 176 KB/s;
      int data_bytes;
      struct stream *ls;
  
-@@ -499,6 +561,9 @@
+@@ -499,6 +581,10 @@
      /* if there is any data in FIFO, discard it */
      fifo_clear(g_in_fifo, NULL);
      g_bytes_in_fifo = 0;
 +    g_current_format = 0;
 +    g_resample_phase = 0;
 +    g_resample_prev = 0;
++    g_mic_gain = AVIX_MIC_GAIN;
  
      error = chansrv_drdynvc_open(AUDIN_NAME, AUDIN_FLAGS,
                                   &g_audin_info, /* callback functions */
---- a/sesman/chansrv/sound.c	2026-12-16 03:16:14.120560766 -0600
-+++ b/sesman/chansrv/sound.c	2026-12-16 03:16:14.123560720 -0600
+--- a/sesman/chansrv/sound.c	2026-12-16 04:39:18.665254235 -0600
++++ b/sesman/chansrv/sound.c	2026-12-16 04:39:18.668254189 -0600
 @@ -79,6 +79,7 @@
  int    g_bytes_in_fifo = 0;
  static int    g_time_diff = 0;
