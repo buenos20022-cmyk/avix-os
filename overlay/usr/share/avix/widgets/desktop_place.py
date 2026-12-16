@@ -10,6 +10,7 @@
    одного диска, содержимое не трогается).
 Сетка посчитана так же, как в xfdesktop-icon-view.c (xfdesktop_setup_grids).
 """
+import math
 import os
 import stat
 import struct
@@ -180,10 +181,12 @@ class Placer:
             def workarea():
                 a = root.get_full_property(area, X.AnyPropertyType)
                 return tuple(a.value[:4]) if a and len(a.value) >= 4 else None
-            GLib.idle_add(self.on_click, None, workarea())
+            GLib.idle_add(self.on_click, None, workarea(), False)
             root.xinput_select_events([(xinput.AllMasterDevices,
                                         xinput.RawButtonPressMask | xinput.RawButtonReleaseMask)])
             d.sync()
+            menu = False            # правой кнопкой открыли меню стола, из него ещё не выбирали
+            pressed = None          # где нажали левую кнопку: точка стола, "menu" или другое окно (None)
             while True:
                 e = d.next_event()
                 if e.type != d.extension_event.GenericEvent or \
@@ -196,10 +199,29 @@ class Placer:
                 try:
                     p = root.query_pointer()
                     # после правого щелчка под курсором может быть уже открывшееся меню, оно тоже от xfdesktop
-                    if self.is_desktop(d, p.child, menu=button == 3):
-                        GLib.idle_add(self.on_click, (p.root_x, p.root_y), workarea())
-                        if button == 1 and e.evtype == xinput.RawButtonRelease:
-                            self.focus(d, p.child)
+                    at, desktop = (p.root_x, p.root_y), self.is_desktop(d, p.child, menu=button == 3)
+                    if button == 3 or e.evtype == xinput.RawButtonPress:
+                        if button == 3:
+                            menu = desktop
+                        else:
+                            # Событие могло прийти с опозданием, когда меню уже закрылось, поэтому первый щелчок
+                            # после правой кнопки всегда считаем выбором из меню.
+                            if menu or not desktop and self.is_desktop(d, p.child, menu=True):
+                                pressed, desktop = "menu", False
+                            else:
+                                pressed = at if desktop else None
+                            menu = False
+                        if desktop:
+                            GLib.idle_add(self.on_click, at, workarea(), True)
+                        continue
+                    # Левую кнопку отпустили. После «Вставить» меню уже закрыто, и под мышью стол, но это не щелчок
+                    # по столу. Второй запрос к буферу здесь нельзя: xrdp из двух запросов подряд отвечает только
+                    # последнему, и вставка самого рабочего стола пропадала.
+                    if desktop and pressed != "menu":
+                        if pressed is None or math.dist(pressed, at) > 4:       # сюда что-то перетащили
+                            GLib.idle_add(self.on_click, at, workarea(), False)
+                        self.focus(d, p.child)
+                    pressed = None
                 except Exception:       # окно успели закрыть
                     continue
         except Exception as e:      # без этого виджеты работают как обычно
@@ -238,7 +260,7 @@ class Placer:
                 return
             w = w.query_pointer().child
 
-    def on_click(self, where, area):
+    def on_click(self, where, area, ask):
         k = self.scale()
         if area:
             self.area = tuple(v // k for v in area)
@@ -246,8 +268,9 @@ class Placer:
             self.click = where[0] / k, where[1] / k
             self.until = time.time() + WAIT
             self.taken, self.expected = {}, {}
-            Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).request_contents(
-                Gdk.Atom.intern("x-special/gnome-copied-files", False), self.on_clipboard, self.click)
+            if ask:
+                Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).request_contents(
+                    Gdk.Atom.intern("x-special/gnome-copied-files", False), self.on_clipboard, self.click)
         return False
 
     # --- вставка: места записываются заранее

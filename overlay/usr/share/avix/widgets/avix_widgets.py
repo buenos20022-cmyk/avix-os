@@ -45,6 +45,7 @@ MONTHS = ["Январь", "Февраль", "Март", "Апрель", "Май"
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import sticker  # noqa: E402
 from desktop_place import Placer  # noqa: E402
+from paste_progress import PasteProgress  # noqa: E402
 
 CONF_DIR = os.path.join(os.path.expanduser("~"), ".config", "avix")
 CONF = os.path.join(CONF_DIR, "widgets.json")
@@ -361,7 +362,6 @@ class Widget(Gtk.Window):
         self.area.connect("button-release-event", self.on_release)
         self.area.connect("motion-notify-event", self.on_motion)
         self.add(self.area)
-        self.connect("configure-event", self.on_configure)
         self.connect("destroy", self.on_destroy)
         self.handlers = [screen.connect(s, self.on_screen) for s in
                          ("size-changed", "monitors-changed", "composited-changed")]
@@ -534,8 +534,17 @@ class Widget(Gtk.Window):
         d = Gdk.Display.get_default()
         return (d.get_primary_monitor() or d.get_monitor(0)).get_workarea()
 
-    def free_space(self):
+    def stage(self):
+        """Поле для виджетов: под верхней панелью и до низа экрана. Док не вычитается: при подключении
+        по RDP он то занимает место, то нет, и виджеты съезжали бы вверх вместе с рабочей областью."""
+        d = Gdk.Display.get_default()
+        full = (d.get_primary_monitor() or d.get_monitor(0)).get_geometry()
         a = self.workarea()
+        a.height = full.y + full.height - a.y
+        return a
+
+    def free_space(self):
+        a = self.stage()
         return a, max(1, a.width - round(self.W * self.k)), max(1, a.height - round(self.H * self.k))
 
     def place(self):
@@ -579,12 +588,13 @@ class Widget(Gtk.Window):
         self.place_id = GLib.timeout_add(700, self.place)
         self.area.queue_draw()
 
-    def on_configure(self, *_a):
-        # запоминаем место, только если виджет двигал человек, а не смена разрешения
-        if self.user_moved:
-            if self.save_id:
-                GLib.source_remove(self.save_id)
-            self.save_id = GLib.timeout_add(600, self.remember)
+    def dropped(self):
+        """Место запоминается, когда человек отпустил виджет, а не когда окно сдвинула смена разрешения."""
+        root = self.get_screen().get_root_window()
+        pointer = self.get_display().get_default_seat().get_pointer()
+        if root.get_device_position(pointer)[3] & Gdk.ModifierType.BUTTON1_MASK:
+            return True
+        self.remember()
         return False
 
     def remember(self):
@@ -644,6 +654,9 @@ class Widget(Gtk.Window):
             self.press = None
             self.user_moved = True
             self.begin_move_drag(1, int(e.x_root), int(e.y_root), e.time)
+            if self.save_id:
+                GLib.source_remove(self.save_id)
+            self.save_id = GLib.timeout_add(300, self.dropped)
         return True
 
     def on_release(self, _w, e):
@@ -2337,6 +2350,19 @@ class App(Gtk.Application):
         self.conf = None
         self.shown = {}
         self.settings = None
+        self.stage = None
+
+    def keep_places(self):
+        """Панель или размер экрана изменились позже, чем виджеты встали на места: поставить их заново."""
+        for w in self.shown.values():
+            a = w.stage()
+            now = (a.x, a.y, a.width, a.height)
+            if now != self.stage:
+                self.stage = now
+                for each in self.shown.values():
+                    each.place()
+            break
+        return True
 
     def do_command_line(self, cl):
         args = cl.get_arguments()
@@ -2347,6 +2373,8 @@ class App(Gtk.Application):
                     self.open(kind)
             self.placer = Placer(lambda: [w.rect() for w in self.shown.values()],
                                  lambda: next(iter(self.shown.values())).get_scale_factor() if self.shown else 1)
+            self.paste = PasteProgress()
+            GLib.timeout_add(2000, self.keep_places)
         if "--settings" in args:
             self.open_settings()
         if "--menu" in args:
