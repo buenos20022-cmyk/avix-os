@@ -139,14 +139,15 @@ dock_watch() {
     python3 - 2>>"$LOG" <<'EOF' &
 import json, os, select, subprocess, time
 from Xlib import X, display, protocol
-from Xlib.ext import xinput
+from Xlib.ext import res, xinput
 d = display.Display(); root = d.screen().root; A = d.intern_atom
 STATE, ABOVE, FULL = A("_NET_WM_STATE"), A("_NET_WM_STATE_ABOVE"), A("_NET_WM_STATE_FULLSCREEN")
 MAXV, MAXH = A("_NET_WM_STATE_MAXIMIZED_VERT"), A("_NET_WM_STATE_MAXIMIZED_HORZ")
 TYPE, DOCK, ACTIVE = A("_NET_WM_WINDOW_TYPE"), A("_NET_WM_WINDOW_TYPE_DOCK"), A("_NET_ACTIVE_WINDOW")
 STRUTS = (A("_NET_WM_STRUT"), A("_NET_WM_STRUT_PARTIAL"))
 DOCK_H = A("_AVIX_DOCK_HEIGHT")   # высота дока (резерв Plank снизу) — по ней меню «Приложения» встаёт над доком
-CONF_ATOM = A("_AVIX_DOCK_CONF")   # его меняет окно «Строка меню и док», когда меняет настройки
+CONF_ATOM = A("_AVIX_DOCK_CONF")
+CLIENT_LIST, BAMF_HINT = A("_NET_CLIENT_LIST"), A("_BAMF_DESKTOP_FILE")   # его меняет окно «Строка меню и док», когда меняет настройки
 KEY = "net.launchpad.plank.dock.settings:/net/launchpad/plank/docks/dock1/"
 CONF = os.path.expanduser("~/.config/avix/dock.json")
 DEFAULTS = {"autohide": False, "menubar_desktop": False, "menubar_fullscreen": True}
@@ -195,6 +196,36 @@ def panels_hide(on):   # спрятать верхнюю панель: выез�
                 time.sleep(0.3)
                 subprocess.run(["xfconf-query", "-c", "xfce4-panel", "-p", p, "-s", "false"])
                 subprocess.run(["xfconf-query", "-c", "xfce4-panel", "-p", p, "-s", "true"])
+# Программы из Flatpak живут в песочнице и пишут в окно свой номер процесса из песочницы (_NET_WM_PID = 2),
+# поэтому bamf не находит их ярлык, и Plank не даёт закрепить такую программу в доке. Настоящий процесс окна
+# знает X-сервер (XRes); в его песочнице лежит /.flatpak-info с именем программы. Вешаем на окно подсказку
+# bamf _BAMF_DESKTOP_FILE — путь к ярлыку, который Flatpak выложил в exports.
+FLATPAK_APPS = (os.path.expanduser("~/.local/share/flatpak/exports/share/applications"),
+                "/var/lib/flatpak/exports/share/applications")
+hinted = set()
+def flatpak_hint():
+    global hinted
+    wins = prop(root, CLIENT_LIST)
+    for wid in wins:
+        if wid in hinted:
+            continue
+        hinted.add(wid)
+        try:
+            w = d.create_resource_object("window", wid)
+            if prop(w, BAMF_HINT):
+                continue
+            r = d.res_query_client_ids([{"client": wid, "mask": res.LocalClientPIDMask}])
+            pid = next(x.value[0] for x in r.ids if x.spec.mask == res.LocalClientPIDMask)
+            with open("/proc/%d/root/.flatpak-info" % pid, encoding="utf-8") as f:
+                app = next(l.split("=", 1)[1].strip() for l in f if l.startswith("name="))
+            for folder in FLATPAK_APPS:
+                path = os.path.join(folder, app + ".desktop")
+                if os.path.exists(path):
+                    w.change_property(BAMF_HINT, A("STRING"), 8, path.encode())
+                    break
+        except (Exception, StopIteration):
+            pass   # не из Flatpak, окно уже закрыто или процесс чужой
+    hinted &= set(wins)
 def make_above(w):
     if ABOVE not in prop(w, STATE):
         root.send_event(protocol.event.ClientMessage(window=w, client_type=STATE, data=(32, [1, ABOVE, 0, 1, 0])),
@@ -299,6 +330,7 @@ def edge_pull():
     d.flush()
 
 update(reload=True)
+flatpak_hint()
 while True:
     # ждём событий; раз в 5 с проверяем без них — Plank мог перезапуститься с новым окном
     if not select.select([d], [], [], 5)[0]:
@@ -313,6 +345,8 @@ while True:
             other = True
             if e.type == X.PropertyNotify and e.atom == CONF_ATOM:
                 reload = True
+            if e.type == X.PropertyNotify and e.atom == CLIENT_LIST:
+                flatpak_hint()
     if other:
         update(reload)
     if moved and watching:
