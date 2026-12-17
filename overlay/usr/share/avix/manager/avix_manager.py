@@ -678,6 +678,9 @@ class Manager(Gtk.ApplicationWindow):
         find.connect("clicked", lambda *_a: self.on_search(self.entry))
         line.pack_start(find, False, False, 0)
         box.pack_start(line, False, False, 0)
+        # Flathub (песочница) — по умолчанию скрыт (решение владельца 17.12.2026): обычный выбор — пакеты Ubuntu
+        self.sandbox = Gtk.CheckButton(label="Показать программы-песочницы Flathub (свежие версии, ставятся только вам)")
+        self.sandbox.connect("toggled", lambda *_a: self.on_search(self.entry))
         # разделы: «Игры», «Офис»… — показывают программы раздела, вместе с поиском сужают его
         self.cat, self.cat_label = None, "Все"
         cats = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=False, column_spacing=4,
@@ -690,6 +693,7 @@ class Manager(Gtk.ApplicationWindow):
             b.connect("toggled", self.on_category, label, cat)
             cats.add(b)
         box.pack_start(cats, False, False, 0)
+        box.pack_start(self.sandbox, False, False, 0)
         self.results = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
         scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
         scroll.add(self.results)
@@ -714,12 +718,13 @@ class Manager(Gtk.ApplicationWindow):
         if len(q) < 2:
             q = ""
         self.say(f"Ищу «{q}»…" if q else f"Собираю раздел «{self.cat_label}»…", "search")
+        sandbox = self.sandbox.get_active()
 
         def work():
             inst = flatpak_installed()
             hub = [{"src": "flathub", "id": a["id"], "name": a["ru"] or a["name"], "summary": a["sru"] or a["sum"],
                     "icon": Flathub.icon(a), "installed": inst.get(a["id"], (None,))[0]}
-                   for a in self.hub.search(q, 40 if q else 150, cat)]
+                   for a in self.hub.search(q, 40 if q else 150, cat)] if sandbox else []
             return inst, hub
         in_thread(work, lambda r: self.found(r, number, q))
 
@@ -757,10 +762,11 @@ class Manager(Gtk.ApplicationWindow):
         if not hub and not apt and not q:
             self.say(f"В разделе «{self.cat_label}» пусто.", "curious", 5)
         elif not q:
-            self.say(f"Раздел «{self.cat_label}»: Ubuntu {len(apps)}, Flathub {len(hub)}. Можно сузить поиском.",
-                     "idea", 4)
+            self.say(f"Раздел «{self.cat_label}»: программ {len(apps) + len(hub)}. Можно сузить поиском.", "idea", 4)
         elif not hub and not apt:
             self.say(f"По «{q}»{where} ничего нет. Попробуйте другое слово или по-английски: «photo», «music».", "curious", 5)
+        elif not self.sandbox.get_active():
+            self.say(f"Нашёл: {len(apt)}. Ставлю для всех пользователей, спрошу пароль администратора.", "idea", 4)
         elif not self.hub.ready:
             self.say(f"Нашёл в Ubuntu: {len(apt)}. Каталог Flathub ещё готовится.", "idea", 4)
         else:
