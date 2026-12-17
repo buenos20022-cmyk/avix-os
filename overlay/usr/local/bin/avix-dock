@@ -83,18 +83,25 @@ stop_plank() {
     for _ in 1 2 3 4 5 6; do plank_running || return 0; sleep 0.5; done
     p="$(my_planks)"; [ -n "$p" ] && kill -KILL $p 2>/dev/null; sleep 0.5
 }
-# 0 — док у нижнего края или его окна ещё нет (запускается); 1 — док не на месте
+# 0 — док у своего края (внизу, слева или справа — «Строка меню и док») или его окна ещё нет
+# (запускается); 1 — док не на месте
 dock_ok() {
-    local sh id y h
-    sh="$(xwininfo -root | awk '/^ *Height:/ {print $2}')"
-    # окно дока — самое высокое из окон plank
+    local sw sh id x y w h pos
+    read -r sw sh < <(xwininfo -root | awk '/^ *Width:/ {w=$2} /^ *Height:/ {h=$2} END {print w, h}')
+    # окно дока — самое большое из окон plank
     id="$(xwininfo -root -tree | awk '/"plank"/ && match($0, /[0-9]+x[0-9]+[+-]/) {
-            split(substr($0, RSTART, RLENGTH - 1), g, "x"); if (g[2] > best) {best = g[2]; id = $1} }
+            split(substr($0, RSTART, RLENGTH - 1), g, "x"); if (g[1] * g[2] > best) {best = g[1] * g[2]; id = $1} }
           END {print id}')"
     [ -n "$id" ] && [ -n "$sh" ] || return 0
-    read -r y h < <(xwininfo -id "$id" | awk '/Absolute upper-left Y/ {y=$4} /^ *Height:/ {h=$2} END {print y, h}')
-    [ -n "$h" ] && [ "$h" -gt 40 ] || return 0
-    [ $((y + h)) -eq "$sh" ]
+    read -r x y w h < <(xwininfo -id "$id" | awk '/Absolute upper-left X/ {x=$4} /Absolute upper-left Y/ {y=$4}
+                                                 /^ *Width:/ {w=$2} /^ *Height:/ {h=$2} END {print x, y, w, h}')
+    [ -n "$h" ] && [ "$h" -gt 40 ] && [ "$w" -gt 40 ] || return 0
+    pos="$(gsettings get "$DOCK" position 2>/dev/null)"
+    case "$pos" in
+        *left*)  [ "$x" -eq 0 ] ;;
+        *right*) [ $((x + w)) -eq "$sw" ] ;;
+        *)       [ $((y + h)) -eq "$sh" ] ;;
+    esac
 }
 # второй сторож на том же экране не нужен: прежний завершается
 for p in $(pgrep -f -u "$ME" '^/bin/bash /usr/local/bin/avix-dock$'); do
@@ -116,31 +123,48 @@ start_plank() {
     STARTED=$SECONDS
     ( plank >/dev/null 2>>"$LOG"; log "plank завершился, код $?" ) &
 }
-# Док как в macOS: всегда виден и не отнимает место у окон — развёрнутое окно занимает весь экран,
-# его низ уходит под док. В окне во весь экран (YouTube, F11) дока нет: он выезжает, только если
-# довести курсор до нижнего края. Plank так не умеет, поэтому сторож дока держит рядом наблюдателя.
-# Он не опрашивает экран, а ждёт событий X (сменилось активное окно или его состояние) и:
+# Док и верхняя панель как в macOS. Док не отнимает место у окон (окно, дотянутое к доку, уходит под
+# него) и прячется над развёрнутым окном и окном во весь экран: выезжает, если довести курсор до края.
+# Верхняя панель («строка меню») прячется во весь экран и выезжает у верхнего края. Флажки окна
+# «Строка меню и док» (~/.config/avix/dock.json): всегда прятать док, всегда прятать строку меню,
+# прятать её во весь экран. Plank и xfce4-panel так не умеют, поэтому сторож дока держит рядом
+# наблюдателя. Он не опрашивает экран, а ждёт событий X (сменилось активное окно или его состояние,
+# изменились настройки) и:
 #  - убирает у окна Plank резерв места (_NET_WM_STRUT*), который Plank ставит в режиме 'none';
-#  - ставит доку «поверх всех», чтобы он выезжал и над окном во весь экран;
-#  - активное окно развёрнуто или во весь экран — режим 'intelligent' (док спрятан, ловит мышь только
-#    полоской у самого края), иначе 'none' (док на месте, окна, дотянутые вниз, уходят под него);
-#  - во весь экран так же верхняя панель: прячется и выезжает у верхнего края (как строка меню macOS).
+#  - ставит доку и панели «поверх всех», чтобы они выезжали и над окном во весь экран;
+#  - переключает режим Plank ('none' / 'intelligent' / 'auto') и автоскрытие панели;
+#  - пока что-то спрятано, дотягивает курсор до края (по RDP он не доходит до последней точки).
 WATCH=""
 dock_watch() {
     python3 - 2>>"$LOG" <<'EOF' &
-import select, subprocess, time
+import json, os, select, subprocess, time
 from Xlib import X, display, protocol
+from Xlib.ext import xinput
 d = display.Display(); root = d.screen().root; A = d.intern_atom
 STATE, ABOVE, FULL = A("_NET_WM_STATE"), A("_NET_WM_STATE_ABOVE"), A("_NET_WM_STATE_FULLSCREEN")
+MAXV, MAXH = A("_NET_WM_STATE_MAXIMIZED_VERT"), A("_NET_WM_STATE_MAXIMIZED_HORZ")
 TYPE, DOCK, ACTIVE = A("_NET_WM_WINDOW_TYPE"), A("_NET_WM_WINDOW_TYPE_DOCK"), A("_NET_ACTIVE_WINDOW")
 STRUTS = (A("_NET_WM_STRUT"), A("_NET_WM_STRUT_PARTIAL"))
+CONF_ATOM = A("_AVIX_DOCK_CONF")   # его меняет окно «Строка меню и док», когда меняет настройки
 KEY = "net.launchpad.plank.dock.settings:/net/launchpad/plank/docks/dock1/"
+CONF = os.path.expanduser("~/.config/avix/dock.json")
+DEFAULTS = {"autohide": False, "menubar_desktop": False, "menubar_fullscreen": True}
 def prop(w, a):
     try:
         p = w.get_full_property(a, X.AnyPropertyType)
         return list(p.value) if p else []
     except Exception:
         return []
+def gs(key):
+    return subprocess.run(["gsettings", "get", KEY, key], capture_output=True, text=True).stdout.strip()
+def load_conf():
+    c = dict(DEFAULTS)
+    try:
+        with open(CONF, encoding="utf-8") as f:
+            c.update({k: v for k, v in json.load(f).items() if k in DEFAULTS})
+    except (OSError, ValueError):
+        pass
+    return c
 def find_bars():   # окна с типом «док»: Plank и верхняя панель Xfce (верхний уровень или в рамке)
     dock, panels = None, []
     for w in root.query_tree().children:
@@ -156,12 +180,10 @@ def find_bars():   # окна с типом «док»: Plank и верхняя 
             except Exception:
                 pass
     return dock, panels
-def get_mode():
-    return subprocess.run(["gsettings", "get", KEY, "hide-mode"], capture_output=True, text=True).stdout.strip()
 def panel_ids():
     out = subprocess.run(["xfconf-query", "-c", "xfce4-panel", "-p", "/panels"], capture_output=True, text=True).stdout
     return [l.strip() for l in out.splitlines() if l.strip().isdigit()]
-def panels_hide(on):   # верхняя панель во весь экран прячется и выезжает у верхнего края, как строка меню macOS
+def panels_hide(on):   # спрятать верхнюю панель: выезжает у верхнего края, как строка меню macOS
     for i in panel_ids():
         subprocess.run(["xfconf-query", "-c", "xfce4-panel", "-p", "/panels/panel-%s/autohide-behavior" % i,
                         "-n", "-t", "uint", "-s", "2" if on else "0"])
@@ -176,12 +198,21 @@ def make_above(w):
     if ABOVE not in prop(w, STATE):
         root.send_event(protocol.event.ClientMessage(window=w, client_type=STATE, data=(32, [1, ABOVE, 0, 1, 0])),
                         event_mask=X.SubstructureRedirectMask | X.SubstructureNotifyMask)
-MAXV, MAXH = A("_NET_WM_STATE_MAXIMIZED_VERT"), A("_NET_WM_STATE_MAXIMIZED_HORZ")
-mode, dock, panels, active, pfull = get_mode(), None, [], None, False
-panels_hide(False)
+def panels_above():
+    global panels
+    for p in panels:
+        try:
+            make_above(p)
+        except Exception:
+            pass
+
+conf, position = load_conf(), gs("position").strip("'") or "bottom"
+mode, dock, panels, active, phide = gs("hide-mode"), None, [], None, None
 root.change_attributes(event_mask=X.PropertyChangeMask)
-def update():
-    global mode, dock, panels, active, pfull
+def update(reload=False):
+    global mode, dock, panels, active, phide, conf, position
+    if reload:
+        conf, position = load_conf(), gs("position").strip("'") or "bottom"
     if dock is None:
         dock, panels = find_bars()
         if dock is not None:
@@ -196,83 +227,91 @@ def update():
     active = a
     st = prop(active, STATE) if active is not None else []
     full = FULL in st
-    big = full or (MAXV in st and MAXH in st)      # развёрнутое окно — док тоже прячется
-    want = "'intelligent'" if big else "'none'"
+    big = full or (MAXV in st and MAXH in st)
+    # док: «автоматически скрывать» — всегда спрятан; иначе прячется над развёрнутым окном и окном во весь экран
+    want = "'auto'" if conf["autohide"] else "'intelligent'" if big else "'none'"
     if want != mode:
         subprocess.run(["gsettings", "set", KEY, "hide-mode", want]); mode = want
-        edge_watch(mode == "'intelligent'" or pfull)
-    if full != pfull:
-        panels_hide(full); pfull = full
-        edge_watch(mode == "'intelligent'" or pfull)
+    # строка меню (верхняя панель): прятать на рабочем столе — всегда; во весь экран — по своему флажку
+    hide = conf["menubar_desktop"] or (full and conf["menubar_fullscreen"])
+    if hide != phide:
+        panels_hide(hide); phide = hide
         # спрятанная панель ловит курсор отдельной полоской в 3 точки — новым окном, которое
         # появляется не сразу; ему тоже нужно «поверх всех», иначе окно во весь экран его закроет
         for _ in range(8):
             time.sleep(0.25)
-            panels = find_bars()[1]
-            for p in panels:
-                try:
-                    make_above(p)
-                except Exception:
-                    pass
-            d.flush()
-    for p in panels:
-        try:
-            make_above(p)
-        except Exception:
-            pass
+            panels = find_bars()[1]; panels_above(); d.flush()
+    panels_above()
     if dock is not None:
         try:
-            for s in STRUTS:
+            for s in STRUTS:   # док не отнимает место у окон: низ окна уходит под него, как в macOS
                 v = prop(dock, s)
                 if v and any(v):
                     dock.change_property(s, A("CARDINAL"), 32, [0] * len(v))
-            make_above(dock)
+            make_above(dock)   # поверх всех — тогда выезжает и над окном во весь экран
         except Exception:
             dock = None        # окно дока пропало (Plank перезапускается) — найдём заново
+    edge_watch(mode != "'none'" or phide)
     d.flush()
+
 # Спрятанные док и панель ловят курсор только самой крайней строкой экрана. По RDP (например,
-# Windows App на Маке) курсор до неё не доходит: внизу он останавливается на строку-две выше.
+# Windows App на Маке) курсор до неё не доходит: останавливается на точку-две раньше.
 # Поэтому, пока что-то спрятано, слушаем движение мыши (XInput2, событиями, без опроса) и,
 # если курсор идёт к краю и уже в нескольких точках от него, дотягиваем его до края.
-from Xlib.ext import xinput
-# события движения от всех устройств (RawMotion) приходят только клиенту XInput 2.1 и новее;
-# python-xlib сам называет версию 2.0, поэтому просим 2.2 напрямую
+# RawMotion приходит только клиенту XInput 2.1+; python-xlib сам называет 2.0 — просим 2.2 напрямую.
 xinput.XIQueryVersion(display=d.display, opcode=d.display.get_extension_major(xinput.extname),
                       major_version=2, minor_version=2)
 GENERIC_EVENT = 35            # код GenericEvent в протоколе X (в python-xlib своей константы нет)
-H, EDGE = d.screen().height_in_pixels, 5
-watching, prev_y = False, None
+EDGE = 5
+watching, prev = False, None
 def edge_watch(on):
-    global watching
+    global watching, prev
     if on != watching:
+        prev = None
         root.xinput_select_events([(xinput.AllMasterDevices, xinput.RawMotionMask if on else 0)])
         watching = on
+# Курсор, прижатый к краю на Маке, по RDP всё равно подрагивает: приходит то же «не до края»
+# положение. Поэтому дотягиваем при каждом таком событии, пока курсор не уходит от края,
+# а сравниваем с тем, что прислал клиент (а не с тем, куда мы дотянули). Иначе курсор
+# на мгновение уходит с полоски дока, и Plank передумывает выезжать.
 def edge_pull():
-    global prev_y
-    p = root.query_pointer(); y = p.root_y
-    if prev_y is not None:
-        if mode == "'intelligent'" and H - EDGE <= y < H - 1 and y > prev_y:
-            root.warp_pointer(p.root_x, H - 1); y = H - 1
-        elif pfull and 0 < y <= EDGE and y < prev_y:
-            root.warp_pointer(p.root_x, 0); y = 0
-    prev_y = y
+    global prev
+    W, H = d.screen().width_in_pixels, d.screen().height_in_pixels
+    p = root.query_pointer(); x0, y0 = p.root_x, p.root_y
+    x, y = x0, y0
+    if prev is not None:
+        px, py = prev
+        if mode != "'none'":
+            if position == "bottom" and H - EDGE <= y0 < H - 1 and y0 >= py:
+                y = H - 1
+            elif position == "left" and 0 < x0 <= EDGE and x0 <= px:
+                x = 0
+            elif position == "right" and W - EDGE <= x0 < W - 1 and x0 >= px:
+                x = W - 1
+        if phide and 0 < y0 <= EDGE and y0 <= py:
+            y = 0
+        if (x, y) != (x0, y0):
+            root.warp_pointer(x, y)
+    prev = (x0, y0)
     d.flush()
-update()
+
+update(reload=True)
 while True:
-    edge_watch(mode == "'intelligent'" or pfull)
     # ждём событий; раз в 5 с проверяем без них — Plank мог перезапуститься с новым окном
     if not select.select([d], [], [], 5)[0]:
         dock = None
         update(); continue
-    moved = other = False
+    moved = other = reload = False
     while d.pending_events():
         e = d.next_event()
         if e.type == GENERIC_EVENT and getattr(e, "evtype", None) == xinput.RawMotion:
             moved = True
         else:
             other = True
+            if e.type == X.PropertyNotify and e.atom == CONF_ATOM:
+                reload = True
     if other:
-        update()
+        update(reload)
     if moved and watching:
         edge_pull()
 EOF

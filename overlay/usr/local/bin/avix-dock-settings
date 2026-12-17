@@ -1,12 +1,23 @@
 #!/usr/bin/env python3
-"""Док AVIX: простой вид или с увеличением значков, размер значков.
+"""Строка меню и док — настройки дока (Plank) и верхней панели, как «Строка меню и Dock» в macOS.
 
-Настройки Plank хранятся в gsettings и применяются сразу, без перезапуска дока.
-Закрепить программу или убрать её из дока — правой кнопкой по значку в самом доке.
+Всё применяется сразу, без перезапуска.
+  - Plank: gsettings (размер, увеличение, расположение, открытые программы) и тема — своя копия темы
+    AVIX в ~/.local/share/plank/themes/AVIX-user, если выключены прыжок значков или индикаторы.
+  - Двойное нажатие на заголовок окна: xfwm4 /general/double_click_action.
+  - Автоскрытие дока и строки меню: ~/.config/avix/dock.json. Их применяет сторож дока (avix-dock):
+    окно меняет свойство _AVIX_DOCK_CONF корневого окна, сторож узнаёт об этом событием X.
 """
+import json
+import os
 import subprocess
 
 SCHEMA = "net.launchpad.plank.dock.settings:/net/launchpad/plank/docks/dock1/"
+CONF = os.path.expanduser("~/.config/avix/dock.json")
+DEFAULTS = {"autohide": False, "menubar_desktop": False, "menubar_fullscreen": True,
+            "bounce": True, "indicators": True}
+BASE_THEME = "/usr/share/plank/themes/AVIX/dock.theme"
+USER_THEME = os.path.expanduser("~/.local/share/plank/themes/AVIX-user/dock.theme")
 
 
 def get(key):
@@ -22,65 +33,186 @@ def put(key, value):
                    stderr=subprocess.DEVNULL)
 
 
+def load_conf():
+    c = dict(DEFAULTS)
+    try:
+        with open(CONF, encoding="utf-8") as f:
+            c.update({k: v for k, v in json.load(f).items() if k in DEFAULTS})
+    except (OSError, ValueError):
+        pass
+    return c
+
+
+def save_conf(c):
+    os.makedirs(os.path.dirname(CONF), exist_ok=True)
+    tmp = CONF + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(c, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, CONF)
+    notify()
+
+
+def notify():
+    try:   # сообщить сторожу дока: он перечитает настройки
+        from Xlib import X, display
+        d = display.Display()
+        r = d.screen().root
+        atom = d.intern_atom("_AVIX_DOCK_CONF")
+        p = r.get_full_property(atom, X.AnyPropertyType)
+        n = (int(p.value[0]) if p and len(p.value) else 0) + 1
+        r.change_property(atom, d.intern_atom("CARDINAL"), 32, [n % 1000000])
+        d.flush()
+    except Exception:
+        pass
+
+
+def apply_theme(c):
+    """Прыжок значков при запуске и индикаторы открытых программ задаёт тема Plank."""
+    if c["bounce"] and c["indicators"]:
+        put("theme", "'AVIX'")
+        return
+    try:
+        with open(BASE_THEME, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return
+    out = []
+    for line in lines:
+        k = line.split("=", 1)[0].strip()
+        if k == "LaunchBounceHeight" and not c["bounce"]:
+            line = "LaunchBounceHeight=0"
+        elif k == "IndicatorSize" and not c["indicators"]:
+            line = "IndicatorSize=0"
+        out.append(line)
+    os.makedirs(os.path.dirname(USER_THEME), exist_ok=True)
+    with open(USER_THEME, "w", encoding="utf-8") as f:
+        f.write("\n".join(out) + "\n")
+    # Plank перечитывает тему при смене имени: если уже стоит AVIX-user, переключаем через AVIX
+    if get("theme") == "'AVIX-user'":
+        put("theme", "'AVIX'")
+    put("theme", "'AVIX-user'")
+
+
+def xfwm_get(prop):
+    return subprocess.run(["xfconf-query", "-c", "xfwm4", "-p", prop], capture_output=True,
+                          text=True).stdout.strip()
+
+
+def xfwm_set(prop, value):
+    subprocess.run(["xfconf-query", "-c", "xfwm4", "-p", prop, "-n", "-t", "string", "-s", value])
+
+
 def main():
     import gi
     gi.require_version("Gtk", "3.0")
     from gi.repository import Gtk
 
-    win = Gtk.Window(title="Док")
+    c = load_conf()
+
+    def conf_set(key, value):
+        c[key] = value
+        save_conf(c)
+        if key in ("bounce", "indicators"):
+            apply_theme(c)
+
+    win = Gtk.Window(title="Строка меню и док")
     win.set_icon_name("preferences-desktop")
     win.set_border_width(18)
     win.set_resizable(False)
     win.set_position(Gtk.WindowPosition.CENTER)
-    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
 
-    head = Gtk.Label(xalign=0)
-    head.set_markup("<b>Док</b>\nПанель с программами внизу экрана. Меняется сразу.")
-    box.pack_start(head, False, False, 0)
+    def section(title):
+        lab = Gtk.Label(xalign=0)
+        lab.set_markup("<b>%s</b>" % title)
+        box.pack_start(lab, False, False, 6)
 
-    def switch_row(text, note, active, on_change):
-        row = Gtk.Box(spacing=12)
-        labels = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        t = Gtk.Label(label=text, xalign=0)
-        n = Gtk.Label(label=note, xalign=0)
-        n.get_style_context().add_class("dim-label")
-        labels.pack_start(t, False, False, 0)
-        labels.pack_start(n, False, False, 0)
-        sw = Gtk.Switch(active=active, valign=Gtk.Align.CENTER)
-        sw.connect("notify::active", lambda s, _p: on_change(s.get_active()))
-        row.pack_start(labels, True, True, 0)
-        row.pack_end(sw, False, False, 0)
-        box.pack_start(row, False, False, 0)
+    def row(text, widget):
+        r = Gtk.Box(spacing=12)
+        r.pack_start(Gtk.Label(label=text, xalign=0), True, True, 0)
+        r.pack_end(widget, False, False, 0)
+        box.pack_start(r, False, False, 0)
 
-    switch_row("Увеличивать значки под курсором",
-               "Выключите для простого вида: значки стоят на месте",
-               get("zoom-enabled") == "true",
-               lambda on: put("zoom-enabled", "true" if on else "false"))
+    def check(text, active, on_change):
+        cb = Gtk.CheckButton(label=text, active=active)
+        cb.connect("toggled", lambda b: on_change(b.get_active()))
+        box.pack_start(cb, False, False, 0)
+        return cb
 
-    size_row = Gtk.Box(spacing=12)
-    size_row.pack_start(Gtk.Label(label="Размер значков", xalign=0), False, False, 0)
-    try:
-        size = int(get("icon-size") or 48)
-    except ValueError:
-        size = 48
-    scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 32, 72, 4)
-    scale.set_value(size)
-    scale.set_size_request(220, -1)
-    scale.set_value_pos(Gtk.PositionType.RIGHT)
-    scale.set_digits(0)
-    scale.connect("value-changed", lambda s: put("icon-size", str(int(s.get_value()))))
-    size_row.pack_end(scale, False, False, 0)
-    box.pack_start(size_row, False, False, 0)
+    def slider(lo, hi, step, value, on_change):
+        s = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, lo, hi, step)
+        s.set_value(value)
+        s.set_size_request(220, -1)
+        s.set_draw_value(False)
+        s.connect("value-changed", lambda w: on_change(int(w.get_value())))
+        return s
+
+    def num(text, default):
+        try:
+            return int(get(text) or default)
+        except ValueError:
+            return default
+
+    # ---------- Док ----------
+    section("Док")
+    row("Размер", slider(32, 72, 4, num("icon-size", 48), lambda v: put("icon-size", str(v))))
+
+    zoom_box = Gtk.Box(spacing=8)
+    zoom_on = Gtk.CheckButton(label="Увеличение", active=get("zoom-enabled") == "true")
+    zoom = slider(110, 200, 10, num("zoom-percent", 160), lambda v: put("zoom-percent", str(v)))
+    zoom.set_sensitive(zoom_on.get_active())
+
+    def zoom_toggled(b):
+        put("zoom-enabled", "true" if b.get_active() else "false")
+        zoom.set_sensitive(b.get_active())
+    zoom_on.connect("toggled", zoom_toggled)
+    zoom_box.pack_start(zoom_on, True, True, 0)
+    zoom_box.pack_end(zoom, False, False, 0)
+    box.pack_start(zoom_box, False, False, 0)
+
+    pos_box = Gtk.Box(spacing=6)
+    cur = get("position").strip("'") or "bottom"
+    first = None
+    for key, text in (("left", "Слева"), ("bottom", "Внизу"), ("right", "Справа")):
+        rb = Gtk.RadioButton.new_with_label_from_widget(first, text)
+        first = first or rb
+        rb.set_active(key == cur)
+        rb.connect("toggled", lambda b, k=key: b.get_active() and (put("position", "'%s'" % k), notify()))
+        pos_box.pack_start(rb, False, False, 0)
+    row("Расположение на экране", pos_box)
+
+    dbl = Gtk.ComboBoxText()
+    actions = (("maximize", "изменяет масштаб"), ("hide", "убирает окно в док"), ("none", "ничего не делает"))
+    for key, text in actions:
+        dbl.append(key, text)
+    dbl.set_active_id(xfwm_get("/general/double_click_action") if xfwm_get("/general/double_click_action")
+                      in dict(actions) else "maximize")
+    dbl.connect("changed", lambda w: xfwm_set("/general/double_click_action", w.get_active_id()))
+    row("Двойное нажатие на заголовок окна", dbl)
+
+    check("Автоматически скрывать и показывать док", c["autohide"], lambda v: conf_set("autohide", v))
+    check("Анимировать открывающиеся программы", c["bounce"], lambda v: conf_set("bounce", v))
+    check("Показывать индикаторы открытых программ", c["indicators"], lambda v: conf_set("indicators", v))
+    check("Показывать открытые программы, которых нет в доке", get("pinned-only") != "true",
+          lambda v: put("pinned-only", "false" if v else "true"))
+
+    # ---------- Строка меню ----------
+    section("Строка меню")
+    check("Автоматически скрывать и показывать строку меню на рабочем столе", c["menubar_desktop"],
+          lambda v: conf_set("menubar_desktop", v))
+    check("Автоматически скрывать и показывать строку меню в полноэкранном режиме", c["menubar_fullscreen"],
+          lambda v: conf_set("menubar_fullscreen", v))
 
     tip = Gtk.Label(xalign=0)
     tip.set_line_wrap(True)
-    tip.set_max_width_chars(52)
+    tip.set_max_width_chars(60)
+    tip.get_style_context().add_class("dim-label")
     tip.set_markup(
-        "<b>Закрепить программу в доке:</b> откройте её, щёлкните правой кнопкой по её значку "
-        "в доке и отметьте «Прикрепить к панели».\n"
-        "<b>Убрать из дока:</b> правой кнопкой по значку → снимите «Прикрепить к панели», "
-        "или просто перетащите значок из дока.")
-    box.pack_start(tip, False, False, 4)
+        "Развёрнутое окно и окно во весь экран док закрывать не будет: он спрячется и выедет, "
+        "если довести курсор до края.\n"
+        "<b>Закрепить программу в доке:</b> правой кнопкой по её значку → «Прикрепить к панели». "
+        "<b>Убрать:</b> снимите отметку или перетащите значок из дока.")
+    box.pack_start(tip, False, False, 8)
 
     win.add(box)
     win.connect("destroy", Gtk.main_quit)
