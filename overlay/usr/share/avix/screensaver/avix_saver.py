@@ -17,7 +17,7 @@ import sys
 import time
 
 from PyQt6.QtCore import QPointF, QRect, QRectF, Qt, QTimer
-from PyQt6.QtGui import (QColor, QFont, QGuiApplication, QImage, QLinearGradient, QPainter,
+from PyQt6.QtGui import (QColor, QFont, QGuiApplication, QIcon, QImage, QLinearGradient, QPainter,
                          QPainterPath, QPen, QPixmap, QRadialGradient, QWindow)
 from PyQt6.QtWidgets import QApplication, QWidget
 
@@ -290,7 +290,8 @@ class Saver(QWidget):
         p.end()
 
     def keyPressEvent(self, e):
-        if e.key() == Qt.Key.Key_Escape and self.windowHandle().parent() is None:
+        h = self.windowHandle()
+        if e.key() == Qt.Key.Key_Escape and h is not None and h.parent() is None:
             QApplication.quit()
 
 
@@ -308,9 +309,139 @@ def snapshot(scene, path, size, seconds):
     img.save(path)
 
 
+def save_matrix_conf(conf):
+    import json
+    data = {}
+    try:
+        with open(CONF, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        pass
+    if not isinstance(data, dict):
+        data = {}
+    data["matrix"] = conf
+    os.makedirs(os.path.dirname(CONF), exist_ok=True)
+    tmp = CONF + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, CONF)
+
+
+def settings_window():
+    """Окно «Матрица — настройки»: живой предпросмотр и ползунки, как у RedPill."""
+    from PyQt6.QtWidgets import (QCheckBox, QGridLayout, QHBoxLayout, QLabel, QPushButton, QSlider,
+                                 QVBoxLayout)
+    app = QApplication(sys.argv[:1])
+    app.setApplicationDisplayName("Матрица — настройки")
+    conf = matrix_conf()
+    saved = dict(conf)
+
+    win = QWidget()
+    win.setWindowTitle("Матрица — настройки")
+    win.setWindowIcon(QIcon.fromTheme("preferences-desktop-screensaver"))
+    root = QVBoxLayout(win)
+    root.setContentsMargins(18, 18, 18, 14)
+    root.setSpacing(12)
+
+    prev = Saver(Matrix(conf=dict(conf)))
+    prev.setCursor(Qt.CursorShape.ArrowCursor)
+    prev.setFixedSize(480, 270)
+    row = QHBoxLayout()
+    row.addStretch(1)
+    row.addWidget(prev)
+    row.addStretch(1)
+    root.addLayout(row)
+
+    def restart():   # предпросмотр начинается заново с новыми настройками
+        prev.scene = Matrix(conf=dict(conf))
+        prev.t0 = time.monotonic()
+
+    grid = QGridLayout()
+    grid.setHorizontalSpacing(28)
+    grid.setVerticalSpacing(14)
+    sliders = {}
+    soft = "color: palette(mid); font-size: 11px;"
+    for i, (key, title, left, right) in enumerate([
+            ("speed", "Скорость падения", "Медленно", "Быстро"),
+            ("depth", "Глубина", "Мелко", "Глубоко"),
+            ("fog", "Туман", "Нет", "Густой")]):
+        col = (i % 2) * 1
+        r = (i // 2) * 3
+        cell = QVBoxLayout()
+        cell.setSpacing(2)
+        cell.addWidget(QLabel(title))
+        s = QSlider(Qt.Orientation.Horizontal)
+        s.setRange(0, 100)
+        s.setValue(int(conf[key]))
+        s.setMinimumWidth(220)
+        s.sliderReleased.connect(restart)
+        s.valueChanged.connect(lambda v, k=key, s=s: (conf.__setitem__(k, v),
+                                                      None if s.isSliderDown() else restart()))
+        sliders[key] = s
+        cell.addWidget(s)
+        ends = QHBoxLayout()
+        a, b = QLabel(left), QLabel(right)
+        a.setStyleSheet(soft)
+        b.setStyleSheet(soft)
+        ends.addWidget(a)
+        ends.addStretch(1)
+        ends.addWidget(b)
+        cell.addLayout(ends)
+        grid.addLayout(cell, r, col)
+    checks = QVBoxLayout()
+    checks.setSpacing(6)
+    boxes = {}
+    for key, title in (("top", "Всегда начинать сверху"), ("clock", "Показывать часы")):
+        c = QCheckBox(title)
+        c.setChecked(bool(conf[key]))
+        c.toggled.connect(lambda v, k=key: (conf.__setitem__(k, v), restart()))
+        boxes[key] = c
+        checks.addWidget(c)
+    checks.addStretch(1)
+    grid.addLayout(checks, 3, 1)
+    root.addLayout(grid)
+
+    btns = QHBoxLayout()
+    reset = QPushButton("По умолчанию")
+    cancel = QPushButton("Отмена")
+    ok = QPushButton("Сохранить")
+    ok.setDefault(True)
+    btns.addWidget(reset)
+    btns.addStretch(1)
+    btns.addWidget(cancel)
+    btns.addWidget(ok)
+    root.addSpacing(6)
+    root.addLayout(btns)
+
+    def set_all(values):
+        for k, s in sliders.items():
+            s.blockSignals(True)
+            s.setValue(int(values[k]))
+            s.blockSignals(False)
+        for k, c in boxes.items():
+            c.blockSignals(True)
+            c.setChecked(bool(values[k]))
+            c.blockSignals(False)
+        conf.update(values)
+        restart()
+
+    reset.clicked.connect(lambda: set_all(MATRIX_DEFAULTS))
+    cancel.clicked.connect(win.close)
+
+    def save():
+        save_matrix_conf(dict(conf))
+        win.close()
+    ok.clicked.connect(save)
+
+    win.setFixedSize(win.sizeHint())
+    win.show()
+    sys.exit(app.exec())
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--mode", choices=("waves", "matrix"), default="waves")
+    ap.add_argument("--settings", action="store_true")
     ap.add_argument("-window-id", "--window-id", dest="wid")
     ap.add_argument("-root", action="store_true")
     ap.add_argument("--snapshot")
@@ -318,6 +449,9 @@ def main():
     ap.add_argument("--seconds", type=float, default=4)
     args, _ = ap.parse_known_args()
     make = Waves if args.mode == "waves" else Matrix  # сцену создаём после приложения Qt (картинки)
+    if args.settings:
+        settings_window()
+        return
 
     if args.snapshot:
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")

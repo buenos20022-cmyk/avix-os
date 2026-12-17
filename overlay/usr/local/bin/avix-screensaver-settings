@@ -132,6 +132,11 @@ def window():
     box.pack_start(chk, False, False, 0)
 
     btns = Gtk.Box(spacing=8)
+    tune = Gtk.Button(label="Настроить «Матрицу»…")
+    tune.set_tooltip_text("Скорость, глубина, туман, часы — с предпросмотром")
+    tune.connect("clicked", lambda *_: subprocess.Popen(
+        ["avix-screensaver", "--settings"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+    btns.pack_start(tune, False, False, 0)
     show = Gtk.Button(label="Посмотреть")
     show.connect("clicked", lambda *_: GLib.timeout_add(400, lambda: (preview(), False)[1]))
     btns.pack_end(show, False, False, 0)
@@ -143,6 +148,7 @@ def window():
         combo.set_sensitive(not off)
         chk.set_sensitive(not off)
         show.set_sensitive(state["key"] not in ("off",))
+        tune.set_sensitive(state["key"] in ("matrix", "random"))
         apply(state["key"], state["min"], state["lock"])
 
     changed()
