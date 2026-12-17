@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- AVIX Punto: автопереключение раскладки (английская ⇄ русская) -->
+<component>
+	<name>org.freedesktop.IBus.AvixPunto</name>
+	<description>AVIX Punto</description>
+	<exec>/usr/bin/python3 /usr/share/avix/punto/avix_punto.py --ibus</exec>
+	<version>1.0</version>
+	<author>AVIX OS</author>
+	<license>GPL-3.0-or-later</license>
+	<homepage>https://github.com/buenos20022-cmyk/avix-os</homepage>
+	<textdomain></textdomain>
+	<engines>
+		<engine>
+			<name>avix-punto</name>
+			<language>ru</language>
+			<license>GPL-3.0-or-later</license>
+			<author>AVIX OS</author>
+			<icon></icon>
+			<layout>default</layout>
+			<longname>AVIX Punto</longname>
+			<description>Автопереключение раскладки</description>
+			<rank>0</rank>
+		</engine>
+	</engines>
+</component>

@@ -7,8 +7,11 @@
   mac      — Cmd(Win)+Пробел, как на macOS
   ctrl     — Ctrl+Shift
 Без аргументов открывает окно выбора; avix-keyboard both|windows|mac|ctrl|status — из терминала.
+Автопереключение раскладки (AVIX Punto): avix-keyboard punto on|off|status.
 Настройка хранится в xfconf (канал keyboard-layout) и применяется сразу.
 """
+import json
+import os
 import subprocess
 import sys
 
@@ -20,6 +23,7 @@ CHOICES = {
 }
 ORDER = ("both", "windows", "mac", "ctrl")
 LAYOUTS = "us,ru"
+PUNTO = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "avix", "punto.json")
 
 
 def run(*args):
@@ -47,6 +51,30 @@ def apply(key):
     run(*q, "-p", "/Default/XkbOptions/Group", "-t", "string", "-s", value)
     # применить сразу, не дожидаясь, пока это сделает сеанс Xfce
     run("setxkbmap", "-layout", LAYOUTS, "-variant", ",", "-option", "", "-option", value)
+
+
+def punto_conf():
+    try:
+        with open(PUNTO, encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def punto_on():
+    return bool(punto_conf().get("enabled", True))
+
+
+def punto_set(on):
+    d = punto_conf()
+    d["enabled"] = bool(on)
+    d.setdefault("never", [])
+    os.makedirs(os.path.dirname(PUNTO), exist_ok=True)
+    tmp = PUNTO + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(d, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, PUNTO)
 
 
 def window():
@@ -78,6 +106,23 @@ def window():
             lab.set_margin_start(26)
             lab.get_style_context().add_class("dim-label")
             box.pack_start(lab, False, False, 0)
+    box.pack_start(Gtk.Separator(), False, False, 6)
+    row = Gtk.Box(spacing=12)
+    lab = Gtk.Label(xalign=0)
+    lab.set_markup("<b>Автопереключение раскладки</b>\n"
+                   "Слово, набранное не в той раскладке, исправляется само:\n"
+                   "«ghbdtn» → «привет», «руддщ» → «hello».")
+    sw = Gtk.Switch(valign=Gtk.Align.CENTER)
+    sw.set_active(punto_on())
+    sw.connect("notify::active", lambda s, _p: punto_set(s.get_active()))
+    row.pack_start(lab, True, True, 0)
+    row.pack_end(sw, False, False, 0)
+    box.pack_start(row, False, False, 0)
+    note = Gtk.Label(xalign=0)
+    note.set_markup("<small>Backspace сразу после исправления вернёт как было и запомнит это слово.\n"
+                    "По RDP в режиме Unicode исправляет Punto Switcher на вашем компьютере.</small>")
+    note.get_style_context().add_class("dim-label")
+    box.pack_start(note, False, False, 0)
     win.add(box)
     win.connect("destroy", Gtk.main_quit)
     win.show_all()
@@ -88,6 +133,11 @@ if __name__ == "__main__":
     arg = sys.argv[1] if len(sys.argv) > 1 else ""
     if arg in CHOICES:
         apply(arg)
+    elif arg == "punto":
+        sub = sys.argv[2] if len(sys.argv) > 2 else "status"
+        if sub in ("on", "off"):
+            punto_set(sub == "on")
+        print("on" if punto_on() else "off")
     elif arg == "status":
         print(current())
     else:

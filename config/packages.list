@@ -73,4 +73,4 @@ virtualbox-guest-x11
 qemu-guest-agent
 spice-vdagent
 # приём готовых букв по RDP (Windows App, режим Unicode)
-ibus ibus-gtk3 ibus-gtk4
+ibus ibus-gtk3 ibus-gtk4 gir1.2-ibus-1.0 hunspell-ru hunspell-en-us
