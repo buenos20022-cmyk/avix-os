@@ -133,8 +133,8 @@ class Matrix:
     """«Цифровой дождь» в объёме, в духе заставки RedPill (свой код): столбцы знаков на разной глубине —
     дальние мельче и тонут в тумане, у столбца белая светящаяся голова и гаснущий зелёный хвост,
     знаки на ходу меняются, экран заполняется сверху. Внизу слева — часы.
-    Знаки заранее нарисованы в картинки по 10 размерам и трём цветам: на кадр только копирование."""
-    fps = 24
+    Знаки заранее нарисованы по 16 размерам; столбец — одна готовая картинка, её двигают и масштабируют (40 кадров/с)."""
+    fps = 40      # без видеокарты кадр стоит ~14 мс: 40 кадров/с — плавно и ядро не занято целиком
     scale = 1.0
     SIZES = 16
     NEAR, FAR = 1.0, 7.0          # глубина ближнего (знак = big) и дальнего столбца
@@ -250,12 +250,40 @@ class Matrix:
             head = self._top_row(z, Y0) - r.uniform(0, (h * z / self.big) * 3.0)
         if not first:   # из тумана столбец выходит, когда дождь в нём уже идёт
             head = self._top_row(z, Y0) + r.uniform(0, h * z / self.big + length)
-        return {"z": z, "X": X, "Y0": Y0, "head": head, "speed": speed, "len": length, "rows": rows,
+        return {"z": z, "X": X, "Y0": Y0, "head": head, "speed": speed, "len": length, "rows": rows, "key": None, "ver": 0,
                 "g": [r.randrange(len(self.shapes)) for _ in range(rows + length + 2)]}
 
     def _top_row(self, z, Y0):
         """Строка столбца, которая сейчас на верхнем краю экрана."""
         return (-self.size[1] / 2 * z - Y0) / self.big
+
+    def _strip(self, s, b, top):
+        """Столбец целиком — одна готовая картинка. Перерисовывается, только когда голова шагнула на строку,
+        сменился знак или размер; в остальных кадрах её лишь двигают и плавно масштабируют."""
+        key = (b, top, s.get("ver", 0), s["len"])
+        if s.get("key") == key:
+            return s["strip"], s["m"]
+        greens, heads, halo = self.atlas[b]
+        cell = self.cells[b]
+        m = int(cell * 0.6)                       # поле под ореол головы
+        gw = heads[0].width()
+        pm = QPixmap(gw + 2 * m, s["len"] * cell + 2 * m)
+        pm.fill(Qt.GlobalColor.transparent)
+        q = QPainter(pm)
+        g, n = s["g"], s["len"]
+        for k in range(n):                        # k = 0 — голова (внизу)
+            row = top - k
+            if row < 0 or row >= len(g):
+                continue
+            y = m + (n - 1 - k) * cell
+            if k == 0:
+                q.drawPixmap(QPointF(m + gw / 2 - cell, y + cell / 2 - cell), halo)
+                q.drawPixmap(QPointF(m, y), heads[g[row]])
+            else:
+                q.drawPixmap(QPointF(m, y), greens[min(5, k * 6 // n)][g[row]])
+        q.end()
+        s["strip"], s["m"], s["key"] = pm, m, key
+        return pm, m
 
     def _bucket(self, z):
         b = round((math.log(max(self.ZMIN, min(self.far, z))) - self.lz0) / (self.lz1 - self.lz0) * (self.SIZES - 1))
@@ -286,31 +314,23 @@ class Matrix:
             if s["head"] - s["len"] > bottom:     # капля ушла за низ экрана — в этом столбце новая
                 s["head"] = self._top_row(z, s["Y0"]) - r.uniform(0, 12)
                 s["len"] = r.randint(12, 42)
-            greens, heads, halo = self.atlas[self._bucket(z)]
-            cell = self.cells[self._bucket(z)]
             g = s["g"]
-            if r.random() < 0.35:                 # знаки на ходу меняются
-                g[r.randrange(len(g))] = r.randrange(n_shapes)
             top = int(s["head"])
-            y_top = cy + s["Y0"] / z
-            x -= cell * 0.4
-            for k in range(s["len"]):
-                row = top - k
-                if row < 0:
-                    break
-                if row >= s["rows"]:
-                    continue
-                y = y_top + row * cell_f
-                if y > h:
-                    continue
-                if y < -cell:
-                    break
-                if k == 0:
-                    p.drawPixmap(QPointF(x - cell * 0.6, y - cell * 0.5), halo)
-                    p.drawPixmap(QPointF(x, y), heads[g[row]])
-                else:
-                    shade = min(5, k * 6 // s["len"])
-                    p.drawPixmap(QPointF(x, y), greens[shade][g[row]])
+            if r.random() < 2 * dt:               # знаки на ходу меняются (~2 раза в секунду)
+                i = top - r.randrange(s["len"])
+                if 0 <= i < len(g):
+                    g[i] = r.randrange(n_shapes)
+                    s["ver"] = s.get("ver", 0) + 1
+            scale = cell_f / self.cells[self._bucket(z)]
+            first = top - s["len"] + 1             # верхний знак хвоста
+            y0 = cy + s["Y0"] / z + first * cell_f
+            if y0 > h or y0 + s["len"] * cell_f < 0:
+                continue
+            strip, m = self._strip(s, self._bucket(z), top)
+            sx = x - cell_f * 0.4 - m * scale
+            sy = y0 - m * scale
+            p.drawPixmap(QRectF(sx, sy, strip.width() * scale, strip.height() * scale), strip,
+                         QRectF(strip.rect()))
         if self.conf["clock"]:
             p.setFont(self.font_clock)
             p.setPen(QColor(225, 225, 225, 235))
@@ -329,8 +349,15 @@ class Saver(QWidget):
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.update)
         self.timer.start(int(1000 / scene.fps))
+        self.stats = os.environ.get("AVIX_SAVER_STATS")      # для проверки: сколько кадров/с выходит
+        self.frames, self.t_stat = 0, time.monotonic()
 
     def paintEvent(self, _):
+        if self.stats:
+            self.frames += 1
+            if time.monotonic() - self.t_stat >= 5:
+                print("fps", round(self.frames / (time.monotonic() - self.t_stat), 1), file=sys.stderr, flush=True)
+                self.frames, self.t_stat = 0, time.monotonic()
         w, h = self.width(), self.height()
         p = QPainter(self)
         s = self.scene.scale
