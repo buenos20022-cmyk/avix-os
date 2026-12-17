@@ -591,3 +591,8 @@
     - [x] 18.12.2026 ~02:20 поставлено; в сеансе :10 (владелец был отключён) ibus restart → avix-punto. Проект, packages.list, GitHub.
       В xfconf у владельца сейчас только grp:alt_shift_toggle (в 01:21 было оба) — восстановлено как сохранено, владельцу сказано.
       По RDP: Unicode → chansrv включает XrdpIme (исправляет Punto на Mac), Scancode → работает AVIX Punto.
+
+  - **AVIX Punto по RDP — решение владельца** (18.12.2026): Punto на Mac выключен, Windows App в режиме Scancode (⌃⌘K) —
+    AVIX Punto работает («Заработало. Пусть будет так.»). Раскладку вручную — Shift+Option (Cmd+Пробел в Scancode не доходит).
+    В режиме Unicode chansrv включает свой XrdpIme и AVIX Punto молчит до отключения сеанса (или `ibus engine avix-punto`).
+    Не сделано (владелец не стал): передавать буквы Unicode из chansrv в avix-punto вместо XrdpIme.
