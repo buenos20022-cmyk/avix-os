@@ -4,12 +4,11 @@
   macOS   — цветные кнопки слева (закрыть, свернуть, развернуть), заголовок по центру.
   Windows — кнопки справа (свернуть, развернуть, закрыть), заголовок слева.
   Светлая / Тёмная — Greybird ↔ Greybird-dark, рамки AVIX-*-dark, тёмный режим для GTK4 и браузера
-  (gsettings color-scheme, его читает портал), цвета терминала kitty.
+  (gsettings color-scheme, его читает портал). Терминал kitty всегда тёмный (решение владельца).
 Всё меняется сразу, фоновых процессов нет.
 Без аргументов открывает окно выбора; из терминала:
   avix-window-style mac|windows|light|dark|status
 """
-import os
 import subprocess
 import sys
 
@@ -21,12 +20,10 @@ STYLES = {
 }
 THEMES = {
     "light": {"title": "Светлая", "note": "Светлые окна и меню", "gtk": "Greybird", "scheme": "default"},
-    "dark": {"title": "Тёмная", "note": "Тёмные окна, меню и терминал", "gtk": "Greybird-dark",
+    "dark": {"title": "Тёмная", "note": "Тёмные окна и меню", "gtk": "Greybird-dark",
              "scheme": "prefer-dark"},
 }
 PREVIEW = "/usr/share/avix/window-style/{}.png"
-KITTY_COLORS = "/usr/share/avix/kitty/{}.conf"
-KITTY_MARK = "# AVIX: файл ведёт «Вид окон и тема» (avix-window-style)"
 
 
 def xq(*args):
@@ -69,28 +66,12 @@ def apply(style):
     xq("-c", "xsettings", "-p", "/Gtk/DecorationLayout", "-n", "-t", "string", "-s", s["gtk"])
 
 
-def kitty(theme):
-    """Свой ~/.config/kitty/kitty.conf: системные настройки + цвета темы. Чужой файл не трогаем."""
-    path = os.path.expanduser("~/.config/kitty/kitty.conf")
-    try:
-        with open(path, encoding="utf-8") as f:
-            if KITTY_MARK not in f.read():
-                return
-    except FileNotFoundError:
-        pass
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(f"{KITTY_MARK}\ninclude /etc/xdg/kitty/kitty.conf\ninclude {KITTY_COLORS.format(theme)}\n")
-    quiet("pkill", "-USR1", "-u", str(os.getuid()), "-x", "kitty")      # открытые окна перечитают настройки
-
-
 def apply_theme(theme):
     t = THEMES[theme]
     xq("-c", "xsettings", "-p", "/Net/ThemeName", "-n", "-t", "string", "-s", t["gtk"])
     xq("-c", "xfwm4", "-p", "/general/theme", "-n", "-t", "string", "-s", frame_theme(current(), theme))
     quiet("gsettings", "set", "org.gnome.desktop.interface", "color-scheme", t["scheme"])
     quiet("gsettings", "set", "org.gnome.desktop.interface", "gtk-theme", t["gtk"])
-    kitty(theme)
 
 
 def window():
@@ -146,7 +127,7 @@ def window():
     dark = lambda t: "-dark" if t == "dark" else ""   # noqa: E731
     section("<b>Кнопки окон</b>\nВыберите, как привычнее. Меняется сразу, перезагрузка не нужна.",
             STYLES, current(), apply, lambda k, _s, t: k + dark(t))
-    section("<b>Тема</b>\nСветлая или тёмная: окна, меню, рамки и терминал.",
+    section("<b>Тема</b>\nСветлая или тёмная: окна, меню и рамки. Терминал всегда тёмный.",
             THEMES, current_theme(), apply_theme, lambda k, s, _t: s + dark(k))
     refresh()
     win.add(box)
