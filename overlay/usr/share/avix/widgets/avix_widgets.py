@@ -1220,9 +1220,10 @@ class Currency(Widget):
         base = self.conf["base"]
         rows = self.rows([(10, 14, "head", 1.08)] + [(40 + 28 * i, 15, "small", 1.08) for i in range(max(1, len(self.codes())))])
         per = self.conf["mode"] == "for"
-        head = f"За 1 {CURRENCIES.get(base, base)}" if per else "Курс валют"
-        text(cr, head, 16, rows[0], 14, weight=700, room=self.W - 32 - 56, middle=True)
-        text(cr, self.date, self.W - 16, rows[0], 12, SOFT, "right", room=50, middle=True)
+        # оба режима — курсы валют; в режиме «за 1 основную» справа мелко видно, за что именно
+        note = (f"за 1 {CURRENCIES.get(base, base)} · " if per else "") + self.date
+        text(cr, "Курсы валют", 16, rows[0], 14, weight=700, room=self.W - 32 - (96 if per else 56), middle=True)
+        text(cr, note, self.W - 16, rows[0], 12, SOFT, "right", room=94 if per else 50, middle=True)
         for code, y in zip(self.codes(), rows[1:]):
             text(cr, code, 16, y, 15, SOFT, room=58, middle=True)
             if code in self.rates and base in self.rates:
@@ -1235,7 +1236,7 @@ class Currency(Widget):
             text(cr, value, self.W - 16, y, 15, align="right", room=self.W - 32 - 64, middle=True)
 
     def options(self, _win):
-        e = Gtk.Entry(text=" ".join(self.codes()), placeholder_text="USD EUR CNY, Enter")
+        e = Gtk.Entry(text=" ".join(self.codes()), placeholder_text="коды через пробел: USD EUR CNY, Enter")
 
         def keep(*_a):
             self.conf["codes"] = " ".join(re.findall(r"[A-Z]{3}", e.get_text().upper())[:8])
@@ -1245,9 +1246,11 @@ class Currency(Widget):
         e.connect("focus-out-event", keep)
         src = Gtk.LinkButton(uri="https://www.exchangerate-api.com", label="Rates By Exchange Rate API",
                              halign=Gtk.Align.START)
-        return [("Режим", option_combo(self, "mode", [("in", "Цена валют в основной"), ("for", "Сколько дают за 1 основную")])),
-                ("Показывать", e), ("Основная", option_combo(self, "base", [(c, f"{c}  {s}") for c, s in CURRENCIES.items()])),
-                ("Источник", src)]
+        return [("Основная валюта", option_combo(self, "base", [(c, f"{c}  {s}") for c, s in CURRENCIES.items()])),
+                ("Как считать", option_combo(self, "mode", [
+                    ("in", "Цена валюты в основной: 1 USD = 90 ₽"),
+                    ("for", "Сколько валюты за 1 основную: 1 $ = 1 628 ARS")])),
+                ("Валюты в списке", e), ("Источник", src)]
 
 
 class News(Widget):
