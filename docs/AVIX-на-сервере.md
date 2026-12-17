@@ -1156,3 +1156,23 @@
     На imex Docker уже стоит (Marzban).
   - [x] Владелец: контейнер «не подходит. Значит делаем сборку отдельную под 22 ubuntu». Возвращаемся к плану:
         наши пакеты пересобираем под jammy в chroot /var/tmp/jammy-build (debootstrap) на insgames.
+  - [x] imex: по просьбе владельца удалены /opt/imax, /root/imax-backups, /root/backups, служба imax.service (была failed),
+        apt-get clean. Свободно 4,6 ГБ (было 4,0). xray и Marzban работают. Xray 443 почти не используется (~25 МБ с 15.12),
+        Marzban — да (~30 соединений: 1080, 2053, 8080): его беречь в первую очередь.
+  - [x] Владелец: «Нам для тестов нужны все службы» — на imex полная оболочка как на insgames (picom, анимации,
+        заставки, звук, камера), не облегчённая. Защита Marzban/xray по памяти остаётся.
+  - Сборка xrdp под jammy: sound.c (AAC) использует AVChannelLayout/ch_layout — ffmpeg 5.1+, в jammy 4.4.
+  - Сборка под 22.04 — папка jammy/ (extras/ и scripts/ для 24.04 не менялись). chroot /var/tmp/jammy-build
+    (debootstrap minbase + deb-src), запуск: bash jammy/build-in-chroot.sh <компонент> → jammy/out/<компонент>.
+    - [x] xrdp 0.10.7 + xorgxrdp 0.10.5 со всеми правками; jammy/adapt-xrdp.sh: AAC под ffmpeg 4.4 (старый API
+          channel_layout вместо AVChannelLayout).
+    - [x] Plank 0.11.89-4ubuntu1~22.04+avix4 (все 4 правки легли); jammy/adapt-plank.sh — другая ревизия исходников.
+    - [x] picom v13, avix-camera, модуль Thunar (собран; в jammy Thunar 4.16 — проверить окно замены на деле).
+    - [x] Звук RDP: pipewire-module-xrdp требует PipeWire ≥ 0.3.58 (в jammy 0.3.48) → pulseaudio-module-xrdp
+          (PulseAudio 15.99 — звуковой сервер jammy по умолчанию). jammy/paxrdp/build-paxrdp.sh.
+    - Грабли: resolv.conf внутри chroot стал битой ссылкой после установки пакетов → заменён файлом,
+      nspawn с --resolv-conf=replace-uplink.
+    - Нет в jammy: python3-pyqt6 (заставки) → PyQt6 с PyPI (со своим Qt); pipewire-alsa, pipewire-module-xrdp.
+    - [ ] Сценарий jammy/avix-on-server-jammy.sh (как scripts/avix-on-server.sh, но: noble→jammy, наши пакеты из
+          jammy/out, PulseAudio вместо PipeWire, PyQt6 из pip, без Chrome; Marzban/xray: OOMScoreAdjust, earlyoom --avoid).
+    - [ ] Проба на копии jammy (1 ядро, 1 ГБ), затем imex.

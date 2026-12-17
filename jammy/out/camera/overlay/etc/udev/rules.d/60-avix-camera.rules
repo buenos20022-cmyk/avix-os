@@ -1,0 +1,2 @@
+# Писать и смотреть могут пользователи рабочего стола; группы video у них нет.
+SUBSYSTEM=="video4linux", KERNEL=="video10", GROUP="plugdev", MODE="0660"

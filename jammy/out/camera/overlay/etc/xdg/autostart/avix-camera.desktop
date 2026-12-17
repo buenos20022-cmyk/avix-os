@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=AVIX: камера по RDP
+Exec=sh -c 'mkdir -p "$HOME/.cache"; [ -z "$XRDP_SESSION" ] || exec /usr/local/bin/avix-camera > "$HOME/.cache/avix-camera.log" 2>&1'
+NoDisplay=true
+OnlyShowIn=XFCE;
