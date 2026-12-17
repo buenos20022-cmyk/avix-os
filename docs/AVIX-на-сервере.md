@@ -507,6 +507,8 @@
     ~/AVIX/opensource/{avix-widgets,avix-manager} (+LICENSE GPL-3, SPDX в каждом .py, README ru/en, install.sh).
     В коде: смайлы ищутся рядом с программой, потом /usr/share/avix/smiles; иконка окна виджетов — avix-widgets;
     текст про RDP без «AVIX OS». GitHub: avix-os уже открытый (без лицензии), токен может создавать репозитории.
-  - [ ] Спросить владельца и создать открытые репозитории на GitHub.
+  - [x] Владелец 18.12.2026: «Да, выкладывай». Созданы открытые github.com/buenos20022-cmyk/avix-widgets и
+    /avix-manager (одним коммитом через API: extras/opensource/ghpub.py ПАПКА ИМЯ "описание" темы).
+    Обновить: extras/opensource/make.sh, затем ghpub.py снова — новый коммит поверх.
   Отдельно на потом: переключатель раскладки, который не конфликтует при RDP (замолкает, когда активно окно
   удалённого рабочего стола; копии в одной сети договариваются) — Linux, потом Mac/Windows.
