@@ -669,4 +669,9 @@
       geoclue-demo-agent; службы open-iscsi, sysstat. ~/.config/autostart пуст. Ничего не выключал — ждёт решения владельца.
       Было: после перезагрузки: что в автозапуске (/etc/xdg/autostart, ~/.config/autostart, службы), доложить владельцу.
     - Исходный баг остаётся открытым: окно во весь экран (YouTube) — док мешает/из полного экрана трудно выйти.
-
+  - **План: выключить лишний автозапуск** (18.12.2026, владелец: «Выключай»). Не удалять пакеты — только запрет запуска.
+    - [x] xscreensaver.desktop (второй xscreensaver), spice-vdagent.desktop, geoclue-demo-agent.desktop: Hidden=true в
+          /etc/xdg/autostart (conffile — dpkg сохраняет правку при обновлении); то же в scripts/chroot-configure.sh.
+    - [x] Службы open-iscsi, iscsid, sysstat: disable --now (если нет iSCSI-сеансов); то же в chroot-configure.
+    - [ ] Проверить: один xscreensaver после входа, службы выключены.
+      Сделано на сервере; в образе spice-vdagent оставлен (нужен в ВМ QEMU), остальное — в chroot-configure.

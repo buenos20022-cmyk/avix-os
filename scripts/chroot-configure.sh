@@ -232,6 +232,15 @@ systemctl set-default graphical.target
 # Живой режим и установщик не должны ждать сеть при загрузке
 systemctl mask systemd-networkd-wait-online.service || true
 
+# Лишний автозапуск: второй xscreensaver (из xfce4-session; наш — avix-xscreensaver) и демо-агент geoclue.
+# Hidden=true в самом файле: это conffile, dpkg сохраняет правку при обновлениях.
+for f in xscreensaver.desktop geoclue-demo-agent.desktop; do
+    [ -f "/etc/xdg/autostart/$f" ] && ! grep -q '^Hidden=true' "/etc/xdg/autostart/$f" && \
+        sed -i '/^\[Desktop Entry\]/a Hidden=true' "/etc/xdg/autostart/$f"
+done
+# Сетевые диски iSCSI и сбор статистики sysstat обычному компьютеру не нужны
+systemctl disable open-iscsi.service iscsid.socket iscsid.service sysstat.service 2>/dev/null || true
+
 echo "--- драйвер Wi-Fi Broadcom"
 for k in /lib/modules/*; do
     kv="$(basename "$k")"
