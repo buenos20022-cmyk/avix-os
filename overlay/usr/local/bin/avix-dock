@@ -33,7 +33,7 @@ if [ ! -e "$MARK" ]; then
     add manager   avix-manager.desktop
     add widgets   avix-widgets.desktop
     add settings  xfce-settings-manager.desktop org.xfce.settings.manager.desktop
-    add terminal  xfce4-terminal.desktop org.xfce.terminal.desktop
+    add terminal  kitty.desktop xfce4-terminal.desktop org.xfce.terminal.desktop
     printf '[PlankDockItemPreferences]\nLauncher=docklet://trash\n' > "$DIR/trash.dockitem"
     items+=("'trash.dockitem'")
     list="$(IFS=,; echo "${items[*]}")"

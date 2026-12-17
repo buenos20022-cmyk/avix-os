@@ -244,3 +244,6 @@ rm -f /var/lib/dbus/machine-id
 find /var/log -type f -exec truncate -s 0 {} +
 rm -f /root/.bash_history
 echo "--- готово"
+
+# AVIX: терминал по умолчанию — kitty (Ctrl+C копирует при выделении, Ctrl+V вставляет)
+update-alternatives --set x-terminal-emulator /usr/bin/kitty || true

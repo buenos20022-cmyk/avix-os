@@ -4,4 +4,4 @@ show-button-title=false
 show-button-icon=true
 launcher-show-name=true
 launcher-show-description=false
-favorites=google-chrome.desktop,avix-install-chrome.desktop,thunar.desktop,xfce4-terminal.desktop,mousepad.desktop,xfce-settings-manager.desktop
+favorites=google-chrome.desktop,avix-install-chrome.desktop,thunar.desktop,kitty.desktop,mousepad.desktop,xfce-settings-manager.desktop

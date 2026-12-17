@@ -228,6 +228,10 @@ def desktop_apps():
     apps = []
     for f in files:
         info = Gio.DesktopAppInfo.new_from_filename(f)
+        # «Браузер», «Терминал», «Почта», «Файлы» из xfce4-settings — не программы, а ярлыки на выбранную
+        # по умолчанию (exo-open --launch WebBrowser…): в списке они выглядят как лишний браузер
+        if (info.get_commandline() or "").startswith("exo-open --launch") if info else False:
+            continue
         if info and info.should_show() and f in owner:
             apps.append((owner[f], info))
     apps.sort(key=lambda x: x[1].get_name().lower())
