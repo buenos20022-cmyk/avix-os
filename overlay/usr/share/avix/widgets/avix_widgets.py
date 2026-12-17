@@ -1010,6 +1010,7 @@ class Weather(Widget):
         self.loading = False
         self.failed = False
         self.where = None
+        self.anim = 0           # идёт смена размера (1 / 3 / 7 дней)
 
     def changed(self):
         where = (self.conf["lat"], self.conf["lon"])
@@ -1018,9 +1019,74 @@ class Weather(Widget):
         super().changed()
         self.update()
 
+    @staticmethod
+    def size_for(days):
+        return (380, 207) if days == 7 else (250, 190)
+
     def fit(self):
-        week = self.conf["days"] == 7
-        self.W, self.H = 380 if week else 250, 207 if week else 190
+        if not self.anim:
+            self.W, self.H = self.size_for(self.conf["days"])
+
+    # --- 1 / 3 / 7 дней из меню виджета: размер меняется плавно
+    DAYS = ((0, "Сегодня"), (3, "На 3 дня"), (7, "На неделю"))
+    GROW_MS = 260
+
+    def set_days(self, days):
+        if days == self.conf["days"]:
+            return
+        start, end = (self.W, self.H), self.size_for(days)
+        self.conf["days"] = days
+        self.app.conf.save()
+        if self.app.settings:
+            self.app.settings.refresh()
+        if self.anim:
+            GLib.source_remove(self.anim)
+            self.anim = 0
+        if start == end or not self.get_window():
+            self.apply()
+            self.place()
+            return
+        t0 = GLib.get_monotonic_time()
+
+        def frame():
+            t = min((GLib.get_monotonic_time() - t0) / 1000 / self.GROW_MS, 1.0)
+            e = 1 - (1 - t) ** 3                       # плавное замедление к концу
+            self.W = start[0] + (end[0] - start[0]) * e
+            self.H = start[1] + (end[1] - start[1]) * e
+            w, h = round(self.W * self.k), round(self.H * self.k)
+            self.area.set_size_request(w, h)
+            a, fw, fh = self.free_space()
+            fx, fy = self.conf["fx"] or 0, self.conf["fy"] or 0
+            # окно двигается и меняет размер одним шагом — у правого края виджет растёт влево, без рывка
+            self.get_window().move_resize(a.x + round(fx * fw), a.y + round(fy * fh), w, h)
+            self.area.queue_draw()
+            if t < 1:
+                return True
+            self.anim = 0
+            self.apply()
+            self.place()
+            return False
+        self.anim = GLib.timeout_add(16, frame)
+
+    def build_menu(self):
+        m = super().build_menu()
+        group, pos = None, 0
+        for days, name in self.DAYS:
+            i = Gtk.RadioMenuItem.new_with_label_from_widget(group, name)
+            group = group or i
+            i.set_active(self.conf["days"] == days)
+            i.connect("toggled", lambda it, d=days: it.get_active() and self.set_days(d))
+            m.insert(i, pos)
+            pos += 1
+        m.insert(Gtk.SeparatorMenuItem(), pos)
+        m.show_all()
+        return m
+
+    def on_destroy(self, *a):
+        if self.anim:
+            GLib.source_remove(self.anim)
+            self.anim = 0
+        super().on_destroy(*a)
 
     def update(self):
         if self.conf["city"] and not self.loading and time.time() >= self.next:
