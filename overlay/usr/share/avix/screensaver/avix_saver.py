@@ -168,8 +168,8 @@ class Matrix:
             self.cells.append(cell)
             self.zs.append(z)
             self.atlas.append(self._render(cell, light))
-        # камера летит вперёд: путь от дальнего края до «пролёта» — около 35 с на средней скорости
-        self.fly = (self.far - self.ZMIN) / 35 * (0.4 + 1.2 * c["speed"] / 100)
+        # камера летит вперёд: путь от дальнего края до «пролёта» — около 8 с на средней скорости (как у RedPill)
+        self.fly = (self.far - self.ZMIN) / 8 * (0.4 + 1.2 * c["speed"] / 100)
         n = int(w / self.big * 6 * (0.6 + 0.8 * c["depth"] / 100))
         self.streams = [self._stream(w, h, first=True) for _ in range(n)]
         self.font_clock = QFont("Noto Sans")
@@ -247,7 +247,9 @@ class Matrix:
         if first and not self.conf["top"]:
             head = self._top_row(z, Y0) + r.uniform(0, h * z / self.big)
         else:       # сверху: голова выходит из-за верхнего края, экран заполняется постепенно
-            head = self._top_row(z, Y0) - r.uniform(0, (h * z / self.big) * (3.0 if first else 0.5))
+            head = self._top_row(z, Y0) - r.uniform(0, (h * z / self.big) * 3.0)
+        if not first:   # из тумана столбец выходит, когда дождь в нём уже идёт
+            head = self._top_row(z, Y0) + r.uniform(0, h * z / self.big + length)
         return {"z": z, "X": X, "Y0": Y0, "head": head, "speed": speed, "len": length, "rows": rows,
                 "g": [r.randrange(len(self.shapes)) for _ in range(rows + length + 2)]}
 
