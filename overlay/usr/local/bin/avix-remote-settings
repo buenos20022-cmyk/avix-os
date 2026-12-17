@@ -9,6 +9,7 @@
 Если компьютером удалённо не пользуются, переключатель можно выключить.
 Изменения делает /usr/local/sbin/avix-remote-access через pkexec (спросит пароль).
 """
+import os
 import subprocess
 
 HELPER = "/usr/local/sbin/avix-remote-access"
@@ -132,35 +133,40 @@ def main():
 
     sw_req = switch_row("Спрашивать облачный пароль",
                         "Второй замок для удалённого входа: даже если кто-то узнает пароль "
-                        "входа в систему, без облачного пароля он не войдёт. Выключите, если "
-                        "удобнее входить только обычным паролем.")
-    sw_req.set_active(st.get("require", "on") == "on")
+                        "входа в систему, без облачного пароля он не войдёт. Выключить или сменить "
+                        "его можно, только зная текущий; при выключении он удаляется, при включении "
+                        "задаётся новый.")
     box.reorder_child(sw_req.get_parent(), box.get_children().index(cloud_row))
 
-    state = {"cloud": st.get("cloud") == "set", "busy": False, "require": st.get("require", "on") == "on"}
+    # cloud: set — задан, off — выключен, unset — ещё не задавали (удалённый вход закрыт)
+    state = {"cloud": st.get("cloud", "unset"), "busy": False}
+
+    def set_switch(sw, value):
+        state["busy"] = True
+        sw.set_active(value)
+        state["busy"] = False
 
     def show_cloud():
-        cloud_row.set_sensitive(state["require"])
-        if not state["require"]:
-            cloud_note.set_text("Не спрашивается: удалённый вход только по обычному паролю. "
-                                 "Заданный пароль сохранён и снова заработает, если включить.")
-            cloud_btn.set_label("Сменить…" if state["cloud"] else "Задать…")
-            return
-        if state["cloud"]:
+        set_switch(sw_req, state["cloud"] != "off")
+        cloud_row.set_visible(state["cloud"] != "off")
+        if state["cloud"] == "set":
             cloud_note.set_text("Задан. Его спросят при удалённом входе после обычного пароля. "
                                 "За самим компьютером вход обычный.")
             cloud_btn.set_label("Сменить…")
         else:
-            cloud_note.set_text("Не задан. Нужен для удалённого рабочего стола: второй пароль "
-                                "только для входа по сети.")
+            cloud_note.set_text("Не задан. Пока его нет, удалённо войти нельзя: задайте его "
+                                "или выключите переключатель выше.")
             cloud_btn.set_label("Задать…")
-    show_cloud()
 
-    def ask_cloud(then=None):
-        d = Gtk.Dialog(title="Облачный пароль", transient_for=win, modal=True)
+    def red(msg, text):
+        msg.set_markup(f"<span foreground='#d93025'>{GLib.markup_escape_text(text)}</span>")
+
+    def password_dialog(title, info_text, ok_label, need_current, need_new):
+        """Окно паролей. Вернёт (текущий, новый) или None, если отменили."""
+        d = Gtk.Dialog(title=title, transient_for=win, modal=True)
         d.add_button("Отмена", Gtk.ResponseType.CANCEL)
-        ok = d.add_button("Сохранить", Gtk.ResponseType.OK)
-        ok.get_style_context().add_class("suggested-action")
+        ok = d.add_button(ok_label, Gtk.ResponseType.OK)
+        ok.get_style_context().add_class("destructive-action" if not need_new else "suggested-action")
         d.set_default_response(Gtk.ResponseType.OK)
         area = d.get_content_area()
         area.set_spacing(10)
@@ -168,85 +174,183 @@ def main():
         info = Gtk.Label(xalign=0)
         info.set_line_wrap(True)
         info.set_max_width_chars(46)
-        info.set_text("Не короче 8 символов и не такой, как пароль входа в систему. "
-                      "Его спросят только при удалённом входе.")
+        info.set_text(info_text)
         area.pack_start(info, False, False, 0)
-        e1 = Gtk.Entry(visibility=False, placeholder_text="Облачный пароль")
-        e2 = Gtk.Entry(visibility=False, placeholder_text="Ещё раз", activates_default=True)
-        area.pack_start(e1, False, False, 0)
-        area.pack_start(e2, False, False, 0)
+        cur = Gtk.Entry(visibility=False, placeholder_text="Текущий облачный пароль",
+                        activates_default=not need_new)
+        e1 = Gtk.Entry(visibility=False, placeholder_text="Новый облачный пароль")
+        e2 = Gtk.Entry(visibility=False, placeholder_text="Новый ещё раз", activates_default=True)
+        if need_current:
+            area.pack_start(cur, False, False, 0)
+        if need_new:
+            area.pack_start(e1, False, False, 0)
+            area.pack_start(e2, False, False, 0)
         msg = Gtk.Label(xalign=0)
         area.pack_start(msg, False, False, 0)
         d.show_all()
         while True:
             if d.run() != Gtk.ResponseType.OK:
                 d.destroy()
-                return
-            p1, p2 = e1.get_text(), e2.get_text()
-            if len(p1) < 8:
-                msg.set_markup("<span foreground='#d93025'>Нужно не меньше 8 символов.</span>")
-            elif p1 != p2:
-                msg.set_markup("<span foreground='#d93025'>Пароли не совпадают.</span>")
+                return None
+            c, p1, p2 = cur.get_text(), e1.get_text(), e2.get_text()
+            if need_current and not c:
+                red(msg, "Введите текущий облачный пароль.")
+            elif need_new and len(p1) < 8:
+                red(msg, "Новый пароль — не меньше 8 символов.")
+            elif need_new and p1 != p2:
+                red(msg, "Новые пароли не совпадают.")
             else:
                 break
         d.destroy()
+        return c, p1
+
+    def refresh():
+        state["cloud"] = status().get("cloud", "unset")
+        show_cloud()
+
+    def set_new(then=None):
+        """Задать новый (если пароль задан — сменить: сначала текущий)."""
+        changing = state["cloud"] == "set"
+        got = password_dialog(
+            "Сменить облачный пароль" if changing else "Новый облачный пароль",
+            ("Сначала текущий облачный пароль, затем новый. " if changing else "") +
+            "Не короче 8 символов и не такой, как пароль входа в систему. Его спросят только при "
+            "удалённом входе. Восстановить его нельзя — запомните.",
+            "Сохранить", changing, True)
+        if got is None:
+            refresh()
+            return
+        c, p1 = got
 
         def saved(ok, text):
-            if ok:
-                state["cloud"] = True
-                show_cloud()
-                if then:
-                    then()
-            else:
+            refresh()
+            if ok and then:
+                then()
+            elif not ok:
                 error(text)
-        run_helper(["cloud-set"], saved, p1 + "\n")
+        run_helper(["cloud-set"], saved, (c + "\n" if changing else "") + p1 + "\n")
 
-    cloud_btn.connect("clicked", lambda *_: ask_cloud())
-
-    def toggle(sw, what):
-        if state["busy"]:
+    def turn_off():
+        got = password_dialog(
+            "Выключить облачный пароль",
+            "Введите текущий облачный пароль. Он будет удалён, и удалённо войти можно будет "
+            "только обычным паролем. Если включить снова — зададите новый.",
+            "Выключить", True, False)
+        if got is None:
+            refresh()
             return
+        run_helper(["cloud-off"], lambda ok, text: (refresh(), None if ok else error(text)), got[0] + "\n")
+
+    def turn_on():
+        set_new()
+
+    win.connect("map", lambda *_: show_cloud())   # после show_all: спрятать строку пароля, если выключен
+    cloud_btn.connect("clicked", lambda *_: set_new())
+
+    # Переключатель меняется и сам (анимация, клавиатура), поэтому решение — не в сигнале, а чуть позже,
+    # и только если положение правда отличается от того, что есть на самом деле.
+    def later(fn, sw):
+        if state["busy"] or state.get("dialog"):
+            return
+        GLib.idle_add(lambda: (fn(sw), False)[1])
+
+    def on_req(sw):
+        if state.get("dialog") or sw.get_active() == (state["cloud"] != "off"):
+            return
+        state["dialog"] = True
+        try:
+            req_action(sw)
+        finally:
+            state["dialog"] = False
+
+    def req_action(sw):
+        if sw.get_active():
+            turn_on()
+        elif state["cloud"] == "set":
+            turn_off()
+        else:
+            # пароля нет — выключить без вопросов (удалять нечего)
+            run_helper(["cloud-off"], lambda ok, text: (refresh(), None if ok else error(text)), "\n")
+
+    state["rdp"] = st.get("rdp") == "on"
+
+    def on_rdp(sw):
+        if state.get("dialog") or sw.get_active() == state["rdp"]:
+            return
+        state["dialog"] = True
+        try:
+            rdp_action(sw)
+        finally:
+            state["dialog"] = False
+
+    def rdp_action(sw):
         on = sw.get_active()
 
         def done(ok, text):
             # показываем, что получилось на самом деле (пароль могли не ввести)
-            state["busy"] = True
-            sw.set_active(status().get(what) == "on")
-            state["busy"] = False
+            state["rdp"] = status().get("rdp") == "on"
+            set_switch(sw, state["rdp"])
             if not ok:
                 error(text)
 
-        if what == "cloud-require":
-            def req_done(ok, text):
-                state["busy"] = True
-                state["require"] = status().get("require", "on") == "on"
-                sw.set_active(state["require"])
-                state["busy"] = False
-                show_cloud()
-                if not ok:
-                    error(text)
-                elif state["require"] and not state["cloud"]:
-                    ask_cloud()
-            state["busy"] = True
-            run_helper(["cloud-require", "on" if on else "off"], req_done)
-            return
-        if what == "rdp" and on and not state["cloud"] and state["require"]:
-            # без облачного пароля RDP не включаем: сначала задать его
-            state["busy"] = True
-            sw.set_active(False)
-            state["busy"] = False
+        if on and state["cloud"] == "unset":
+            # облачный пароль ещё не выбран: сначала задать его (или выключить переключателем)
+            set_switch(sw, False)
 
             def then():
-                state["busy"] = True
-                sw.set_active(True)
+                set_switch(sw, True)
                 run_helper(["rdp", "on"], done)
-            ask_cloud(then)
+            set_new(then)
             return
-        state["busy"] = True
-        run_helper([what, "on" if on else "off"], done)
+        if not on and not confirm_rdp_off():
+            set_switch(sw, True)
+            return
+        run_helper(["rdp", "on" if on else "off"], done)
 
-    sw_rdp.connect("notify::active", lambda s, _p: toggle(s, "rdp"))
-    sw_req.connect("notify::active", lambda s, _p: toggle(s, "cloud-require"))
+    def confirm_rdp_off():
+        """Выключение RDP может отрезать доступ к серверу насовсем: спрашиваем дважды."""
+        here = bool(os.environ.get("XRDP_SESSION"))
+        d = Gtk.MessageDialog(transient_for=win, modal=True, message_type=Gtk.MessageType.WARNING,
+                              buttons=Gtk.ButtonsType.NONE, text="Выключить удалённый рабочий стол?")
+        d.format_secondary_text(
+            "Удалённо войти в этот компьютер будет нельзя совсем.\n\n"
+            "Если это сервер без экрана и клавиатуры (VPS, машина в дата-центре), он станет "
+            "недоступен: включить RDP обратно можно будет только за самим компьютером "
+            "или через консоль хостинга."
+            + ("\n\nВы сейчас подключены по RDP — связь оборвётся сразу." if here else ""))
+        d.add_button("Отмена", Gtk.ResponseType.CANCEL)
+        b = d.add_button("Продолжить…", Gtk.ResponseType.OK)
+        b.get_style_context().add_class("destructive-action")
+        d.set_default_response(Gtk.ResponseType.CANCEL)
+        r = d.run()
+        d.destroy()
+        if r != Gtk.ResponseType.OK:
+            return False
+        word = "ОТКЛЮЧИТЬ"
+        d = Gtk.Dialog(title="Подтверждение", transient_for=win, modal=True)
+        d.add_button("Отмена", Gtk.ResponseType.CANCEL)
+        b = d.add_button("Выключить", Gtk.ResponseType.OK)
+        b.get_style_context().add_class("destructive-action")
+        b.set_sensitive(False)
+        area = d.get_content_area()
+        area.set_spacing(10)
+        area.set_border_width(14)
+        lab = Gtk.Label(xalign=0)
+        lab.set_line_wrap(True)
+        lab.set_max_width_chars(46)
+        lab.set_markup(f"Чтобы выключить удалённый доступ, введите слово <b>{word}</b>.")
+        area.pack_start(lab, False, False, 0)
+        e = Gtk.Entry(placeholder_text=word)
+        e.connect("changed", lambda w: b.set_sensitive(w.get_text().strip().upper() == word))
+        e.connect("activate", lambda w: b.get_sensitive() and d.response(Gtk.ResponseType.OK))
+        area.pack_start(e, False, False, 0)
+        d.show_all()
+        r = d.run()
+        d.destroy()
+        return r == Gtk.ResponseType.OK
+
+    sw_rdp.connect("notify::active", lambda s, _p: later(on_rdp, s))
+    sw_req.connect("notify::active", lambda s, _p: later(on_req, s))
 
     tip = Gtk.Label(xalign=0)
     tip.set_line_wrap(True)

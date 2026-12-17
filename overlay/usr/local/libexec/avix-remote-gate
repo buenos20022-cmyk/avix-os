@@ -8,8 +8,8 @@
 Защита от подбора: 3 попытки за подключение; после 6 неверных подряд удалённый вход
 для этого пользователя закрыт на 15 минут. Неудачи пишутся в системный журнал (auth).
 
-Облачный пароль можно выключить («Удалённый доступ» → «Спрашивать облачный пароль»):
-тогда есть файл /etc/avix/cloud-password-off и шлюз сразу пропускает.
+Облачный пароль можно выключить («Удалённый доступ» → «Спрашивать облачный пароль», нужен текущий):
+тогда в /var/lib/avix/remote/<имя> записано «off», и шлюз сразу пропускает.
 """
 import base64
 import hashlib
@@ -22,7 +22,6 @@ import sys
 import time
 
 STORE = "/var/lib/avix/remote"
-OFF_FLAG = "/etc/avix/cloud-password-off"
 TRIES = 3
 LOCK_AFTER = 6
 LOCK_MINUTES = 15
@@ -205,6 +204,10 @@ def main():
 
 
 if __name__ == "__main__":
-    if os.path.exists(OFF_FLAG):
-        sys.exit(0)
+    try:
+        with open(os.path.join(STORE, USER), encoding="ascii") as f:
+            if f.read().strip() == "off":
+                sys.exit(0)
+    except (OSError, ValueError):
+        pass
     sys.exit(main())
