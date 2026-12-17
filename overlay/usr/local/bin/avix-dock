@@ -122,12 +122,13 @@ start_plank() {
 # Он не опрашивает экран, а ждёт событий X (сменилось активное окно или его состояние) и:
 #  - убирает у окна Plank резерв места (_NET_WM_STRUT*), который Plank ставит в режиме 'none';
 #  - ставит доку «поверх всех», чтобы он выезжал и над окном во весь экран;
-#  - активное окно во весь экран — режим 'intelligent' (док спрятан, ловит мышь только полоской
-#    у самого края), иначе 'none' (док на месте).
+#  - активное окно развёрнуто или во весь экран — режим 'intelligent' (док спрятан, ловит мышь только
+#    полоской у самого края), иначе 'none' (док на месте, окна, дотянутые вниз, уходят под него);
+#  - во весь экран так же верхняя панель: прячется и выезжает у верхнего края (как строка меню macOS).
 WATCH=""
 dock_watch() {
     python3 - 2>>"$LOG" <<'EOF' &
-import select, subprocess
+import select, subprocess, time
 from Xlib import X, display, protocol
 d = display.Display(); root = d.screen().root; A = d.intern_atom
 STATE, ABOVE, FULL = A("_NET_WM_STATE"), A("_NET_WM_STATE_ABOVE"), A("_NET_WM_STATE_FULLSCREEN")
@@ -140,22 +141,49 @@ def prop(w, a):
         return list(p.value) if p else []
     except Exception:
         return []
-def find_dock():   # окно Plank с типом «док»: верхний уровень или на уровень ниже (рамка)
+def find_bars():   # окна с типом «док»: Plank и верхняя панель Xfce (верхний уровень или в рамке)
+    dock, panels = None, []
     for w in root.query_tree().children:
         for c in [w] + list(getattr(w.query_tree(), "children", [])):
             try:
-                if "plank" in [s.lower() for s in (c.get_wm_class() or ())] and DOCK in prop(c, TYPE):
-                    return c
+                if DOCK not in prop(c, TYPE):
+                    continue
+                cls = [s.lower() for s in (c.get_wm_class() or ())]
+                if "plank" in cls:
+                    dock = c
+                elif "xfce4-panel" in cls:
+                    panels.append(c)
             except Exception:
                 pass
+    return dock, panels
 def get_mode():
     return subprocess.run(["gsettings", "get", KEY, "hide-mode"], capture_output=True, text=True).stdout.strip()
-mode, dock, active = get_mode(), None, None
+def panel_ids():
+    out = subprocess.run(["xfconf-query", "-c", "xfce4-panel", "-p", "/panels"], capture_output=True, text=True).stdout
+    return [l.strip() for l in out.splitlines() if l.strip().isdigit()]
+def panels_hide(on):   # верхняя панель во весь экран прячется и выезжает у верхнего края, как строка меню macOS
+    for i in panel_ids():
+        subprocess.run(["xfconf-query", "-c", "xfce4-panel", "-p", "/panels/panel-%s/autohide-behavior" % i,
+                        "-n", "-t", "uint", "-s", "2" if on else "0"])
+        if not on:   # xfce4-panel 4.18 после автоскрытия не возвращает резерв места сам — напоминаем
+            p = "/panels/panel-%s/enable-struts" % i
+            if subprocess.run(["xfconf-query", "-c", "xfce4-panel", "-p", p], capture_output=True,
+                              text=True).stdout.strip() == "true":
+                time.sleep(0.3)
+                subprocess.run(["xfconf-query", "-c", "xfce4-panel", "-p", p, "-s", "false"])
+                subprocess.run(["xfconf-query", "-c", "xfce4-panel", "-p", p, "-s", "true"])
+def make_above(w):
+    if ABOVE not in prop(w, STATE):
+        root.send_event(protocol.event.ClientMessage(window=w, client_type=STATE, data=(32, [1, ABOVE, 0, 1, 0])),
+                        event_mask=X.SubstructureRedirectMask | X.SubstructureNotifyMask)
+MAXV, MAXH = A("_NET_WM_STATE_MAXIMIZED_VERT"), A("_NET_WM_STATE_MAXIMIZED_HORZ")
+mode, dock, panels, active, pfull = get_mode(), None, [], None, False
+panels_hide(False)
 root.change_attributes(event_mask=X.PropertyChangeMask)
 def update():
-    global mode, dock, active
+    global mode, dock, panels, active, pfull
     if dock is None:
-        dock = find_dock()
+        dock, panels = find_bars()
         if dock is not None:
             dock.change_attributes(event_mask=X.PropertyChangeMask)
     a = prop(root, ACTIVE)
@@ -166,19 +194,38 @@ def update():
         except Exception:
             a = None
     active = a
-    full = active is not None and FULL in prop(active, STATE)
-    want = "'intelligent'" if full else "'none'"
-    if want != mode:
-        subprocess.run(["gsettings", "set", KEY, "hide-mode", want]); mode = want
+    st = prop(active, STATE) if active is not None else []
+    full = FULL in st
+    big = full or (MAXV in st and MAXH in st)      # развёрнутое окно — док тоже прячется
+    want = "'intelligent'" if big else "'none'"
+    if want != mode or full != pfull:
+        if want != mode:
+            subprocess.run(["gsettings", "set", KEY, "hide-mode", want]); mode = want
+        if full != pfull:
+            panels_hide(full); pfull = full
+        # спрятанная панель ловит курсор отдельной полоской в 3 точки — новым окном, которое
+        # появляется не сразу; ему тоже нужно «поверх всех», иначе окно во весь экран его закроет
+        for _ in range(8):
+            time.sleep(0.25)
+            panels = find_bars()[1]
+            for p in panels:
+                try:
+                    make_above(p)
+                except Exception:
+                    pass
+            d.flush()
+    for p in panels:
+        try:
+            make_above(p)
+        except Exception:
+            pass
     if dock is not None:
         try:
             for s in STRUTS:
                 v = prop(dock, s)
                 if v and any(v):
                     dock.change_property(s, A("CARDINAL"), 32, [0] * len(v))
-            if ABOVE not in prop(dock, STATE):
-                root.send_event(protocol.event.ClientMessage(window=dock, client_type=STATE, data=(32, [1, ABOVE, 0, 1, 0])),
-                                event_mask=X.SubstructureRedirectMask | X.SubstructureNotifyMask)
+            make_above(dock)
         except Exception:
             dock = None        # окно дока пропало (Plank перезапускается) — найдём заново
     d.flush()
