@@ -158,7 +158,7 @@ class Matrix:
         self.big = h / 20                                  # высота знака ближнего столбца
         fog = c["fog"] / 100
         self.far = self.NEAR + (self.FAR - self.NEAR) * (0.35 + 0.65 * c["depth"] / 100)
-        self.cells, self.atlas, self.zs = [], [], []
+        self.cells, self.atlas, self.zs, self.meteors = [], [], [], {}
         self.lz0, self.lz1 = math.log(self.ZMIN), math.log(self.far)
         for b in range(self.SIZES):           # размеры от самого близкого до самого дальнего
             z = math.exp(self.lz0 + (self.lz1 - self.lz0) * b / (self.SIZES - 1))
@@ -250,40 +250,114 @@ class Matrix:
             head = self._top_row(z, Y0) - r.uniform(0, (h * z / self.big) * 3.0)
         if not first:   # из тумана столбец выходит, когда дождь в нём уже идёт
             head = self._top_row(z, Y0) + r.uniform(0, h * z / self.big + length)
-        return {"z": z, "X": X, "Y0": Y0, "head": head, "speed": speed, "len": length, "rows": rows, "key": None, "ver": 0,
+        return {"z": z, "X": X, "Y0": Y0, "head": head, "speed": speed, "len": length, "rows": rows, "st": None,
                 "g": [r.randrange(len(self.shapes)) for _ in range(rows + length + 2)]}
 
     def _top_row(self, z, Y0):
         """Строка столбца, которая сейчас на верхнем краю экрана."""
         return (-self.size[1] / 2 * z - Y0) / self.big
 
+    EXTRA = 4     # столбец рисуется с запасом на 4 строки вперёд: перерисовка раз в 4 шага головы
+
     def _strip(self, s, b, top):
-        """Столбец целиком — одна готовая картинка. Перерисовывается, только когда голова шагнула на строку,
-        сменился знак или размер; в остальных кадрах её лишь двигают и плавно масштабируют."""
-        key = (b, top, s.get("ver", 0), s["len"])
-        if s.get("key") == key:
-            return s["strip"], s["m"]
-        greens, heads, halo = self.atlas[b]
+        """Зелёный хвост столбца — одна готовая картинка строк [top0-n+1 … top0+EXTRA]. Перерисовывается,
+        только когда голова ушла за запас или сменился размер; в остальных кадрах из неё берут нужный
+        кусок, двигают и масштабируют. Возвращает картинку и номер её первой строки."""
+        n = s["len"]
+        st = s.get("st")
+        if st and st[0] == b and st[1] == n and st[2] <= top <= st[2] + self.EXTRA:
+            return st[3], st[2] - n + 1
+        greens = self.atlas[b][0]
         cell = self.cells[b]
-        m = int(cell * 0.6)                       # поле под ореол головы
-        gw = heads[0].width()
-        pm = QPixmap(gw + 2 * m, s["len"] * cell + 2 * m)
+        gw = greens[0][0].width()
+        pm = QPixmap(gw, (n + self.EXTRA) * cell)
         pm.fill(Qt.GlobalColor.transparent)
         q = QPainter(pm)
-        g, n = s["g"], s["len"]
-        for k in range(n):                        # k = 0 — голова (внизу)
-            row = top - k
-            if row < 0 or row >= len(g):
-                continue
-            y = m + (n - 1 - k) * cell
-            if k == 0:
-                q.drawPixmap(QPointF(m + gw / 2 - cell, y + cell / 2 - cell), halo)
-                q.drawPixmap(QPointF(m, y), heads[g[row]])
-            else:
-                q.drawPixmap(QPointF(m, y), greens[min(5, k * 6 // n)][g[row]])
+        g, first = s["g"], top - n + 1
+        for i in range(n + self.EXTRA):
+            row = first + i
+            if 0 <= row < len(g):
+                q.drawPixmap(QPointF(0, i * cell), greens[self._shade(top - row, n)][g[row]])
         q.end()
-        s["strip"], s["m"], s["key"] = pm, m, key
-        return pm, m
+        s["st"] = (b, n, top, pm)
+        return pm, first
+
+    @staticmethod
+    def _shade(k, n):
+        return min(5, max(0, k) * 6 // n)
+
+    def _set_glyph(self, s, row, gi):
+        """Знак в хвосте сменился — дорисовать его прямо в готовой картинке, без перерисовки столбца."""
+        s["g"][row] = gi
+        st = s.get("st")
+        if not st:
+            return
+        b, n, top0, pm = st
+        i = row - (top0 - n + 1)
+        if not 0 <= i < n + self.EXTRA:
+            return
+        cell = self.cells[b]
+        greens = self.atlas[b][0]
+        q = QPainter(pm)
+        q.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+        q.fillRect(QRect(0, i * cell, pm.width(), cell), Qt.GlobalColor.transparent)
+        q.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+        q.drawPixmap(QPointF(0, i * cell), greens[self._shade(top0 - row, n)][gi])
+        q.end()
+
+    def _head(self, p, s, x, y_base, cf, scale, dt):
+        """Голова-«метеорит»: плавно скользит (не по строкам), знак в ней непрерывно перетекает в следующий,
+        за ней тянется затухающий белый шлейф, который уходит в зелёный хвост."""
+        y = y_base + (s["head"] - 0.7) * cf
+        if y > self.size[1] or y < -cf * 2:
+            return
+        r = self.rnd
+        if "hg" not in s:
+            s["hg"], s["hg2"], s["hp"] = r.randrange(len(self.shapes)), r.randrange(len(self.shapes)), 0.0
+        s["hp"] += dt * 9                         # ~9 перетеканий в секунду
+        if s["hp"] >= 1:
+            s["hg"], s["hg2"], s["hp"] = s["hg2"], r.randrange(len(self.shapes)), s["hp"] % 1
+        b = self._bucket(s["z"])
+        ma, mb = self._meteor(b, s["hg"]), self._meteor(b, s["hg2"])
+        cell = self.cells[b]
+        gw = self.atlas[b][1][0].width()
+        f = s["hp"]
+        w_, h_ = ma.width() * scale, ma.height() * scale
+        tx = x + gw * scale / 2 - w_ / 2             # картинка: шлейф сверху, знак внизу, по центру столбца
+        ty = y + cell * scale - h_ + cell * 0.5 * scale
+        src = QRectF(ma.rect())
+        p.setOpacity(1 - f)                       # знак перетекает: старый гаснет, новый проявляется
+        p.drawPixmap(QRectF(tx, ty, w_, h_), ma, src)
+        p.setOpacity(f)
+        p.drawPixmap(QRectF(tx, ty, w_, h_), mb, src)
+        p.setOpacity(1.0)
+
+    def _meteor(self, b, gi):
+        """Готовая картинка «метеорита» для знака: ореол, затухающий шлейф вверх и белый знак."""
+        key = (b, gi)
+        pm = self.meteors.get(key)
+        if pm is not None:
+            return pm
+        greens, heads, halo = self.atlas[b]
+        cell = self.cells[b]
+        gw = heads[0].width()
+        W = halo.width()
+        H = int(cell * 1.5) + int(cell * 1.4) + cell
+        img = QPixmap(W, H)
+        img.fill(Qt.GlobalColor.transparent)
+        q = QPainter(img)
+        gx = (W - gw) / 2
+        gy = H - cell - int(cell * 0.5)
+        q.drawPixmap(QPointF(W / 2 - halo.width() / 2, gy + cell / 2 - halo.height() / 2), halo)
+        ghosts = ((0.3, 0.5), (0.6, 0.32), (0.95, 0.18), (1.35, 0.08)) if cell >= 8 else ((0.4, 0.4),)
+        for up, op in ghosts:                     # шлейф: размытые копии выше головы
+            q.setOpacity(op)
+            q.drawPixmap(QPointF(gx, gy - up * cell), heads[gi])
+        q.setOpacity(1.0)
+        q.drawPixmap(QPointF(gx, gy), heads[gi])
+        q.end()
+        self.meteors[key] = img
+        return img
 
     def _bucket(self, z):
         b = round((math.log(max(self.ZMIN, min(self.far, z))) - self.lz0) / (self.lz1 - self.lz0) * (self.SIZES - 1))
@@ -316,21 +390,22 @@ class Matrix:
                 s["len"] = r.randint(12, 42)
             g = s["g"]
             top = int(s["head"])
-            if r.random() < 2 * dt:               # знаки на ходу меняются (~2 раза в секунду)
-                i = top - r.randrange(s["len"])
+            if r.random() < 4 * dt:               # знаки в хвосте на ходу меняются (~4 раза в секунду)
+                i = top - 1 - r.randrange(max(1, s["len"] - 1))
                 if 0 <= i < len(g):
-                    g[i] = r.randrange(n_shapes)
-                    s["ver"] = s.get("ver", 0) + 1
+                    self._set_glyph(s, i, r.randrange(n_shapes))
             scale = cell_f / self.cells[self._bucket(z)]
             first = top - s["len"] + 1             # верхний знак хвоста
             y0 = cy + s["Y0"] / z + first * cell_f
             if y0 > h or y0 + s["len"] * cell_f < 0:
                 continue
-            strip, m = self._strip(s, self._bucket(z), top)
-            sx = x - cell_f * 0.4 - m * scale
-            sy = y0 - m * scale
-            p.drawPixmap(QRectF(sx, sy, strip.width() * scale, strip.height() * scale), strip,
-                         QRectF(strip.rect()))
+            strip, srow = self._strip(s, self._bucket(z), top)
+            cell = self.cells[self._bucket(z)]
+            # показываем строки [first … top-1]: голова и будущие строки в картинке не видны
+            src = QRectF(0, (first - srow) * cell, strip.width(), (s["len"] - 1) * cell)
+            p.drawPixmap(QRectF(x - cell_f * 0.4, y0, strip.width() * scale, (s["len"] - 1) * cell_f),
+                         strip, src)
+            self._head(p, s, x - cell_f * 0.4, cy + s["Y0"] / z, cell_f, scale, dt)
         if self.conf["clock"]:
             p.setFont(self.font_clock)
             p.setPen(QColor(225, 225, 225, 235))
