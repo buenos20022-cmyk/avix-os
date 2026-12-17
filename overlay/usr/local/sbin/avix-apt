@@ -4,6 +4,9 @@
 #   avix-apt install ПАКЕТ | remove ПАКЕТ | upgrade
 # Ход работы — строки apt (APT::Status-Fd): dlstatus:…:ПРОЦЕНТ:… (скачивание), pmstatus:ПАКЕТ:ПРОЦЕНТ:… (установка),
 # и свои: avix:stage:lists (обновляю список программ). Менеджер рисует по ним шкалу.
+# Скачанные пакеты (/var/cache/apt/archives) после любого исхода — установилось, не вышло, прервали — удаляются:
+# повторно они не нужны, а место занимают (после одного обновления системы там было 861 МБ).
+# Пароль система спрашивает до запуска помощника: откажутся — ничего и не скачается.
 # Собственные пакеты AVIX (xrdp, xorgxrdp, plank) не трогает; службы после обновления не перезапускает
 # (needrestart только список: перезапуск xrdp закрыл бы все удалённые сеансы).
 set -u
@@ -14,6 +17,8 @@ CORE='^(xfce4|xfwm4|xfdesktop4|xfconf|thunar|plank|libplank|lightdm|xrdp|xorgxrd
 APT=(apt-get -y -q -o APT::Status-Fd=1 -o DPkg::Lock::Timeout=300 -o Dpkg::Use-Pty=0
      -o Dpkg::Options::=--force-confold -o Dpkg::Options::=--force-confdef)
 op=${1:-}; pkg=${2:-}
+trap 'apt-get clean >/dev/null 2>&1' EXIT
+trap 'exit 130' INT TERM HUP     # прервали — всё равно убрать скачанное (через EXIT)
 
 say() { echo "$*" >&2; }
 check_name() {
@@ -36,7 +41,7 @@ install)
     lists
     apt-cache show "$pkg" >/dev/null 2>&1 || { say "Пакета $pkg нет в Ubuntu."; exit 3; }
     echo "avix:stage:install"
-    exec "${APT[@]}" install "$pkg"
+    "${APT[@]}" install "$pkg"
     ;;
 remove)
     check_name
@@ -49,12 +54,12 @@ remove)
     n=$(echo "$gone" | wc -l)
     [ "$n" -le 15 ] || { say "Вместе с $pkg удалилось бы ещё $((n - 1)) пакетов — слишком много, не удаляю."; exit 4; }
     echo "avix:stage:remove"
-    exec "${APT[@]}" remove "$pkg"
+    "${APT[@]}" remove "$pkg"
     ;;
 upgrade)
     lists always
     echo "avix:stage:upgrade"
-    exec "${APT[@]}" --with-new-pkgs upgrade
+    "${APT[@]}" --with-new-pkgs upgrade
     ;;
 *)
     say "avix-apt install ПАКЕТ | remove ПАКЕТ | upgrade"; exit 2 ;;

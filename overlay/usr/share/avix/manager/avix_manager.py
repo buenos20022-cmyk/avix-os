@@ -529,11 +529,8 @@ class Manager(Gtk.ApplicationWindow):
             self.say(f"Поиск не вышел: {r}", "error", 5)
             return
         self.installed, hub = r
-        if hub:
-            self.results.add(self.header("Flathub — ставлю сам, без пароля"))
-            for item in hub:
-                self.results.add(self.row(item))
-            self.results.show_all()
+        # Ubuntu первым (решение владельца 17.12.2026): обычные пакеты для всех, с паролем администратора;
+        # Flathub ниже — свежее, но в песочнице. Поиск по Ubuntu в памяти — доли секунды, ждём его и рисуем оба.
         in_thread(lambda: apt_search(q), lambda a: self.found_apt(a, number, q, hub))
 
     def found_apt(self, apt, number, q, hub):
@@ -545,14 +542,18 @@ class Manager(Gtk.ApplicationWindow):
             self.results.add(self.header("Ubuntu — для всех пользователей, спрошу пароль администратора"))
             for item in apt:
                 self.results.add(self.row(item))
+        if hub:
+            self.results.add(self.header("Flathub — свежие версии, в песочнице; ставлю только вам, без пароля"))
+            for item in hub:
+                self.results.add(self.row(item))
         self.results.show_all()
         if not hub and not apt:
             self.say(f"По «{q}» ничего нет. Попробуйте другое слово или по-английски: «photo», «music».", "curious", 5)
         elif not self.hub.ready:
             self.say(f"Нашёл в Ubuntu: {len(apt)}. Каталог Flathub ещё готовится.", "idea", 4)
         else:
-            self.say(f"Нашёл: Flathub {len(hub)}, Ubuntu {len(apt)}. Программы Flathub ставлю сам одной кнопкой.",
-                     "idea", 4)
+            self.say(f"Нашёл: Ubuntu {len(apt)}, Flathub {len(hub)}. Программы Ubuntu ставлю для всех "
+                     "(спрошу пароль администратора), Flathub — только вам.", "idea", 4)
 
     @staticmethod
     def header(text):
