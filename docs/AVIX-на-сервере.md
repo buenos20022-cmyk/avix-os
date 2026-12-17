@@ -1191,6 +1191,9 @@
           После: oom_score_adj −900 у xray, dockerd, containerd, sshd, Marzban; earlyoom и fail2ban (avix-xrdp, sshd)
           работают; имя, часовой пояс (Москва), os-release, язык системы прежние; новых открытых портов нет.
           Диск: свободно 2,8 ГБ (было 4,6).
-    - [ ] Владелец: пароль administrator, облачный пароль; затем avix-remote-access rdp on (порт 3389 наружу).
+    - [x] Владелец: «Облачный пароль по умолчанию должен быть отключен». На imex: cloud-off для administrator, rdp on —
+          xrdp и sesman active, 3389 слушается, fail2ban avix-xrdp + sshd. Marzban/xray в порядке.
+    - [ ] Владелец задаёт пароль administrator (консоль VDSina: passwd administrator), затем вход по RDP.
+    - [ ] Решить: облачный пароль выключен по умолчанию во всех сборках AVIX (сейчас «unset» требует задать или выключить).
   - Грабли: tools/shot.py был перезаписан снимком (передал $SHOT как путь вывода). Переписан заново (Gdk), с защитой
     от записи поверх себя. Папка ~/.avixchk должна отсутствовать перед hidden-run — свои файлы туда не класть.
