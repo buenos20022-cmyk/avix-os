@@ -92,54 +92,174 @@ class Waves:
             p.restore()
 
 
+CONF = os.path.expanduser("~/.config/avix/screensaver.json")
+MATRIX_DEFAULTS = {"speed": 50, "depth": 65, "fog": 50, "top": True, "clock": True}   # как в видео владельца
+
+
+def matrix_conf():
+    """Настройки «Матрицы» (0…100, как ползунки); нет файла — значения по умолчанию."""
+    c = dict(MATRIX_DEFAULTS)
+    try:
+        import json
+        with open(CONF, encoding="utf-8") as f:
+            c.update({k: v for k, v in json.load(f).get("matrix", {}).items() if k in c})
+    except (OSError, ValueError, AttributeError):
+        pass
+    return c
+
+
+def make_glyphs(rnd, n=44):
+    """Знаки «цифрового дождя» из штрихов: свои, похожие на зеркальные слоговые знаки, + цифры.
+    Каждый — список отрезков в клетке 0…1 (ширина 0,7)."""
+    W = 0.7
+    parts = [
+        [(0, 0.08, W, 0.08)], [(0.05, 0.45, W - 0.05, 0.45)], [(0, 0.92, W, 0.92)],
+        [(W, 0.08, W, 0.92)], [(0, 0.08, 0, 0.6)], [(W * 0.5, 0.08, W * 0.5, 0.92)],
+        [(W, 0.3, 0.05, 0.92)], [(0.1, 0.25, W * 0.5, 0.55)], [(W * 0.5, 0.45, W, 0.92)],
+        [(0, 0.08, W, 0.08), (W, 0.08, W * 0.4, 0.92)], [(0.1, 0.3, 0.3, 0.45), (0.1, 0.6, 0.3, 0.75)],
+        [(W * 0.5, 0.0, W * 0.5, 0.3)], [(0, 0.65, W, 0.65)],
+    ]
+    out = []
+    while len(out) < n:
+        k = rnd.choice((2, 2, 3, 3, 4))
+        g = [seg for part in rnd.sample(parts, k) for seg in part]
+        if g not in out:
+            out.append(g)
+    digits = {  # те же штрихи: цифры как на табло
+        "0": [(0, 0.08, W, 0.08), (W, 0.08, W, 0.92), (W, 0.92, 0, 0.92), (0, 0.92, 0, 0.08)],
+        "1": [(W * 0.5, 0.08, W * 0.5, 0.92), (W * 0.2, 0.25, W * 0.5, 0.08)],
+        "2": [(0, 0.08, W, 0.08), (W, 0.08, W, 0.5), (W, 0.5, 0, 0.5), (0, 0.5, 0, 0.92), (0, 0.92, W, 0.92)],
+        "3": [(0, 0.08, W, 0.08), (W, 0.08, W, 0.92), (0, 0.5, W, 0.5), (0, 0.92, W, 0.92)],
+        "5": [(W, 0.08, 0, 0.08), (0, 0.08, 0, 0.5), (0, 0.5, W, 0.5), (W, 0.5, W, 0.92), (W, 0.92, 0, 0.92)],
+        "7": [(0, 0.08, W, 0.08), (W, 0.08, W * 0.3, 0.92)],
+        "9": [(W, 0.5, 0, 0.5), (0, 0.5, 0, 0.08), (0, 0.08, W, 0.08), (W, 0.08, W, 0.92)],
+    }
+    return out + list(digits.values())
+
+
 class Matrix:
-    """Падающие символы: латиница, кириллица и цифры."""
-    fps = 20
+    """«Цифровой дождь» в объёме, в духе заставки RedPill (свой код): столбцы знаков на разной глубине —
+    дальние мельче и тонут в тумане, у столбца белая светящаяся голова и гаснущий зелёный хвост,
+    знаки на ходу меняются, экран заполняется сверху. Внизу слева — часы.
+    Знаки заранее нарисованы в картинки по 10 размерам и трём цветам: на кадр только копирование."""
+    fps = 24
     scale = 1.0
-    CHARS = "0123456789ABCDEFXZ+-*=<>:АБВГДЕЖЗИКЛМНПРСТУФХЦЧШЭЮЯλΣΩ"
+    SIZES = 10
+    NEAR, FAR = 1.0, 7.0          # глубина ближнего и дальнего столбца
 
-    def __init__(self, seed=None):
+    def __init__(self, seed=None, conf=None):
         self.rnd = random.Random(seed)
-        self.buf = None
+        self.conf = conf or matrix_conf()
+        self.size = None
+        self.last_t = None
+        self.shapes = make_glyphs(random.Random(7))
 
+    # --- подготовка под размер экрана
     def _setup(self, w, h):
-        self.cell = max(12, int(h / 48))
-        self.font = QFont("DejaVu Sans Mono")
-        self.font.setPixelSize(self.cell)
-        self.font.setBold(True)
-        self.cols = w // self.cell + 1
-        self.rows = h // self.cell + 1
-        self.drops = [self.rnd.uniform(-self.rows, 0) for _ in range(self.cols)]
-        self.speed = [self.rnd.uniform(0.35, 1.0) for _ in range(self.cols)]
-        self.last = [None] * self.cols
-        self.buf = QImage(w, h, QImage.Format.Format_RGB32)
-        self.buf.fill(QColor(0, 0, 0))
+        self.size = (w, h)
+        c = self.conf
+        self.big = h / 20                                  # высота знака ближнего столбца
+        fog = c["fog"] / 100
+        self.far = self.NEAR + (self.FAR - self.NEAR) * (0.35 + 0.65 * c["depth"] / 100)
+        self.cells, self.atlas = [], []
+        for b in range(self.SIZES):
+            z = self.NEAR * (self.far / self.NEAR) ** (b / (self.SIZES - 1))
+            cell = max(5, round(self.big / z))
+            # туман: дальние тусклее; без тумана глубину видно только по размеру
+            light = math.exp(-fog * 2.6 * (z - self.NEAR) / (self.far - self.NEAR))
+            self.cells.append(cell)
+            self.atlas.append(self._render(cell, light))
+        n = int(w / (self.big * 0.75) * 4.5 * (0.6 + 0.8 * c["depth"] / 100))
+        self.streams = [self._stream(w, h, first=True) for _ in range(n)]
+        self.font_clock = QFont("Noto Sans")
+        self.font_clock.setPixelSize(max(18, int(h / 22)))
+        self.font_clock.setWeight(QFont.Weight.Light)
+
+    def _render(self, cell, light):
+        """Картинки всех знаков одного размера: [зелёный по яркости 0…5][знак], белая голова, ореол головы."""
+        def one(shape, color, width):
+            pm = QPixmap(int(cell * 0.8) + 2, cell + 2)
+            pm.fill(Qt.GlobalColor.transparent)
+            q = QPainter(pm)
+            q.setRenderHint(QPainter.RenderHint.Antialiasing)
+            q.setPen(QPen(color, width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+            ox = (pm.width() - cell * 0.7) / 2
+            for x1, y1, x2, y2 in shape:     # зеркально, как в фильме
+                q.drawLine(QPointF(ox + (0.7 - x1) * cell, 1 + y1 * cell), QPointF(ox + (0.7 - x2) * cell, 1 + y2 * cell))
+            q.end()
+            return pm
+        width = max(1.0, cell * 0.11)
+        greens = []
+        for k in range(6):                                 # хвост: от яркого к тёмному
+            a = light * (1.0 - k / 6.5)
+            col = QColor(int(30 + 70 * a * (k == 0)), int(255 * a), int(70 * a))
+            greens.append([one(s, col, width) for s in self.shapes])
+        head = QColor(int(225 * light + 20), int(255 * light), int(225 * light + 20))
+        heads = [one(s, head, width * 1.15) for s in self.shapes]
+        halo = QPixmap(cell * 2, cell * 2)
+        halo.fill(Qt.GlobalColor.transparent)
+        q = QPainter(halo)
+        g = QRadialGradient(QPointF(cell, cell), cell * 0.7)
+        g.setColorAt(0, QColor(170, 255, 190, int(60 * light)))
+        g.setColorAt(1, QColor(170, 255, 190, 0))
+        q.fillRect(halo.rect(), g)
+        q.end()
+        return greens, heads, halo
+
+    def _stream(self, w, h, first=False):
+        """Столбец: глубина (номер размера), место по горизонтали, голова, скорость, длина, знаки."""
+        r = self.rnd
+        b = min(self.SIZES - 1, int(r.random() ** 0.8 * self.SIZES))   # дальних больше, как в объёме
+        cell = self.cells[b]
+        rows = int(h / cell) + 2
+        length = r.randint(8, 28)
+        speed = (3 + 9 * self.conf["speed"] / 100) * r.uniform(0.7, 1.3) * (0.45 + 0.55 * cell / self.big)
+        if first and not self.conf["top"]:
+            head = r.uniform(0, rows + length)
+        else:   # сверху: столбцы выходят по очереди, экран заполняется постепенно
+            head = -r.uniform(0, rows * (4.0 if first else 0.8))
+        return {"b": b, "x": r.uniform(-cell, w), "head": head, "speed": speed, "len": length, "rows": rows,
+                "g": [r.randrange(len(self.shapes)) for _ in range(rows + length + 2)]}
 
     def draw(self, p, w, h, t):
-        if self.buf is None or self.buf.width() != w or self.buf.height() != h:
+        if self.size != (w, h):
             self._setup(w, h)
-        q = QPainter(self.buf)
-        q.fillRect(QRect(0, 0, w, h), QColor(0, 0, 0, 28))  # след гаснет
-        q.setFont(self.font)
-        c = self.cell
-        for i in range(self.cols):
-            prev = int(self.drops[i])
-            self.drops[i] += self.speed[i]
-            row = int(self.drops[i])
-            if row != prev and row >= 0:
-                if self.last[i]:
-                    q.setPen(QColor(40, 230, 110))
-                    q.drawText(QRect(i * c, (row - 1) * c, c, c), Qt.AlignmentFlag.AlignCenter, self.last[i])
-                ch = self.rnd.choice(self.CHARS)
-                q.setPen(QColor(215, 255, 225))
-                q.drawText(QRect(i * c, row * c, c, c), Qt.AlignmentFlag.AlignCenter, ch)
-                self.last[i] = ch
-            if row > self.rows and self.rnd.random() > 0.97:
-                self.drops[i] = self.rnd.uniform(-20, 0)
-                self.speed[i] = self.rnd.uniform(0.35, 1.0)
-                self.last[i] = None
-        q.end()
-        p.drawImage(0, 0, self.buf)
+            self.last_t = t
+        dt = min(0.2, max(0.0, t - (self.last_t if self.last_t is not None else t)))
+        self.last_t = t
+        p.fillRect(QRectF(0, 0, w, h), QColor(0, 0, 0))
+        r = self.rnd
+        n_shapes = len(self.shapes)
+        # дальние — первыми, ближние поверх
+        for s in sorted(self.streams, key=lambda s: -s["b"]):
+            s["head"] += s["speed"] * dt
+            if s["head"] - s["len"] > s["rows"]:
+                s.update(self._stream(w, h))
+                continue
+            greens, heads, halo = self.atlas[s["b"]]
+            cell = self.cells[s["b"]]
+            g = s["g"]
+            if r.random() < 0.35:                          # знаки на ходу меняются
+                g[r.randrange(len(g))] = r.randrange(n_shapes)
+            top = int(s["head"])
+            x = s["x"]
+            for k in range(s["len"]):
+                row = top - k
+                if row < 0:
+                    break
+                if row >= s["rows"]:
+                    continue
+                y = row * cell
+                if k == 0:
+                    p.drawPixmap(QPointF(x - cell * 0.6, y - cell * 0.5), halo)
+                    p.drawPixmap(QPointF(x, y), heads[g[row]])
+                else:
+                    shade = min(5, k * 6 // s["len"])
+                    p.drawPixmap(QPointF(x, y), greens[shade][g[row]])
+        if self.conf["clock"]:
+            p.setFont(self.font_clock)
+            p.setPen(QColor(235, 235, 235, 220))
+            p.drawText(QPointF(w * 0.03, h * 0.70), time.strftime("%H:%M"))
 
 
 class Saver(QWidget):
