@@ -21,7 +21,7 @@ from Xlib import X, Xatom, display, error, protocol
 TICK_MS = 150
 HOLD_MS = 300          # сколько держать курсор у края, чтобы сработало (чтобы не мешать играм и видео)
 EDGE = 2               # пикселей от края
-DOCK_ZONE = 140        # пока курсор ниже этой высоты от низа, док остаётся поверх
+DOCK_ZONE = 90         # пока курсор не выше этой высоты от низа (значки дока), док остаётся поверх
 
 d = display.Display()
 root = d.screen().root
@@ -118,7 +118,20 @@ class Edge:
             send_state(w, up, NET_ABOVE)
             if up:
                 w.configure(stack_mode=X.Above)
+        if not up and self.fs_win is not None:
+            self.fs_win.configure(stack_mode=X.Above)
         d.flush()
+
+    def keep_fullscreen_on_top(self, fs):
+        """Док не вызывали, а он оказался над окном во весь экран (например, по нему щёлкнули) —
+        вернуть окно наверх, иначе док закрывает нижнюю полосу видео (качество, субтитры)."""
+        stack = prop(root, NET_STACK)
+        if fs.id not in stack:
+            return
+        pos = stack.index(fs.id)
+        if any(stack.index(w.id) > pos for w in docks() if w.id in stack):
+            fs.configure(stack_mode=X.Above)
+            d.flush()
 
     def tick(self):
         try:
@@ -152,6 +165,8 @@ class Edge:
             self.bottom_since = None
             if self.dock_up and y < bottom - DOCK_ZONE:
                 self.dock(False)
+        if not self.dock_up:
+            self.keep_fullscreen_on_top(fs)
         # верх: кнопка выхода
         if y <= g.y + EDGE:
             self.top_since = self.top_since or now
