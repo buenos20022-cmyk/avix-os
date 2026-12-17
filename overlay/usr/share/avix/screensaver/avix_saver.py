@@ -26,7 +26,7 @@ BIRD = "/usr/share/avix/bird.png"
 
 class Waves:
     """Светящиеся волны в цветах AVIX и плывущая птица-оригами."""
-    fps = 30
+    fps = 24      # владелец 17.12.2026: 30 кадров/с сервер не тянул (выходило 21–22, неровно)
     scale = 0.5
 
     def __init__(self, seed=None):
@@ -66,6 +66,8 @@ class Waves:
                 path.moveTo(x, y) if i == 0 else path.lineTo(x, y)
             c = wv["color"]
             for width, alpha in ((h * 0.045, 18), (h * 0.016, 45), (h * 0.005, 150), (max(1.0, h * 0.0016), 255)):
+                # бледный ореол — без сглаживания краёв: его не видно, а стоило оно больше половины кадра
+                p.setRenderHint(QPainter.RenderHint.Antialiasing, alpha >= 150)
                 col = QColor(c)
                 col.setAlpha(alpha)
                 p.setPen(QPen(col, width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
