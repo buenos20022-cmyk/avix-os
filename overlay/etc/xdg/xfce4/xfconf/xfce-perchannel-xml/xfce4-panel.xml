@@ -47,19 +47,22 @@
       <property name="digital-time-format" type="string" value="%a %d %b  %H:%M"/>
     </property>
     <property name="plugin-9" type="string" value="actions">
-      <property name="appearance" type="uint" value="1"/>
+      <!-- значки «Выйти», «Перезагрузить», «Выключить» прямо на панели (17.12.2026: меню под именем
+           пользователя никто не находил); блокировка, смена пользователя и сон по RDP не нужны -->
+      <property name="appearance" type="uint" value="0"/>
+      <property name="ask-confirmation" type="bool" value="true"/>
       <property name="items" type="array">
-        <value type="string" value="+lock-screen"/>
-        <value type="string" value="+switch-user"/>
-        <value type="string" value="+separator"/>
-        <value type="string" value="+suspend"/>
+        <value type="string" value="-lock-screen"/>
+        <value type="string" value="-switch-user"/>
+        <value type="string" value="-separator"/>
+        <value type="string" value="-suspend"/>
         <value type="string" value="-hibernate"/>
         <value type="string" value="-hybrid-sleep"/>
-        <value type="string" value="+separator"/>
-        <value type="string" value="+shutdown"/>
-        <value type="string" value="+restart"/>
-        <value type="string" value="+separator"/>
+        <value type="string" value="-separator"/>
         <value type="string" value="+logout"/>
+        <value type="string" value="+restart"/>
+        <value type="string" value="+shutdown"/>
+        <value type="string" value="-separator"/>
         <value type="string" value="-logout-dialog"/>
       </property>
     </property>
