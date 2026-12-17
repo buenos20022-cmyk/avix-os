@@ -1179,12 +1179,18 @@ CURRENCIES = {"RUB": "₽", "USD": "$", "EUR": "€", "UAH": "₴", "KZT": "₸"
               "BRL": "R$", "MXN": "MX$", "CLP": "CLP", "THB": "฿", "VND": "₫", "ILS": "₪", "KRW": "₩", "CAD": "CA$"}
 
 
+def flag(code):
+    """Эмодзи-флаг страны валюты: две буквы → два «региональных символа» (рисует Noto Color Emoji)."""
+    cc = code[:2].upper()
+    return "".join(chr(0x1F1E6 + ord(c) - 65) for c in cc) if cc.isalpha() and cc.isascii() else ""
+
+
 class Currency(Widget):
     kind, title, note = "currency", "Валюта", "Курсы на сегодня"
     W, H = 220, 150
     place0 = (0.76, 0.02)
     # mode "in": сколько стоит каждая валюта в основной (USD 90 ₽); "for": сколько каждой дают за 1 основную (за 1 $: RUB 90)
-    defaults = {"base": "RUB", "codes": "USD EUR CNY", "mode": "in"}
+    defaults = {"base": "RUB", "codes": "USD EUR CNY", "mode": "in", "flags": True}
 
     def start(self):
         self.rates = {}
@@ -1224,8 +1230,12 @@ class Currency(Widget):
         note = (f"за 1 {CURRENCIES.get(base, base)} · " if per else "") + self.date
         text(cr, "Курсы валют", 16, rows[0], 14, weight=700, room=self.W - 32 - (96 if per else 56), middle=True)
         text(cr, note, self.W - 16, rows[0], 12, SOFT, "right", room=94 if per else 50, middle=True)
+        flags = self.conf.get("flags", True)
         for code, y in zip(self.codes(), rows[1:]):
-            text(cr, code, 16, y, 15, SOFT, room=58, middle=True)
+            if flags:
+                # у валют первые две буквы — код страны (RUB → RU, EUR → EU): из них эмодзи-флаг
+                text(cr, flag(code), 16, y, 15, role="icon", shadow=False, room=24, middle=True)
+            text(cr, code, 44 if flags else 16, y, 15, SOFT, room=58, middle=True)
             if code in self.rates and base in self.rates:
                 v = self.rates[code] / self.rates[base] if per else self.rates[base] / self.rates[code]
                 s = f"{v:,.0f}" if v >= 10000 else f"{v:,.2f}" if v >= 1 else f"{v:.4f}"
@@ -1233,7 +1243,7 @@ class Currency(Widget):
                 value = s.replace(",", " ").replace(".", ",") + ("" if sign == code else " " + sign)
             else:
                 value = "нет данных" if self.rates else "…"
-            text(cr, value, self.W - 16, y, 15, align="right", room=self.W - 32 - 64, middle=True)
+            text(cr, value, self.W - 16, y, 15, align="right", room=self.W - 32 - (92 if flags else 64), middle=True)
 
     def options(self, _win):
         e = Gtk.Entry(text=" ".join(self.codes()), placeholder_text="коды через пробел: USD EUR CNY, Enter")
@@ -1250,7 +1260,7 @@ class Currency(Widget):
                 ("Как считать", option_combo(self, "mode", [
                     ("in", "Цена валюты в основной: 1 USD = 90 ₽"),
                     ("for", "Сколько валюты за 1 основную: 1 $ = 1 628 ARS")])),
-                ("Валюты в списке", e), ("Источник", src)]
+                ("Валюты в списке", e), ("Флаги стран", option_switch(self, "flags")), ("Источник", src)]
 
 
 class News(Widget):
