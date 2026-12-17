@@ -150,4 +150,4 @@ sysctl -q --system || true
 systemctl enable earlyoom fail2ban
 systemctl restart earlyoom fail2ban
 apt-get clean
-log "ГОТОВО-AVIX-JAMMY. RDP пока выключен: avix-remote-access cloud-set, затем avix-remote-access rdp on"
+log "ГОТОВО-AVIX-JAMMY. RDP пока выключен: avix-remote-access rdp on (облачный пароль по умолчанию выключен)"

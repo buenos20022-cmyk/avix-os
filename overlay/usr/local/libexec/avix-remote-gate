@@ -208,6 +208,8 @@ if __name__ == "__main__":
         with open(os.path.join(STORE, USER), encoding="ascii") as f:
             if f.read().strip() == "off":
                 sys.exit(0)
+    except FileNotFoundError:
+        sys.exit(0)      # облачный пароль не задан — по умолчанию выключен (владелец, 17.12.2026)
     except (OSError, ValueError):
         pass
     sys.exit(main())

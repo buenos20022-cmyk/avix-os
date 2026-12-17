@@ -38,8 +38,9 @@ rdp_state() {
     fi
 }
 
+# Облачный пароль по умолчанию выключен (владелец, 17.12.2026): пока его не задали, его нет — «off».
 cloud_state() {
-    if [ -z "$CALLER" ] || [ ! -s "$STORE/$CALLER" ]; then echo unset
+    if [ -z "$CALLER" ] || [ ! -s "$STORE/$CALLER" ]; then echo off
     elif [ "$(head -c 3 "$STORE/$CALLER")" = off ]; then echo off
     else echo set
     fi
