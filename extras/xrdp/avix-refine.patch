@@ -1,0 +1,372 @@
+--- a/xrdp/xrdp_encoder.h	2026-12-17 05:35:13.927915064 -0600
++++ b/xrdp/xrdp_encoder.h	2026-12-17 05:35:13.930914993 -0600
+@@ -24,6 +24,8 @@
+     char *cdata, int *cdata_bytes,
+     int connection_type, int *flags_ptr);
+ 
++#define AVIX_REFINE_MAX_RECTS 256
++
+ /* for codec mode operations */
+ struct xrdp_encoder
+ {
+@@ -60,6 +62,21 @@
+     xrdp_encoder_h264_create_proc xrdp_encoder_h264_create;
+     xrdp_encoder_h264_delete_proc xrdp_encoder_h264_delete;
+     xrdp_encoder_h264_encode_proc xrdp_encoder_h264_encode;
++    /* AVIX: дорисовка замершего экрана (H.264), см. avix_refine_* в xrdp_encoder.c */
++    struct avix_refine
++    {
++        int pending;      /* сколько проходов дорисовки осталось; 0 — нечего */
++        int due;          /* g_time3(), когда делать следующий проход */
++        int surface_id;
++        int codec_id;
++        int pixel_format;
++        int mon_index;
++        int width;
++        int height;
++        int frame_id;     /* номер последнего настоящего кадра */
++        int num_rects;
++        short rects[AVIX_REFINE_MAX_RECTS * 4]; /* x1, y1, x2, y2 — что менялось */
++    } avix_refine;
+ };
+ 
+ /* cmd_id = 0 */
+--- a/xrdp/xrdp_encoder.c	2026-12-17 05:35:13.924915135 -0600
++++ b/xrdp/xrdp_encoder.c	2026-12-17 05:35:13.930914993 -0600
+@@ -785,6 +785,216 @@
+ }
+ 
+ /*****************************************************************************/
++/* AVIX: дорисовка замершего экрана.
++ *
++ * Картинка идёт в H.264 с пределом скорости (gfx.toml, vbv_*). Когда меняется
++ * много сразу (выход из полного экрана, новое окно), кадр не помещается в
++ * предел и приходит грубым — «квадратами». Windows в таком случае потом
++ * дорисовывает картинку (прогрессивный кодек). xrdp — нет: экран замер, новых
++ * кадров нет, и квадраты висят до следующей перерисовки этого места.
++ *
++ * Здесь то же, что у Windows. Запоминаем прямоугольники, которые недавно шли
++ * в H.264. Когда 150 мс нет новых кадров, поток кодировщика сам кодирует тот
++ * же кадр ещё раз: x264 хранит весь кадр у себя, и повторный кадр с тем же
++ * изображением добавляет точности (в пределах той же скорости). Клиенту идёт
++ * обычный кадр GFX (StartFrame, WireToSurface1 только с этими
++ * прямоугольниками, EndFrame) с номером последнего настоящего кадра, так что
++ * учёт кадров xrdp/xorgxrdp не меняется. До AVIX_REFINE_PASSES раз через
++ * 100 мс или пока кадр не станет крошечным (дорисовывать больше нечего).
++ * Любая другая команда на поверхность (заливка, копирование, другой кодек)
++ * отменяет дорисовку: поверхность у клиента может уже не совпадать с H.264. */
++#define AVIX_REFINE_DELAY_MS   150
++#define AVIX_REFINE_PERIOD_MS  100
++#define AVIX_REFINE_PASSES     8
++#define AVIX_REFINE_DONE_BYTES 512
++
++static void
++avix_refine_cancel(struct xrdp_encoder *self)
++{
++    self->avix_refine.pending = 0;
++    self->avix_refine.num_rects = 0;
++}
++
++/* кадр H.264 закодирован: запомнить, что в нём менялось */
++static void
++avix_refine_note(struct xrdp_encoder *self, int surface_id, int codec_id,
++                 int pixel_format, int mon_index, int width, int height,
++                 const struct xrdp_egfx_rect *rects, int num_rects)
++{
++    struct avix_refine *r = &(self->avix_refine);
++    int i;
++    int j;
++
++    if (r->pending > 0 &&
++            (r->surface_id != surface_id || r->mon_index != mon_index ||
++             r->width != width || r->height != height))
++    {
++        avix_refine_cancel(self);
++    }
++    r->surface_id = surface_id;
++    r->codec_id = codec_id;
++    r->pixel_format = pixel_format;
++    r->mon_index = mon_index;
++    r->width = width;
++    r->height = height;
++    for (i = 0; i < num_rects; i++)
++    {
++        for (j = 0; j < r->num_rects; j++)
++        {
++            if (r->rects[j * 4 + 0] == rects[i].x1 &&
++                    r->rects[j * 4 + 1] == rects[i].y1 &&
++                    r->rects[j * 4 + 2] == rects[i].x2 &&
++                    r->rects[j * 4 + 3] == rects[i].y2)
++            {
++                break;
++            }
++        }
++        if (j < r->num_rects)
++        {
++            continue; /* уже есть */
++        }
++        if (r->num_rects >= AVIX_REFINE_MAX_RECTS)
++        {
++            /* слишком дробно: весь экран как один прямоугольник */
++            r->num_rects = 1;
++            r->rects[0] = 0;
++            r->rects[1] = 0;
++            r->rects[2] = width;
++            r->rects[3] = height;
++            break;
++        }
++        r->rects[r->num_rects * 4 + 0] = rects[i].x1;
++        r->rects[r->num_rects * 4 + 1] = rects[i].y1;
++        r->rects[r->num_rects * 4 + 2] = rects[i].x2;
++        r->rects[r->num_rects * 4 + 3] = rects[i].y2;
++        r->num_rects++;
++    }
++    r->pending = AVIX_REFINE_PASSES;
++    r->due = g_time3() + AVIX_REFINE_DELAY_MS;
++}
++
++/* один проход дорисовки; вызывается потоком кодировщика, когда он свободен */
++static void
++avix_refine_pass(struct xrdp_encoder *self)
++{
++    struct avix_refine *r = &(self->avix_refine);
++    struct xrdp_egfx_bulk *bulk;
++    struct xrdp_egfx_rect dst_rect;
++    struct xrdp_egfx_rect *d_rects;
++    struct stream ls;
++    struct stream *s = &ls;
++    struct stream *out[3];
++    XRDP_ENC_DATA *enc;
++    void *handle;
++    int bitmap_data_length;
++    int i;
++    int error;
++    int last;
++
++    handle = self->codec_handle_h264_gfx[r->mon_index & 0xF];
++    if (handle == NULL || r->num_rects < 1 || self->mm->egfx == NULL)
++    {
++        avix_refine_cancel(self);
++        return;
++    }
++    bulk = self->mm->egfx->bulk;
++    d_rects = g_new0(struct xrdp_egfx_rect, r->num_rects);
++    g_memset(s, 0, sizeof(struct stream));
++    s->size = self->max_compressed_bytes;
++    s->data = g_new(char, s->size);
++    if (d_rects == NULL || s->data == NULL)
++    {
++        g_free(d_rects);
++        g_free(s->data);
++        avix_refine_cancel(self);
++        return;
++    }
++    s->p = s->data;
++    for (i = 0; i < r->num_rects; i++)
++    {
++        d_rects[i].x1 = r->rects[i * 4 + 0];
++        d_rects[i].y1 = r->rects[i * 4 + 1];
++        d_rects[i].x2 = r->rects[i * 4 + 2];
++        d_rects[i].y2 = r->rects[i * 4 + 3];
++    }
++    dst_rect.x1 = 0;
++    dst_rect.y1 = 0;
++    dst_rect.x2 = r->width;
++    dst_rect.y2 = r->height;
++    error = out_RFX_AVC420_METABLOCK(&dst_rect, s, d_rects, r->num_rects);
++    g_free(d_rects);
++    if (error != 0)
++    {
++        g_free(s->data);
++        avix_refine_cancel(self);
++        return;
++    }
++    bitmap_data_length = s_rem_out(s);
++    /* тот же кадр ещё раз: новых прямоугольников нет, x264 берёт свой */
++    error = self->xrdp_encoder_h264_encode(
++                handle, 0, 0, 0, r->width, r->height, r->width, r->height, 0,
++                (const char *) r, NULL, 0, s->p, &bitmap_data_length,
++                self->mm->wm->client_info->mcs_connection_type, NULL);
++    if (error != 0)
++    {
++        g_free(s->data);
++        avix_refine_cancel(self);
++        return;
++    }
++    xstream_seek(s, bitmap_data_length);
++    s_mark_end(s);
++    r->pending--;
++    if (bitmap_data_length < AVIX_REFINE_DONE_BYTES)
++    {
++        r->pending = 0; /* дорисовывать больше нечего */
++    }
++    LOG(LOG_LEVEL_DEBUG, "avix_refine_pass: %d bytes, %d rects, left %d",
++        bitmap_data_length, r->num_rects, r->pending);
++    out[0] = xrdp_egfx_frame_start(bulk, r->frame_id, 0);
++    out[1] = xrdp_egfx_wire_to_surface1(bulk, r->surface_id, r->codec_id,
++                                        r->pixel_format, &dst_rect, s->data,
++                                        (int) (s->end - s->data));
++    out[2] = xrdp_egfx_frame_end(bulk, r->frame_id);
++    g_free(s->data);
++    if (r->pending == 0)
++    {
++        r->num_rects = 0;
++    }
++    else
++    {
++        r->due = g_time3() + AVIX_REFINE_PERIOD_MS;
++    }
++    enc = g_new0(XRDP_ENC_DATA, 1);
++    if (enc == NULL || out[0] == NULL || out[1] == NULL || out[2] == NULL)
++    {
++        for (i = 0; i < 3; i++)
++        {
++            if (out[i] != NULL)
++            {
++                free_stream(out[i]);
++            }
++        }
++        g_free(enc);
++        return;
++    }
++    /* освобождает главный поток вместе с последним сообщением */
++    ENC_SET_BIT(enc->flags, ENC_FLAGS_GFX_BIT);
++    enc->u.gfx.cmd = g_new0(char, 8);
++    for (i = 0; i < 3; i++)
++    {
++        last = (i == 2);
++        /* номер кадра главному потоку не сообщаем: это не новый кадр xorgxrdp */
++        if (gfx_send_done(self, enc, (int) (out[i]->end - out[i]->data), 0,
++                          out[i]->data, 0, 0, last) != 0)
++        {
++            free_stream(out[i]);
++            continue;
++        }
++        g_free(out[i]); /* данные теперь у главного потока */
++    }
++}
++
++/*****************************************************************************/
+ static struct stream *
+ gfx_wiretosurface1(struct xrdp_encoder *self,
+                    struct xrdp_egfx_bulk *bulk, struct stream *in_s,
+@@ -937,11 +1147,13 @@
+     }
+ 
+     g_free(c_rects);
+-    g_free(d_rects);
+ 
+     if (ENC_IS_BIT_SET(flags, 0))
+     {
+         /* already compressed */
++        avix_refine_cancel(self);
++        g_free(d_rects);
++        d_rects = NULL;
+         out_uint8a(s, enc_gfx_cmd->data, enc_gfx_cmd->data_bytes);
+     }
+     else
+@@ -951,6 +1163,7 @@
+         {
+             g_free(s->data);
+             g_free(crects);
++            g_free(d_rects);
+             return NULL;
+         }
+         bitmap_data_length = s_rem_out(s);
+@@ -962,6 +1175,7 @@
+             {
+                 g_free(s->data);
+                 g_free(crects);
++                g_free(d_rects);
+                 return NULL;
+             }
+         }
+@@ -976,13 +1190,17 @@
+         if (error == 0)
+         {
+             xstream_seek(s, bitmap_data_length);
++            avix_refine_note(self, surface_id, codec_id, pixel_format,
++                             mon_index, width, height, d_rects, num_rects_d);
+         }
+         else
+         {
+             g_free(s->data);
+             g_free(crects);
++            g_free(d_rects);
+             return NULL;
+         }
++        g_free(d_rects);
+     }
+     s_mark_end(s);
+     bitmap_data_length = (int) (s->end - s->data);
+@@ -1425,18 +1643,23 @@
+                 s = gfx_wiretosurface1(self, bulk, &in_s, enc);
+                 break;
+             case XR_RDPGFX_CMDID_WIRETOSURFACE_2:       /* 0x0002 */
++                avix_refine_cancel(self);
+                 s = gfx_wiretosurface2(self, bulk, &in_s, enc);
+                 break;
+             case XR_RDPGFX_CMDID_SOLIDFILL:             /* 0x0004 */
++                avix_refine_cancel(self);
+                 s = gfx_solidfill(self, bulk, &in_s);
+                 break;
+             case XR_RDPGFX_CMDID_SURFACETOSURFACE:      /* 0x0005 */
++                avix_refine_cancel(self);
+                 s = gfx_surfacetosurface(self, bulk, &in_s);
+                 break;
+             case XR_RDPGFX_CMDID_CREATESURFACE:         /* 0x0009 */
++                avix_refine_cancel(self);
+                 s = gfx_createsurface(self, bulk, &in_s);
+                 break;
+             case XR_RDPGFX_CMDID_DELETESURFACE:         /* 0x000A */
++                avix_refine_cancel(self);
+                 s = gfx_deletesurface(self, bulk, &in_s);
+                 break;
+             case XR_RDPGFX_CMDID_STARTFRAME:            /* 0x000B */
+@@ -1445,8 +1668,17 @@
+             case XR_RDPGFX_CMDID_ENDFRAME:              /* 0x000C */
+                 s = gfx_endframe(self, bulk, &in_s, &frame_id);
+                 got_frame_id = 1;
++                /* дорисовка — с номером последнего настоящего кадра и не
++                   раньше, чем через AVIX_REFINE_DELAY_MS тишины */
++                self->avix_refine.frame_id = frame_id;
++                if (self->avix_refine.pending > 0)
++                {
++                    self->avix_refine.pending = AVIX_REFINE_PASSES;
++                    self->avix_refine.due = g_time3() + AVIX_REFINE_DELAY_MS;
++                }
+                 break;
+             case XR_RDPGFX_CMDID_RESETGRAPHICS:         /* 0x000E */
++                avix_refine_cancel(self);
+                 s = gfx_resetgraphics(self, bulk, &in_s);
+                 break;
+             case XR_RDPGFX_CMDID_MAPSURFACETOOUTPUT:    /* 0x000F */
+@@ -1521,6 +1753,15 @@
+     while (cont)
+     {
+         timeout = -1;
++        if (self->avix_refine.pending > 0)
++        {
++            /* ждать новых кадров не дольше, чем до дорисовки */
++            timeout = self->avix_refine.due - g_time3();
++            if (timeout < 0)
++            {
++                timeout = 0;
++            }
++        }
+         robjs_count = 0;
+         wobjs_count = 0;
+         robjs[robjs_count++] = term_obj;
+@@ -1564,6 +1805,12 @@
+                 tc_mutex_unlock(mutex);
+             }
+         }
++        else if (self->avix_refine.pending > 0 &&
++                 self->avix_refine.due - g_time3() <= 0)
++        {
++            /* экран замер: дорисовать картинку */
++            avix_refine_pass(self);
++        }
+ 
+     } /* end while (cont) */
+     g_set_wait_obj(self->xrdp_encoder_term_done);

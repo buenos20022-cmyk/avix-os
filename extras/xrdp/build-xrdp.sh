@@ -15,6 +15,7 @@ patch -d xrdp-0.10.7 -p1 --forward < avix-clipboard.patch
 patch -d xrdp-0.10.7 -p1 --forward < avix-camera.patch
 patch -d xrdp-0.10.7 -p1 --forward < avix-audio.patch
 patch -d xrdp-0.10.7 -p1 --forward < avix-unicode.patch
+patch -d xrdp-0.10.7 -p1 --forward < avix-refine.patch
 cd xrdp-0.10.7
 ./bootstrap >/tmp/bs.log 2>&1 || { tail -20 /tmp/bs.log; exit 1; }
 ./configure --prefix=/usr --sysconfdir=/etc --localstatedir=/var --libdir=/usr/lib/x86_64-linux-gnu \
