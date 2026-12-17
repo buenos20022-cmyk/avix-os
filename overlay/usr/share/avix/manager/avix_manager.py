@@ -267,20 +267,158 @@ def apt_list():
         return APT["rows"]
 
 
-def apt_search(q, limit=25):
-    words = q.lower().split()
-    rows = [(n, s) for n, s, t in apt_list() if all(w in t for w in words)]
-    ql = q.lower()
-    rows.sort(key=lambda r: (r[0] != ql, not r[0].startswith(ql), ql not in r[0], len(r[0])))
-    rows = rows[:limit]
+def dpkg_state(names):
+    """{пакет: установлен ли}."""
     state = {}
-    if rows:
-        _c, out, _e = run(["dpkg-query", "-W", "-f", "${Package}\t${db:Status-Abbrev}\n"] + [r[0] for r in rows])
+    if names:
+        _c, out, _e = run(["dpkg-query", "-W", "-f", "${Package}\t${db:Status-Abbrev}\n"] + list(names))
         for line in out.splitlines():
             p, _, st = line.partition("\t")
             state[p] = st.startswith("ii")
+    return state
+
+
+def apt_search(q, limit=25, skip=()):
+    words = q.lower().split()
+    rows = [(n, s) for n, s, t in apt_list() if n not in skip and all(w in t for w in words)]
+    ql = q.lower()
+    rows.sort(key=lambda r: (r[0] != ql, not r[0].startswith(ql), ql not in r[0], len(r[0])))
+    rows = rows[:limit]
+    state = dpkg_state(r[0] for r in rows)
     return [{"src": "apt", "id": n, "name": n, "summary": s, "installed": "system" if state.get(n) else None}
             for n, s in rows]
+
+
+# Программы Ubuntu (не библиотеки и не дополнения) — из каталога AppStream, который apt кладёт в /var/lib/app-info:
+# название и описание (по-русски, если есть), ключевые слова, значок 64x64. Разбор ~90 тыс. строк YAML — пара
+# секунд, поэтому один раз: итог в ~/.cache/avix-manager/ubuntu-apps.json, пока каталог не обновится.
+APPINFO = "/var/lib/app-info"
+UBU = {"rows": None}
+UBU_LOCK = threading.Lock()
+
+
+def parse_dep11(path, out):
+    origin, doc, key, sub = "", {}, None, None
+
+    def flush():
+        pkg = doc.get("pkg")
+        if doc.get("type") != "desktop-application" or not pkg:
+            return
+        names, sums = doc.get("Name", {}), doc.get("Summary", {})
+        icon = None
+        for name in doc.get("icons", []):
+            for size in ("64x64", "48x48", "128x128"):
+                f = os.path.join(APPINFO, "icons", origin, size, name)
+                if os.path.isfile(f):
+                    icon = f
+                    break
+            if icon:
+                break
+        old = out.get(pkg)
+        if old and old["icon"] and not icon:      # у пакета несколько программ — оставляем ту, что со значком
+            return
+        name = names.get("ru") or names.get("C") or pkg
+        summary = sums.get("ru") or sums.get("C") or ""
+        text = " ".join([pkg, *names.values(), *sums.values(), *doc.get("kw", [])]).lower()
+        out[pkg] = {"pkg": pkg, "name": name, "summary": summary, "icon": icon, "text": text}
+
+    def value(v):
+        v = v.strip()
+        if v in (">-", ">", "|", "|-"):
+            return ""
+        if len(v) > 1 and v[0] == v[-1] and v[0] in "'\"":
+            v = v[1:-1].replace("''", "'")
+        return v
+
+    with gzip.open(path, "rt", encoding="utf-8", errors="replace") as f:
+        for line in f:
+            line = line.rstrip("\n")
+            if line == "---":
+                flush()
+                doc, key, sub = {}, None, None
+                continue
+            if line and line[0] not in " -":
+                key, _, v = line.partition(":")
+                sub = None
+                v = v.strip()
+                if key == "Origin":
+                    origin = v
+                elif key == "Type":
+                    doc["type"] = v
+                elif key == "Package":
+                    doc["pkg"] = v
+                continue
+            st = line.strip()
+            if key in ("Name", "Summary") and line.startswith("  ") and not line.startswith("   "):
+                lang, _, v = st.partition(":")
+                if lang in ("C", "ru"):
+                    v = value(v)
+                    if v:
+                        doc.setdefault(key, {})[lang] = v
+            elif key == "Keywords":
+                if not st.startswith("-") and st.endswith(":"):
+                    sub = st[:-1]
+                elif st.startswith("- ") and sub in ("C", "ru"):
+                    doc.setdefault("kw", []).append(value(st[2:]))
+            elif key == "Icon":
+                if not st.startswith("-") and st.endswith(":") and not st.startswith("name"):
+                    sub = st[:-1]
+                elif sub == "cached" and st.startswith("- name:"):
+                    doc.setdefault("icons", []).append(value(st[7:]))
+    flush()
+
+
+def ubuntu_apps():
+    with UBU_LOCK:
+        if UBU["rows"] is not None:
+            return UBU["rows"]
+        files = sorted(glob.glob(os.path.join(APPINFO, "yaml", "*.yml.gz")))
+        stamp = max((os.path.getmtime(f) for f in files), default=0)
+        cache = os.path.join(CACHE, "ubuntu-apps.json")
+        try:
+            with open(cache, encoding="utf-8") as f:
+                data = json.load(f)
+            if data.get("stamp") == stamp and data.get("files") == len(files):
+                UBU["rows"] = data["rows"]
+                return UBU["rows"]
+        except (OSError, ValueError):
+            pass
+        out = {}
+        # сначала основной выпуск, потом security/backports: более новые записи заменяют старые
+        for f in sorted(files, key=lambda f: ("security" in f or "backports" in f, f)):
+            try:
+                parse_dep11(f, out)
+            except (OSError, EOFError):
+                pass
+        rows = sorted(out.values(), key=lambda a: a["name"].lower())
+        try:
+            os.makedirs(CACHE, exist_ok=True)
+            tmp = cache + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"stamp": stamp, "files": len(files), "rows": rows}, f, ensure_ascii=False)
+            os.replace(tmp, cache)
+        except OSError:
+            pass
+        UBU["rows"] = rows
+        return rows
+
+
+def ubuntu_app_search(q, limit=20):
+    words = q.lower().split()
+    ql = q.lower()
+    rows = [a for a in ubuntu_apps() if all(w in a["text"] for w in words)]
+    rows.sort(key=lambda a: (a["name"].lower() != ql and a["pkg"] != ql, not a["name"].lower().startswith(ql),
+                             ql not in a["name"].lower() and ql not in a["pkg"], a["icon"] is None, len(a["name"])))
+    rows = rows[:limit]
+    state = dpkg_state(a["pkg"] for a in rows)
+    return [{"src": "apt", "id": a["pkg"], "name": a["name"], "summary": a["summary"], "icon": a["icon"],
+             "installed": "system" if state.get(a["pkg"]) else None} for a in rows]
+
+
+def ubuntu_search(q):
+    """(программы Ubuntu со значками, прочие пакеты Ubuntu)."""
+    apps = ubuntu_app_search(q)
+    return apps, apt_search(q, 15, {a["id"] for a in apps})
 
 
 def desktop_apps():
@@ -467,6 +605,7 @@ class Manager(Gtk.ApplicationWindow):
         self.vix.working(True, "rush")
         in_thread(lambda: self.hub.prepare(lambda t: later(self.say, t, "rush")), self.hub_ready)
         in_thread(apt_list)
+        in_thread(ubuntu_apps)
 
     # --- Викс говорит
     def say(self, text, pose=None, hold=None):
@@ -538,22 +677,26 @@ class Manager(Gtk.ApplicationWindow):
         self.installed, hub = r
         # Ubuntu первым (решение владельца 17.12.2026): обычные пакеты для всех, с паролем администратора;
         # Flathub ниже — свежее, но в песочнице. Поиск по Ubuntu в памяти — доли секунды, ждём его и рисуем оба.
-        in_thread(lambda: apt_search(q), lambda a: self.found_apt(a, number, q, hub))
+        in_thread(lambda: ubuntu_search(q), lambda a: self.found_apt(a, number, q, hub))
 
     def found_apt(self, apt, number, q, hub):
         if number != self.query_no:         # уже ищут другое
             return
-        if isinstance(apt, Exception):
-            apt = []
-        if apt:
+        apps, apt = ([], []) if isinstance(apt, Exception) else apt
+        if apps:
             self.results.add(self.header("Ubuntu — для всех пользователей, спрошу пароль администратора"))
-            for item in apt:
+            for item in apps:
                 self.results.add(self.row(item))
         if hub:
             self.results.add(self.header("Flathub — свежие версии, в песочнице; ставлю только вам, без пароля"))
             for item in hub:
                 self.results.add(self.row(item))
+        if apt:          # библиотеки, дополнения, программы без ярлыка — ниже всех
+            self.results.add(self.header("Другие пакеты Ubuntu — дополнения, библиотеки, программы для терминала"))
+            for item in apt:
+                self.results.add(self.row(item))
         self.results.show_all()
+        apt = apps + apt
         if not hub and not apt:
             self.say(f"По «{q}» ничего нет. Попробуйте другое слово или по-английски: «photo», «music».", "curious", 5)
         elif not self.hub.ready:
