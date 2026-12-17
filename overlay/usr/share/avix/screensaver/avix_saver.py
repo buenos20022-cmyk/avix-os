@@ -425,6 +425,9 @@ class Saver(QWidget):
         self.setCursor(Qt.CursorShape.BlankCursor)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.update)
+        # точный таймер: обычный (CoarseTimer, ±5 %) иногда пропускал кадры — пауза до 155 мс вместо 41,
+        # «рывки» заставки (замер 17.12.2026: с точным худший промежуток 53 мс)
+        self.timer.setTimerType(Qt.TimerType.PreciseTimer)
         self.timer.start(int(1000 / scene.fps))
         self.stats = os.environ.get("AVIX_SAVER_STATS")      # для проверки: сколько кадров/с выходит
         self.frames, self.t_stat = 0, time.monotonic()
