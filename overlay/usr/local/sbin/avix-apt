@@ -1,0 +1,61 @@
+#!/bin/bash
+# AVIX: программы Ubuntu из «Менеджера приложений» — установить, удалить, обновить все.
+# Запускается через pkexec (правило org.avix.apt: пароль администратора, на 5 минут запоминается).
+#   avix-apt install ПАКЕТ | remove ПАКЕТ | upgrade
+# Ход работы — строки apt (APT::Status-Fd): dlstatus:…:ПРОЦЕНТ:… (скачивание), pmstatus:ПАКЕТ:ПРОЦЕНТ:… (установка),
+# и свои: avix:stage:lists (обновляю список программ). Менеджер рисует по ним шкалу.
+# Собственные пакеты AVIX (xrdp, xorgxrdp, plank) не трогает; службы после обновления не перезапускает
+# (needrestart только список: перезапуск xrdp закрыл бы все удалённые сеансы).
+set -u
+export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l LC_ALL=C.UTF-8 PATH=/usr/sbin:/usr/bin:/sbin:/bin
+OWN='^(xrdp|xorgxrdp|plank|libplank1|libplank-common)$'
+# без этого удаление разберёт рабочий стол: такие пакеты удалять отсюда нельзя
+CORE='^(xfce4|xfwm4|xfdesktop4|xfconf|thunar|plank|libplank|lightdm|xrdp|xorgxrdp|xserver|xorg|ubuntu-|pipewire|pulseaudio|network-manager|policykit|polkit|pkexec|gnome-keyring|dbus|systemd|sudo|apt|dpkg|python3|libgtk|gtk|flatpak|openssh|avix)'
+APT=(apt-get -y -q -o APT::Status-Fd=1 -o DPkg::Lock::Timeout=300 -o Dpkg::Use-Pty=0
+     -o Dpkg::Options::=--force-confold -o Dpkg::Options::=--force-confdef)
+op=${1:-}; pkg=${2:-}
+
+say() { echo "$*" >&2; }
+check_name() {
+    [[ "$pkg" =~ ^[a-z0-9][a-z0-9+.-]+$ ]] || { say "Неверное имя пакета: «$pkg»."; exit 2; }
+    [[ "$pkg" =~ $OWN ]] && { say "$pkg — собственная сборка AVIX, её отсюда не меняют."; exit 2; }
+    return 0
+}
+lists() {   # список программ старше суток (или просят всегда) — обновить
+    local t
+    t=$(stat -c %Y /var/lib/apt/lists/*_InRelease 2>/dev/null | sort -n | tail -1)
+    if [ "${1:-}" = always ] || [ -z "$t" ] || [ $(( $(date +%s) - t )) -gt 86400 ]; then
+        echo "avix:stage:lists"
+        apt-get -q -o DPkg::Lock::Timeout=300 update >/dev/null 2>&1 || say "Список программ обновить не удалось, беру прежний."
+    fi
+}
+
+case "$op" in
+install)
+    check_name
+    lists
+    apt-cache show "$pkg" >/dev/null 2>&1 || { say "Пакета $pkg нет в Ubuntu."; exit 3; }
+    echo "avix:stage:install"
+    exec "${APT[@]}" install "$pkg"
+    ;;
+remove)
+    check_name
+    dpkg-query -W -f '${Status}' "$pkg" 2>/dev/null | grep -q ' installed$' || { say "$pkg не установлен."; exit 3; }
+    sim=$(apt-get -s remove "$pkg" 2>&1)
+    gone=$(echo "$sim" | awk '/^Remv /{print $2}')
+    [ -n "$gone" ] || { say "Удалить $pkg нельзя: $(echo "$sim" | grep -E '^(E|W):' | tail -1)"; exit 4; }
+    bad=$(echo "$gone" | grep -E "$CORE|$OWN" | head -3 | tr '\n' ' ')
+    [ -z "$bad" ] || { say "Вместе с $pkg удалились бы части системы ($bad) — не удаляю."; exit 4; }
+    n=$(echo "$gone" | wc -l)
+    [ "$n" -le 15 ] || { say "Вместе с $pkg удалилось бы ещё $((n - 1)) пакетов — слишком много, не удаляю."; exit 4; }
+    echo "avix:stage:remove"
+    exec "${APT[@]}" remove "$pkg"
+    ;;
+upgrade)
+    lists always
+    echo "avix:stage:upgrade"
+    exec "${APT[@]}" --with-new-pkgs upgrade
+    ;;
+*)
+    say "avix-apt install ПАКЕТ | remove ПАКЕТ | upgrade"; exit 2 ;;
+esac

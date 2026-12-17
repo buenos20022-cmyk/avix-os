@@ -4,9 +4,9 @@
 Без пароля администратора, в папке пользователя:
   • Flathub — поиск, установка (`flatpak install --user`), удаление, обновление;
   • AppImage — «Добавить AppImage…»: файл кладётся в ~/Applications, ярлык — в меню.
-Системное (нужен пароль) — только готовая команда с кнопкой «Скопировать»:
-  • программы Ubuntu (apt) — поиск, установка, удаление, обновление;
-  • Flatpak, поставленные для всех пользователей.
+С паролем администратора (окно системы, правило polkit org.avix.apt, помощник /usr/local/sbin/avix-apt):
+  • программы Ubuntu (apt) — поиск, установка, удаление, обновление всех; ставятся для всех пользователей.
+Только готовая команда с кнопкой «Скопировать»: Flatpak, поставленные для всех пользователей.
 
 Каталог Flathub: `flatpak search` отвечает ~12 с (каждый раз читает каталог 53 МБ), поэтому каталог
 разбирается сам раз в сутки (~1,5 с) в ~/.cache/avix-manager/flathub.json, поиск по нему мгновенный.
@@ -57,6 +57,23 @@ C = dict(os.environ, LC_ALL="C.UTF-8", LANG="C.UTF-8")      # вывод про�
 # части оболочки: удалять их командой из Менеджера опасно, кнопки нет
 CORE = re.compile(r"^(xfce4|xfwm4|xfdesktop4|xfconf|thunar|plank|libplank|lightdm|xrdp|xorgxrdp|xserver|ubuntu-|"
                   r"pipewire|pulseaudio|network-manager|policykit|gnome-keyring|dbus|systemd|python3|libgtk|gtk|avix)")
+
+
+APT_HELPER = "/usr/local/sbin/avix-apt"
+
+
+def package_app(pkg):
+    """Ярлык программы из пакета Ubuntu (для кнопки «Открыть»), если он есть."""
+    _c, out, _e = run(["dpkg-query", "-L", pkg], 20)
+    for f in out.splitlines():
+        if f.startswith("/usr/share/applications/") and f.endswith(".desktop"):
+            try:
+                app = Gio.DesktopAppInfo.new_from_filename(f)
+                if app and app.should_show():
+                    return app
+            except TypeError:
+                pass
+    return None
 
 
 def run(cmd, timeout=600):
@@ -525,7 +542,7 @@ class Manager(Gtk.ApplicationWindow):
         if isinstance(apt, Exception):
             apt = []
         if apt:
-            self.results.add(self.header("Ubuntu — нужен пароль администратора, дам команду"))
+            self.results.add(self.header("Ubuntu — для всех пользователей, спрошу пароль администратора"))
             for item in apt:
                 self.results.add(self.row(item))
         self.results.show_all()
@@ -613,10 +630,11 @@ class Manager(Gtk.ApplicationWindow):
                     lab.get_style_context().add_class("src")
                     r.buttons.pack_start(lab, False, False, 0)
                 else:
-                    add("Как удалить", lambda *_a: self.command(r, f"sudo apt remove {item['id']}", "удалить"))
+                    add("Удалить", lambda *_a: self.remove_apt(r), "destructive-action")
             else:
-                add("Как установить", lambda *_a: self.command(r, f"sudo apt install {item['id']}", "установить"),
-                    "suggested-action")
+                add("Установить", lambda *_a: self.install_apt(r), "suggested-action")
+        elif src == "upgrade":
+            add("Обновить", lambda *_a: self.upgrade_apt(r), "suggested-action")
         elif src == "appimage":
             if item.get("app"):
                 add("Открыть", lambda *_a: item["app"].launch([], None))
@@ -762,6 +780,91 @@ class Manager(Gtk.ApplicationWindow):
             run(["flatpak", "uninstall", "--user", "-y", "--noninteractive", "--unused"], 300)   # ненужные библиотеки
         self.flatpak_job(r, ["flatpak", "uninstall", "--user", "-y", item["id"]],
                          f"Убираю {item['name']}…", f"Убрал {item['name']}. Вернуть можно здесь же.", "remove", after)
+
+    # --- пакеты Ubuntu: через pkexec и помощник avix-apt (окно пароля администратора с объяснением)
+    def apt_job(self, r, args, doing, done_text, pose_do, after):
+        bar = self.progress(r, "Жду пароль администратора…")
+        self.vix.working(True, pose_do)
+        verb = {"install": "Устанавливаю", "remove": "Удаляю", "upgrade": "Обновляю"}[args[0]]
+
+        def show(text, frac=None):
+            bar.steps = True
+            bar.set_text(text)
+            if frac is not None:
+                bar.set_fraction(min(max(frac, 0), 1))
+
+        def work():
+            p = subprocess.Popen(["pkexec", APT_HELPER] + args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                 stdin=subprocess.DEVNULL, text=True, errors="replace")
+            tail, loaded = [], False
+            for text in p.stdout:
+                text = text.strip()
+                if text == "avix:stage:lists":
+                    later(show, "Обновляю список программ Ubuntu…")
+                elif text.startswith("avix:stage:"):
+                    later(show, f"{verb}…")
+                elif text.startswith("dlstatus:"):        # dlstatus:N:ПРОЦЕНТ:текст — скачивание
+                    loaded = True
+                    pct = float(text.split(":")[2])
+                    later(show, f"Скачиваю — {pct:.0f}%", pct / 200)
+                elif text.startswith("pmstatus:"):        # pmstatus:ПАКЕТ:ПРОЦЕНТ:текст — установка/удаление
+                    _k, pkg, pct, *_r = text.split(":")
+                    pct = float(pct)
+                    base = 0.5 if loaded else 0
+                    pkg = pkg.split(":")[0]
+                    name = "" if pkg.startswith("dpkg-") else " " + pkg     # dpkg-exec — служебный шаг dpkg
+                    later(show, f"{verb}{name} — {pct:.0f}%", base + pct / 100 * (1 - base))
+                elif text:
+                    tail.append(text)
+                    del tail[:-6]
+            return p.wait(), "\n".join(tail)
+
+        def finish(res):
+            self.vix.working(False)
+            for x in r.extra.get_children():
+                x.destroy()
+            code = res if isinstance(res, Exception) else res[0]
+            if code in (126, 127):     # окно пароля закрыли или пароль не подошёл
+                self.say("Без пароля администратора ничего не менял.", "card", 6)
+            elif isinstance(res, Exception) or code:
+                why = str(res) if isinstance(res, Exception) else last_line(res[1])
+                self.say(f"Не получилось. {why}", "error", 8)
+            else:
+                self.say(done_text, "cheer", 6)
+                after()                     # может уточнить сказанное
+            self.fill_buttons(r)
+        in_thread(work, finish)
+
+    def install_apt(self, r):
+        item = r.item
+        self.say(f"Ставлю {item['name']} для всех пользователей компьютера. Система спросит пароль администратора: "
+                 "без него программы в систему не ставятся.", "card")
+
+        def after():
+            item["installed"] = "system"
+            item["app"] = package_app(item["id"])
+            if item["app"]:
+                self.say(f"Готово! Установил {item['name']} для всех: уже в меню, открыть можно и здесь.", "cheer", 6)
+        self.apt_job(r, ["install", item["id"]], f"Устанавливаю {item['name']}…",
+                     f"Готово! Установил {item['name']} для всех.", "install", after)
+
+    def remove_apt(self, r):
+        item = r.item
+        if not self.ask(f"Удалить {item['name']}?", "Программа уйдёт у всех пользователей компьютера. Система спросит "
+                        "пароль администратора. Настройки в домашних папках останутся."):
+            return
+
+        def after():
+            item["installed"] = None
+            item["app"] = None
+        self.say(f"Удаляю {item['name']}. Нужен пароль администратора.", "card")
+        self.apt_job(r, ["remove", item["id"]], f"Удаляю {item['name']}…",
+                     f"Убрал {item['name']}. Вернуть можно здесь же.", "remove", after)
+
+    def upgrade_apt(self, r):
+        self.say("Обновляю программы Ubuntu для всех. Система спросит пароль администратора.", "card")
+        self.apt_job(r, ["upgrade"], "Обновляю…", "Готово, программы Ubuntu обновлены.", "rush",
+                     lambda: GLib.timeout_add(500, lambda: self.check_updates() and False))
 
     def launch_flatpak(self, item):
         subprocess.Popen(["flatpak", "run", item["id"]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -919,11 +1022,25 @@ class Manager(Gtk.ApplicationWindow):
                 self.command(r, cmd, "обновить")
         group("Ваши программы Flatpak — обновлю сам", user)
         group("Flatpak для всех пользователей", system, "sudo flatpak update -y")
-        group(f"Программы Ubuntu (список от {apt_date})", apt, "sudo apt update && sudo apt upgrade")
+        group(f"Программы Ubuntu (список от {apt_date})", apt)
+        if apt:      # обновить все — сами, с окном пароля администратора
+            r = Gtk.ListBoxRow(activatable=False, selectable=False)
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, margin=6, spacing=6)
+            r.buttons = Gtk.Box(spacing=6)
+            r.buttons.pack_start(Gtk.Label(label="Обновить их все (нужен пароль администратора)", xalign=0),
+                                 True, True, 0)
+            r.extra = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            r.src = Gtk.Label()
+            r.item = {"src": "upgrade", "id": "", "name": "программы Ubuntu"}
+            box.pack_start(r.buttons, False, False, 0)
+            box.pack_start(r.extra, False, False, 0)
+            r.add(box)
+            self.upd.add(r)
+            self.button(r.buttons, "Обновить", lambda *_a: self.upgrade_apt(r), "suggested-action")
         self.upd.show_all()
         if user or system or apt:
             self.say(f"Есть обновления: ваших {len(user)}, для всех {len(system) + len(apt)}. "
-                     + ("Ваши обновлю кнопкой «Обновить всё»." if user else "Их ставят командой с паролем."), "gift", 6)
+                     + ("Ваши обновлю кнопкой «Обновить всё»." if user else "Обновлю их, если введёте пароль администратора."), "gift", 6)
         else:
             self.say("Всё свежее, обновлять нечего.", "success", 4)
 
