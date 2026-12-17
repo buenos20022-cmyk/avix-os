@@ -179,6 +179,8 @@ fi
 
 echo "--- значки: тема AVIX, мелкие размеры заранее в PNG (быстрее на слабом железе)"
 A=/usr/share/icons/AVIX
+# значки Gemini (решение владельца 16.12.2026): прежние плитки с теми же именами убрать ДО отрисовки SVG
+sh /usr/lib/avix/avix-icon-aliases "$A"
 if command -v rsvg-convert >/dev/null; then
     for ctx in apps categories places; do
         for s in 16 24 32 48; do
@@ -192,6 +194,7 @@ if command -v rsvg-convert >/dev/null; then
 else
     echo "ВНИМАНИЕ: нет rsvg-convert, иконки AVIX останутся только в SVG"
 fi
+gtk-update-icon-cache -q -f "$A" || true
 # Из Papirus нужны только светлый и тёмный варианты; остальные не ставим и при обновлениях
 cat > /etc/dpkg/dpkg.cfg.d/90-avix-papirus <<'EOF'
 path-exclude=/usr/share/icons/ePapirus/*

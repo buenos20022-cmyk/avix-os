@@ -1,0 +1,18 @@
+#!/bin/sh
+# Значки AVIX в стиле Gemini: убрать прежние «стеклянные плитки» с теми же именами (SVG и их PNG)
+# и сделать ссылки на синонимы в NxN/gemini. Список — gemini-aliases.list (делает
+# branding/gemini-icons/make-gemini-icons.py). Запуск: при сборке (chroot-configure) и при установке в сеанс.
+A=${1:-/usr/share/icons/AVIX}
+L="$A/gemini-aliases.list"
+[ -f "$L" ] || exit 0
+grep -v '^#' "$L" | while read -r main rest; do
+    [ -n "$main" ] || continue
+    for n in $main $rest; do
+        rm -f "$A"/scalable/*/"$n".svg
+        for c in apps categories places; do rm -f "$A"/*x*/"$c"/"$n".png; done
+    done
+    for d in "$A"/*x*/gemini; do
+        for n in $rest; do ln -sf "$main.png" "$d/$n.png"; done
+    done
+done
+if command -v gtk-update-icon-cache >/dev/null; then gtk-update-icon-cache -q -f "$A" || true; fi

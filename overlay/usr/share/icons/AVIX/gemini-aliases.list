@@ -1,0 +1,146 @@
+# главное имя (PNG в NxN/gemini) и синонимы; ставит /usr/lib/avix/avix-icon-aliases
+user-home folder-home gnome-fs-home folder-blue-home go-home avix-home user-home-app
+folder inode-directory folder-blue gnome-fs-directory stock_folder
+image-x-generic image-viewer org.xfce.ristretto ristretto eog org.gnome.eog multimedia-photo-viewer shotwell
+audio-x-generic audio-player multimedia-audio-player rhythmbox org.gnome.Rhythmbox3 lollypop
+video-x-generic multimedia-video-player org.xfce.parole parole totem org.gnome.Totem vlc
+computer
+computer-laptop
+web-browser internet-web-browser applications-internet-app
+network-workgroup
+printer printer-network preferences-desktop-printer system-config-printer org.xfce.PrinterSettings
+scanner simple-scan org.gnome.SimpleScan
+preferences-system org.xfce.settings.manager xfce4-settings-manager systemsettings gnome-control-center org.gnome.Settings preferences-other-app
+preferences-other org.xfce.settings.editor xfce4-settings-editor
+system-shutdown gnome-session-halt xfsm-shutdown
+security-high firewall-config gufw
+system-search edit-find-app
+starred-app emblem-favorite-app applications-favorites
+dialog-information-app dialog-information
+help-browser help-contents system-help yelp org.gnome.Yelp
+dialog-warning
+utilities-terminal terminal org.xfce.terminal xfce4-terminal org.xfce.terminalemulator org.gnome.Console org.gnome.Terminal kitty
+package-x-generic system-software-install synaptic softwarecenter software-store applications-store gnome-software org.gnome.Software
+drive-harddisk-system
+media-optical drive-optical
+drive-removable-media-usb media-removable usb-creator-gtk mintstick
+media-flash-sd drive-removable-media-sd media-flash
+bluetooth bluetooth-active blueman preferences-system-bluetooth blueman-device
+network-wireless nm-device-wireless preferences-system-wireless network-wireless-signal-excellent network-wireless-signal-good network-wireless-signal-ok network-wireless-connected
+network-wired nm-device-wired
+audio-speakers audio-volume-high-app
+audio-input-microphone gnome-sound-recorder org.gnome.SoundRecorder
+camera-web camera-video
+audio-headphones audio-headset
+input-gaming applications-games-app gnome-games steam-generic
+office-calendar x-office-calendar org.gnome.Calendar evolution-calendar
+preferences-desktop-clock org.gnome.clocks org.xfce.panel.clock avix-clock
+weather-overcast-app org.gnome.Weather
+display-brightness
+system-suspend xfsm-suspend
+battery-full battery-full-app battery-good
+battery-full-charging battery-good-charging
+preferences-desktop-wallpaper
+applications-graphics-app preferences-desktop-color
+applications-graphics
+preferences-desktop-font
+internet-mail mail-client evolution mail-message thunderbird
+internet-chat empathy pidgin
+accessories-notes basket xpad gnote
+system-users users config-users
+avatar-default user-info
+folder-desktop folder-blue-desktop user-desktop desktop
+folder-documents folder-blue-documents
+folder-download folder-downloads folder-blue-download
+folder-music folder-blue-music folder-sound
+folder-pictures folder-images folder-blue-pictures
+folder-videos folder-video folder-blue-videos
+folder-templates folder-blue-templates
+folder-publicshare folder-public folder-blue-public
+folder-open folder-drag-accept folder-visiting
+folder-new
+folder-network folder-remote gnome-fs-network
+folder-cloud folder-cloud-app
+folder-recent document-open-recent
+folder-favorites folder-bookmark user-bookmarks
+user-trash trashcan_empty emptytrash gnome-stock-trash avix-trash user-trash-app
+user-trash-full trashcan_full
+avix-apps view-app-grid applications-all view-grid xfce4-appfinder org.xfce.appfinder xfce4-whiskermenu org.xfce.panel.whiskermenu
+accessories-text-editor text-editor org.xfce.mousepad mousepad gedit org.gnome.TextEditor
+accessories-calculator galculator gnome-calculator org.gnome.Calculator kcalc
+utilities-system-monitor gnome-system-monitor org.gnome.SystemMonitor org.xfce.taskmanager xfce4-taskmanager stacer hardinfo
+accessories-screenshot applets-screenshooter org.xfce.screenshooter screenshot gnome-screenshot org.gnome.Screenshot
+camera-photo cheese org.gnome.Cheese guvcview
+accessories-dictionary goldendict
+avix-widgets weather-widget
+system-software-update update-manager software-properties
+deja-dup org.gnome.DejaDup
+gnome-disks org.gnome.DiskUtility baobab org.gnome.baobab gparted
+preferences-desktop-remote-desktop rustdesk remmina
+network-vpn
+seahorse org.gnome.seahorse.Application passwords-app dialog-password
+xfce4-clipman org.xfce.clipman clipit
+utilities-log-viewer gnome-logs org.gnome.Logs logviewer
+x-office-spreadsheet application-vnd.oasis.opendocument.spreadsheet application-vnd.openxmlformats-officedocument.spreadsheetml.sheet application-vnd.ms-excel text-csv
+x-office-presentation application-vnd.oasis.opendocument.presentation application-vnd.openxmlformats-officedocument.presentationml.presentation application-vnd.ms-powerpoint
+text-x-generic text-plain
+x-office-document application-vnd.oasis.opendocument.text application-vnd.openxmlformats-officedocument.wordprocessingml.document application-msword application-rtf
+text-x-csrc text-x-chdr text-x-c++src text-x-python text-x-java text-x-javascript application-javascript application-json application-xml text-xml text-x-makefile text-x-go text-x-rust
+text-x-script application-x-shellscript text-x-sh
+text-html application-xhtml+xml
+application-x-executable application-x-elf
+unknown application-octet-stream
+font-x-generic application-x-font-ttf font-ttf application-x-font-otf
+application-epub+zip application-x-mobipocket-ebook
+application-x-cd-image application-x-iso9660-image application-x-raw-disk-image
+application-x-deb application-vnd.debian.binary-package application-x-rpm application-vnd.flatpak
+application-pkix-cert application-x-x509-ca-cert application-pgp-keys application-x-pem-file application-x-pem-key
+application-x-archive application-zip application-x-tar application-x-compressed-tar application-x-7z-compressed application-x-rar application-gzip application-x-bzip application-x-xz utilities-file-archiver file-roller org.gnome.FileRoller xarchiver ark
+preferences-desktop-display org.xfce.settings.display display video-display xfce-display-external
+preferences-desktop-sound multimedia-volume-control pavucontrol org.pulseaudio.pavucontrol org.xfce.volumed
+preferences-desktop-keyboard org.xfce.settings.keyboard input-keyboard
+preferences-desktop-peripherals org.xfce.settings.mouse input-mouse
+preferences-system-network network-manager nm-connection-editor preferences-system-network-proxy
+preferences-desktop-locale config-language
+preferences-system-time time-admin
+preferences-desktop-user
+preferences-desktop-theme org.xfce.settings.appearance preferences-desktop preferences-desktop-effects
+preferences-desktop-notification org.xfce.notification xfce4-notifyd
+preferences-system-power org.xfce.powermanager xfce4-power-manager-settings gnome-power-statistics
+preferences-desktop-accessibility org.xfce.settings.accessibility
+preferences-desktop-default-applications xfce4-mime-settings org.xfce.settings.default-applications
+session-properties org.xfce.session xfce4-session-settings
+preferences-system-privacy
+help-about org.gnome.Settings-about
+audio-volume-muted
+audio-volume-low
+audio-volume-high audio-volume-medium
+network-wireless-offline network-wireless-disconnected
+network-wireless-signal-weak network-wireless-signal-none
+network-wired-disconnected network-wired-offline
+bluetooth-disabled
+battery-low battery-caution battery-empty
+microphone-sensitivity-muted audio-input-microphone-muted
+camera-disabled
+notifications notification-active
+notifications-disabled notification-disabled
+airplane-mode
+software-update-available software-update-urgent
+emblem-synchronizing view-refresh-app
+emblem-ok emblem-default
+system-lock-screen org.xfce.lightlocker
+system-log-out application-exit-app xfsm-logout
+system-reboot xfsm-reboot system-restart
+system-switch-user xfsm-switch-user
+system-hibernate xfsm-hibernate
+phone smartphone kdeconnect
+tablet
+drive-harddisk drive-harddisk-usb drive-removable-media
+network-server
+network-router modem
+video-television
+smartwatch
+input-touchpad
+video-projector
+input-tablet
+cloud goa-panel org.gnome.OnlineAccounts
