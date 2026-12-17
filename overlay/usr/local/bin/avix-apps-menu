@@ -2,7 +2,9 @@
 # AVIX: меню «Приложения» из дока.
 # Whisker Menu открывается у указателя мыши. Внизу экрана он упирается в край монитора
 # и ложится поверх дока. Здесь меню открывается как обычно, а как только окно появилось,
-# его поднимают так, чтобы низ стоял над доком (по краю рабочей области, _NET_WORKAREA).
+# его поднимают так, чтобы низ стоял над доком. Док места у окон не отнимает (низ окна уходит под него,
+# как в macOS), поэтому край рабочей области (_NET_WORKAREA) доходит до низа экрана; высоту дока
+# сторож дока (avix-dock) кладёт на корневое окно в _AVIX_DOCK_HEIGHT.
 import subprocess
 import sys
 import time
@@ -15,7 +17,7 @@ except ImportError:
 d = display.Display()
 root = d.screen().root
 A = {n: d.intern_atom(n) for n in (
-    "_NET_CLIENT_LIST", "_NET_WORKAREA", "_NET_MOVERESIZE_WINDOW", "_NET_WM_WINDOW_TYPE", "_NET_WM_WINDOW_TYPE_MENU")}
+    "_AVIX_DOCK_HEIGHT", "_NET_CLIENT_LIST", "_NET_WORKAREA", "_NET_MOVERESIZE_WINDOW", "_NET_WM_WINDOW_TYPE", "_NET_WM_WINDOW_TYPE_MENU")}
 
 
 def clients():
@@ -51,6 +53,9 @@ def lift(wid):
     if not wa:
         return
     top, bottom = wa.value[1], wa.value[1] + wa.value[3]
+    dh = root.get_full_property(A["_AVIX_DOCK_HEIGHT"], Xatom.CARDINAL)
+    if dh and dh.value[0]:
+        bottom = min(bottom, d.screen().height_in_pixels - dh.value[0])
     last, tries = None, 0
     end = time.monotonic() + 0.6
     while time.monotonic() < end and tries < 3:

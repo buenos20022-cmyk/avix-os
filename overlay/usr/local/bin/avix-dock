@@ -145,6 +145,7 @@ STATE, ABOVE, FULL = A("_NET_WM_STATE"), A("_NET_WM_STATE_ABOVE"), A("_NET_WM_ST
 MAXV, MAXH = A("_NET_WM_STATE_MAXIMIZED_VERT"), A("_NET_WM_STATE_MAXIMIZED_HORZ")
 TYPE, DOCK, ACTIVE = A("_NET_WM_WINDOW_TYPE"), A("_NET_WM_WINDOW_TYPE_DOCK"), A("_NET_ACTIVE_WINDOW")
 STRUTS = (A("_NET_WM_STRUT"), A("_NET_WM_STRUT_PARTIAL"))
+DOCK_H = A("_AVIX_DOCK_HEIGHT")   # высота дока (резерв Plank снизу) — по ней меню «Приложения» встаёт над доком
 CONF_ATOM = A("_AVIX_DOCK_CONF")   # его меняет окно «Строка меню и док», когда меняет настройки
 KEY = "net.launchpad.plank.dock.settings:/net/launchpad/plank/docks/dock1/"
 CONF = os.path.expanduser("~/.config/avix/dock.json")
@@ -247,6 +248,8 @@ def update(reload=False):
             for s in STRUTS:   # док не отнимает место у окон: низ окна уходит под него, как в macOS
                 v = prop(dock, s)
                 if v and any(v):
+                    if len(v) > 3 and v[3]:   # резерв снизу запоминаем на корне, прежде чем убрать
+                        root.change_property(DOCK_H, A("CARDINAL"), 32, [v[3]])
                     dock.change_property(s, A("CARDINAL"), 32, [0] * len(v))
             make_above(dock)   # поверх всех — тогда выезжает и над окном во весь экран
         except Exception:
