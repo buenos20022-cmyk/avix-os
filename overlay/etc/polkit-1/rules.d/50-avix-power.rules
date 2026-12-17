@@ -1,0 +1,15 @@
+// AVIX: перезагрузка и выключение с панели (кнопки «Перезагрузить», «Выключить») для администраторов.
+// Сеанс по RDP — «удалённый» (без seat), и logind отвечает на CanReboot/CanPowerOff «challenge» (нужен пароль);
+// xfce4-session считает это «нельзя», и кнопки панели молча не работали (17.12.2026).
+// Подтверждение остаётся: панель спрашивает 30 с (ask-confirmation).
+polkit.addRule(function(action, subject) {
+    var power = [
+        "org.freedesktop.login1.reboot",
+        "org.freedesktop.login1.reboot-multiple-sessions",
+        "org.freedesktop.login1.power-off",
+        "org.freedesktop.login1.power-off-multiple-sessions"
+    ];
+    if (power.indexOf(action.id) >= 0 && subject.isInGroup("sudo")) {
+        return polkit.Result.YES;
+    }
+});

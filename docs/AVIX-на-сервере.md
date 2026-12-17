@@ -1081,4 +1081,9 @@
     (ask-confirmation). Убраны: блокировка, смена пользователя, сон (по RDP не нужны; сон на VPS опасен).
     Владельцу — живьём через xfconf-query; по умолчанию — /etc/xdg/…/xfce4-panel.xml (= overlay).
     Прежнее: /var/tmp/avix-xrdp/panel-before-power/. Снимок панели: три значка справа от часов.
-    - [ ] Проба владельца: значки видны, «Перезагрузить» спрашивает подтверждение (не нажимать до конца без нужды).
+    - [x] Владелец: «кнопки есть, но они не работают». Причина: сеанс RDP у logind «удалённый» (Remote=yes, без seat),
+          polkit для login1.reboot/power-off даёт allow_any=auth_admin_keep → CanReboot «challenge», а xfce4-session
+          4.18 считает это «нельзя» (CanRestart/CanShutdown = false) — кнопки молча ничего не делали.
+          Правило /etc/polkit-1/rules.d/50-avix-power.rules (= overlay): группе sudo — YES для reboot, power-off и
+          *-multiple-sessions. После: CanRestart/CanShutdown = true. Подтверждение панели (30 с) остаётся.
+    - [ ] Проба владельца: «Перезагрузить» → подтверждение → перезагрузка. После неё проверить AVIX10 в xrdp.ini.
