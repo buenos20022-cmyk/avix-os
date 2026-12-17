@@ -38,7 +38,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROBOT = os.path.join(HERE, "robot")
 HOME = os.path.expanduser("~")
 CACHE = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.join(HOME, ".cache"), "avix-manager")
-INDEX = os.path.join(CACHE, "flathub.json")
+# flathub2.json: имя программы из <bundle> (в <id> у части программ «….desktop», flatpak так не ставит)
+INDEX = os.path.join(CACHE, "flathub2.json")
 FLAT = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.join(HOME, ".local", "share"), "flatpak")
 STREAM = os.path.join(FLAT, "appstream", "flathub", "x86_64", "active")
 APPS = os.path.join(HOME, "Applications")
@@ -125,7 +126,7 @@ class Flathub:
                 if el.get("type") in ("desktop-application", "desktop", "console-application"):
                     bundle = el.findtext("bundle") or ""
                     if bundle.startswith("app/"):
-                        a = {"id": el.findtext("id") or bundle.split("/")[1], "name": "", "ru": "", "sum": "", "sru": "",
+                        a = {"id": bundle.split("/")[1], "name": "", "ru": "", "sum": "", "sru": "",
                              "icon": "", "con": el.get("type") == "console-application"}
                         for n in el.findall("name"):
                             a["ru" if n.get(lang) == "ru" else "name" if not n.get(lang) else "_"] = (n.text or "").strip()
@@ -143,6 +144,10 @@ class Flathub:
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(apps, f, ensure_ascii=False)
         os.replace(tmp, INDEX)
+        try:
+            os.remove(os.path.join(CACHE, "flathub.json"))     # прежний каталог с именами из <id>
+        except OSError:
+            pass
 
     def load(self):
         try:
@@ -196,13 +201,31 @@ def flatpak_installed():
     return got
 
 
+APT = {"rows": None}
+APT_LOCK = threading.Lock()
+
+
+def apt_list():
+    """Все пакеты Ubuntu [(имя, описание, текст для поиска)]: `apt-cache search .` один раз (~1 с, ~90 тыс. строк).
+    Раньше на каждую букву запускался `apt-cache search` (~2 с, по букве — параллельно), и список ждал его."""
+    with APT_LOCK:
+        if APT["rows"] is None:
+            code, out, _e = run(["apt-cache", "search", "."], 120)
+            if code:
+                return []
+            rows = []
+            for line in out.splitlines():
+                name, _, summary = line.partition(" - ")
+                name = name.strip()
+                if name:
+                    rows.append((name, summary.strip(), (name + " " + summary).lower()))
+            APT["rows"] = rows
+        return APT["rows"]
+
+
 def apt_search(q, limit=25):
-    code, out, _e = run(["apt-cache", "search", "--", q], 30)
-    rows = []
-    for line in out.splitlines() if code == 0 else []:
-        name, _, summary = line.partition(" - ")
-        if name:
-            rows.append((name.strip(), summary.strip()))
+    words = q.lower().split()
+    rows = [(n, s) for n, s, t in apt_list() if all(w in t for w in words)]
     ql = q.lower()
     rows.sort(key=lambda r: (r[0] != ql, not r[0].startswith(ql), ql not in r[0], len(r[0])))
     rows = rows[:limit]
@@ -399,6 +422,7 @@ class Manager(Gtk.ApplicationWindow):
         self.show_all()
         self.vix.working(True, "rush")
         in_thread(lambda: self.hub.prepare(lambda t: later(self.say, t, "rush")), self.hub_ready)
+        in_thread(apt_list)
 
     # --- Викс говорит
     def say(self, text, pose=None, hold=None):
@@ -451,7 +475,7 @@ class Manager(Gtk.ApplicationWindow):
             inst = flatpak_installed()
             hub = [{"src": "flathub", "id": a["id"], "name": a["ru"] or a["name"], "summary": a["sru"] or a["sum"],
                     "icon": Flathub.icon(a), "installed": inst.get(a["id"], (None,))[0]} for a in self.hub.search(q)]
-            return inst, hub, apt_search(q)
+            return inst, hub
         in_thread(work, lambda r: self.found(r, number, q))
 
     def found(self, r, number, q):
@@ -460,11 +484,19 @@ class Manager(Gtk.ApplicationWindow):
         if isinstance(r, Exception):
             self.say(f"Поиск не вышел: {r}", "error", 5)
             return
-        self.installed, hub, apt = r
+        self.installed, hub = r
         if hub:
             self.results.add(self.header("Flathub — ставлю сам, без пароля"))
             for item in hub:
                 self.results.add(self.row(item))
+            self.results.show_all()
+        in_thread(lambda: apt_search(q), lambda a: self.found_apt(a, number, q, hub))
+
+    def found_apt(self, apt, number, q, hub):
+        if number != self.query_no:         # уже ищут другое
+            return
+        if isinstance(apt, Exception):
+            apt = []
         if apt:
             self.results.add(self.header("Ubuntu — нужен пароль администратора, дам команду"))
             for item in apt:
