@@ -497,8 +497,15 @@ class Manager(Gtk.ApplicationWindow):
     def search_page(self):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.entry = Gtk.SearchEntry(placeholder_text="Название или для чего: «редактор фото», «vlc», «торрент»")
-        self.entry.connect("search-changed", self.on_search)
-        box.pack_start(self.entry, False, False, 0)
+        self.entry.connect("search-changed", self.on_search)     # ищет сам, пока печатают (с 2 букв)
+        self.entry.connect("activate", self.on_search)           # Enter — искать сейчас же
+        line = Gtk.Box(spacing=6)
+        line.pack_start(self.entry, True, True, 0)
+        find = Gtk.Button(label="Найти")
+        find.get_style_context().add_class("suggested-action")
+        find.connect("clicked", lambda *_a: self.on_search(self.entry))
+        line.pack_start(find, False, False, 0)
+        box.pack_start(line, False, False, 0)
         self.results = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
         scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
         scroll.add(self.results)
