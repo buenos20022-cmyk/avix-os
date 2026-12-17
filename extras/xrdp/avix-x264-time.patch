@@ -1,0 +1,46 @@
+--- a/xrdp/xrdp_encoder_x264.c	2026-12-17 05:59:01.386641033 -0600
++++ b/xrdp/xrdp_encoder_x264.c	2026-12-17 05:59:01.388641003 -0600
+@@ -43,6 +43,9 @@
+     x264_param_t x264_params;
+     int width;
+     int height;
++    /* AVIX: время кадров для x264, мс от открытия кодировщика */
++    int pts_base;
++    int64_t last_pts;
+ };
+ 
+ struct x264_global
+@@ -161,6 +164,19 @@
+             xe->x264_params.rc.i_rc_method = X264_RC_CRF;
+             xe->x264_params.rc.i_vbv_max_bitrate = xg->x264_param[ct].vbv_max_bitrate;
+             xe->x264_params.rc.i_vbv_buffer_size = xg->x264_param[ct].vbv_buffer_size;
++            /* AVIX: настоящее время кадров вместо «ровно fps_num кадров в секунду».
++             * xrdp шлёт кадр, только когда экран изменился. С постоянной частотой (zerolatency
++             * включает force-cfr) x264 считает, что между кадрами прошло 1/fps секунды, и запас
++             * VBV пополняется на vbv_max_bitrate/fps за кадр, а не за время. После крупной
++             * перерисовки (вход в полный экран) запас пуст, экран стоит — кадров нет, и запас
++             * не растёт; следующая крупная перерисовка (выход из полного экрана) получает
++             * ~1/fps секунды байт и приходит «квадратами». Со временем в мс запас за секунды
++             * покоя восстанавливается, а средняя скорость всё так же не выше vbv_max_bitrate. */
++            xe->x264_params.b_vfr_input = 1;
++            xe->x264_params.i_timebase_num = 1;
++            xe->x264_params.i_timebase_den = 1000;
++            xe->pts_base = g_time3();
++            xe->last_pts = -1;
+             x264_param_apply_profile(&(xe->x264_params),
+                                      xg->x264_param[ct].profile);
+             xe->x264_enc_han = x264_encoder_open(&(xe->x264_params));
+@@ -233,6 +249,13 @@
+                               (xe->yuvdata + x264_width_height);
+         pic_in.img.i_stride[0] = xe->x264_params.i_width;
+         pic_in.img.i_stride[1] = xe->x264_params.i_width;
++        /* AVIX: время кадра, мс; строго растёт */
++        pic_in.i_pts = (int64_t) (g_time3() - xe->pts_base);
++        if (pic_in.i_pts <= xe->last_pts)
++        {
++            pic_in.i_pts = xe->last_pts + 1;
++        }
++        xe->last_pts = pic_in.i_pts;
+         num_nals = 0;
+         frame_size = x264_encoder_encode(xe->x264_enc_han, &nals, &num_nals,
+                                          &pic_in, &pic_out);
