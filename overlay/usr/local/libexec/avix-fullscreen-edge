@@ -16,10 +16,12 @@ import gi
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, GLib, Gtk
-from Xlib import X, Xatom, display, error, protocol
+from Xlib import X, display, error, protocol
+from Xlib.ext import shape
 
 TICK_MS = 150
-HOLD_MS = 300          # сколько держать курсор у края, чтобы сработало (чтобы не мешать играм и видео)
+HOLD_MS = 300          # сколько держать курсор у верхнего края, чтобы появилась кнопка выхода
+DOCK_HOLD_MS = 600     # у нижнего края дольше: по RDP с Mac курсор часто «упирается» в низ случайно
 EDGE = 2               # пикселей от края
 DOCK_ZONE = 90         # пока курсор не выше этой высоты от низа (значки дока), док остаётся поверх
 
@@ -56,7 +58,7 @@ def send_state(win, add, atom):
 
 
 def docks():
-    """Окна дока (Plank и любые окна типа «док»)."""
+    """Окна дока Plank. Верхнюю панель (тоже окно типа «док») не трогаем."""
     res = []
     for wid in prop(root, NET_STACK):
         w = d.create_resource_object("window", wid)
@@ -64,9 +66,26 @@ def docks():
             cls = w.get_wm_class() or ()
         except (error.XError, error.BadWindow):
             continue
-        if "plank" in [c.lower() for c in cls] or NET_TYPE_DOCK in prop(w, NET_TYPE):
+        if "plank" in [c.lower() for c in cls] and NET_TYPE_DOCK in prop(w, NET_TYPE):
             res.append(w)
     return res
+
+
+def dock_area():
+    """Где на экране значки дока: область, куда Plank принимает мышь (x1, y1, x2, y2), или None."""
+    box = None
+    for w in docks():
+        try:
+            t = w.translate_coords(root, 0, 0)
+            rects = w.shape_get_rectangles(shape.SK.Input).rectangles
+        except (error.XError, error.BadWindow, AttributeError):
+            continue
+        for r in rects:
+            x1, y1 = r.x - t.x, r.y - t.y
+            x2, y2 = x1 + r.width, y1 + r.height
+            box = (x1, y1, x2, y2) if box is None else (min(box[0], x1), min(box[1], y1),
+                                                        max(box[2], x2), max(box[3], y2))
+    return box
 
 
 class Edge:
@@ -133,6 +152,14 @@ class Edge:
             fs.configure(stack_mode=X.Above)
             d.flush()
 
+    def over_dock(self, x, y, bottom):
+        """Курсор на значках дока (с небольшим запасом). Ушёл в сторону — к кнопкам видео — док прячется."""
+        box = dock_area()
+        if box is None:
+            return y >= bottom - DOCK_ZONE
+        m = 12
+        return box[0] - m <= x <= box[2] + m and box[1] - m <= y <= box[3] + m
+
     def tick(self):
         try:
             self.step()
@@ -159,11 +186,11 @@ class Edge:
         # низ: показать док
         if y >= bottom - EDGE:
             self.bottom_since = self.bottom_since or now
-            if now - self.bottom_since >= HOLD_MS:
+            if now - self.bottom_since >= DOCK_HOLD_MS:
                 self.dock(True)
         else:
             self.bottom_since = None
-            if self.dock_up and y < bottom - DOCK_ZONE:
+            if self.dock_up and not self.over_dock(x, y, bottom):
                 self.dock(False)
         if not self.dock_up:
             self.keep_fullscreen_on_top(fs)
