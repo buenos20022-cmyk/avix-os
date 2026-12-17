@@ -14,7 +14,9 @@ export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l LC_ALL=C.UTF-8 PATH=/us
 OWN='^(xrdp|xorgxrdp|plank|libplank1|libplank-common)$'
 # без этого удаление разберёт рабочий стол: такие пакеты удалять отсюда нельзя
 CORE='^(xfce4|xfwm4|xfdesktop4|xfconf|thunar|plank|libplank|lightdm|xrdp|xorgxrdp|xserver|xorg|ubuntu-|pipewire|pulseaudio|network-manager|policykit|polkit|pkexec|gnome-keyring|dbus|systemd|sudo|apt|dpkg|python3|libgtk|gtk|flatpak|openssh|avix)'
-APT=(apt-get -y -q -o APT::Status-Fd=1 -o DPkg::Lock::Timeout=300 -o Dpkg::Use-Pty=0
+# Dpkg::Use-Pty=0 не ставить: с ним скрипты пакетов (триггер bamfdaemon, needrestart) падают на echo с
+# «I/O error», когда вывод идёт в трубу (у менеджера так всегда) — 17.12.2026 так падали Falkon и 2048.
+APT=(apt-get -y -q -o APT::Status-Fd=1 -o DPkg::Lock::Timeout=300
      -o Dpkg::Options::=--force-confold -o Dpkg::Options::=--force-confdef)
 op=${1:-}; pkg=${2:-}
 # весь вывод — ещё и в журнал: менеджер показывает только последнюю строку, а причину ошибки надо видеть
