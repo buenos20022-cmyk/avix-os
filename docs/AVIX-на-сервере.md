@@ -1100,4 +1100,9 @@
       (в cgroup сессии владельца).
     - Главный потребитель — Chrome: gpu-process 67–91 % (видеокарты нет — SwiftShader), renderer ~25 %
       (--disable-gpu-compositing). Процессор почти на пределе → рывки.
-    - [ ] Предложено владельцу: в Chrome выключить «Использовать графическое ускорение», перезапустить, замерить снова.
+    - [x] Владелец выключил ускорение в Chrome (gpu-process --use-gl=disabled). Тот же ролик: процессор 95 % из 200 %
+          (было 167 %), chrome 28 % (было 108 %), Xorg 34 %, xrdp 23 %, RDP 2,0 Мбит/с.
+    - [x] По умолчанию для всех: рекомендуемая политика HardwareAccelerationModeEnabled=false —
+          /etc/opt/chrome/policies/recommended/avix-no-gpu.json и /etc/chromium/policies/recommended/ (= overlay).
+          «Рекомендуемая» — пользователь может включить обратно в настройках.
+    - [ ] Владелец: видео плавное?
