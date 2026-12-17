@@ -15,14 +15,19 @@
 """
 import glob
 import gzip
+import codecs
+import fcntl
 import json
 import math
 import os
+import pty
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
+import termios
 import threading
 import time
 import xml.etree.ElementTree as ET
@@ -76,6 +81,28 @@ def in_thread(work, done=None):
         if done:
             later(done, r)
     threading.Thread(target=go, daemon=True).start()
+
+
+ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+FLAT_ROW = re.compile(r"^(\d+)\.\s+(?:\[.\]\s+)?([A-Za-z0-9_.-]+\.[A-Za-z0-9_.-]+)\s")   # « 2.  org.kde.Platform  6.8  i …»
+FLAT_STEP = re.compile(r"\s(\d+)/(\d+)…")                                              # «Установка 2/3… ███ 45%»
+FLAT_PCT = re.compile(r"(\d{1,3})%")
+
+
+def flat_part(ref, app_id, app_name):
+    """Понятное название части установки Flatpak."""
+    if ref == app_id:
+        return app_name
+    if ref.endswith(".Locale"):
+        base = ref[:-len(".Locale")]
+        return "переводы" + ("" if base == app_id else " библиотек")
+    for key, text in (("org.kde.Platform", "библиотеки KDE"), ("org.gnome.Platform", "библиотеки GNOME"),
+                      (".GL.", "драйверы графики"), ("GL32", "драйверы графики"), ("codecs", "кодеки видео"),
+                      ("ffmpeg", "кодеки видео"), ("Gtk3theme", "тема оформления"), ("openh264", "кодек видео"),
+                      ("org.freedesktop.Platform", "основные библиотеки"), ("org.freedesktop.Sdk", "основные библиотеки")):
+        if key in ref:
+            return text
+    return ref
 
 
 def last_line(text):
@@ -636,7 +663,7 @@ class Manager(Gtk.ApplicationWindow):
             b.set_sensitive(False)
 
         def pulse():
-            if bar.get_parent() is None:
+            if bar.get_parent() is None or getattr(bar, "steps", False):   # пошли настоящие шаги — бегать не нужно
                 return False
             bar.pulse()
             return True
@@ -648,20 +675,58 @@ class Manager(Gtk.ApplicationWindow):
         self.vix.working(True, pose_do)
         self.say(doing, pose_do)
 
+        app_id = cmd[-1]
+        app_name = (r.item or {}).get("name") or app_id
+        parts = {}
+
+        def show(n, m, pct):
+            bar.steps = True
+            name = parts.get(n)
+            bar.set_fraction(min((n - 1 + pct / 100) / max(m, 1), 1))
+            bar.set_text(f"Шаг {n} из {m}: {name} — {pct}%" if name else f"Шаг {n} из {m} — {pct}%")
+
         def work():
-            # обычный язык: ошибку Викс покажет по-русски; проценты разбираются и так
-            p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                                 stdin=subprocess.DEVNULL)
+            # Проценты и шаги («2/3… 45%») flatpak печатает, только когда видит терминал и без --noninteractive
+            # (-y и так ничего не спрашивает); поэтому — псевдотерминал. Язык обычный: ошибку Викс покажет по-русски.
+            master, slave = pty.openpty()
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 250, 0, 0))   # широкий: имена не режутся
+            try:
+                p = subprocess.Popen(cmd, stdout=slave, stderr=slave, stdin=subprocess.DEVNULL, start_new_session=True)
+            finally:
+                os.close(slave)
+            dec = codecs.getincrementaldecoder("utf-8")("replace")
             tail = []
-            for chunk in iter(lambda: p.stdout.readline(), ""):
-                for part in chunk.replace("\r", "\n").splitlines():
-                    part = part.strip()
-                    if part:
-                        tail = (tail + [part])[-6:]
-                        m = re.search(r"(\d{1,3})%", part)
-                        if m:
-                            later(lambda v=int(m.group(1)): bar.set_fraction(min(v, 100) / 100) or bar.set_text(
-                                f"{doing} {v}%"))
+            buf = ""
+
+            def line(text):
+                text = ANSI.sub("", text).strip()
+                if not text:
+                    return
+                row = FLAT_ROW.match(text)
+                if row:
+                    parts[int(row.group(1))] = flat_part(row.group(2), app_id, app_name)
+                    return
+                step = FLAT_STEP.search(" " + text)
+                if step:
+                    pct = FLAT_PCT.search(text)
+                    later(show, int(step.group(1)), int(step.group(2)), min(int(pct.group(1)), 100) if pct else 0)
+                    return
+                tail.append(text)
+                del tail[:-6]
+
+            while True:
+                try:
+                    data = os.read(master, 4096)
+                except OSError:          # flatpak закончил: у псевдотерминала больше нет пишущей стороны
+                    break
+                if not data:
+                    break
+                buf += dec.decode(data)
+                *done, buf = re.split(r"[\r\n]", buf)
+                for text in done:
+                    line(text)
+            line(buf + dec.decode(b"", True))
+            os.close(master)
             return p.wait(), "\n".join(tail)
 
         def finish(res):
@@ -682,7 +747,7 @@ class Manager(Gtk.ApplicationWindow):
 
         def after():
             item["installed"] = "user"
-        self.flatpak_job(r, ["flatpak", "install", "--user", "-y", "--noninteractive", "flathub", item["id"]],
+        self.flatpak_job(r, ["flatpak", "install", "--user", "-y", "flathub", item["id"]],
                          f"Доставляю {item['name']}…", f"Готово! Доставил {item['name']}: уже в меню, открыть можно и здесь.",
                          "install", after)
 
@@ -695,7 +760,7 @@ class Manager(Gtk.ApplicationWindow):
         def after():
             item["installed"] = None
             run(["flatpak", "uninstall", "--user", "-y", "--noninteractive", "--unused"], 300)   # ненужные библиотеки
-        self.flatpak_job(r, ["flatpak", "uninstall", "--user", "-y", "--noninteractive", item["id"]],
+        self.flatpak_job(r, ["flatpak", "uninstall", "--user", "-y", item["id"]],
                          f"Убираю {item['name']}…", f"Убрал {item['name']}. Вернуть можно здесь же.", "remove", after)
 
     def launch_flatpak(self, item):
