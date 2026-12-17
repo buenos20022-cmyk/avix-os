@@ -127,6 +127,24 @@ def last_line(text):
     return lines[-1][:200] if lines else ""
 
 
+# Разделы для кнопок над результатами: категории freedesktop из каталогов AppStream (у Ubuntu и у Flathub одни и те же)
+CATEGORIES = [
+    ("Все", None),
+    ("Игры", {"Game"}),
+    ("Офис", {"Office"}),
+    ("Графика и фото", {"Graphics", "Photography"}),
+    ("Музыка и видео", {"AudioVideo", "Audio", "Video"}),
+    ("Интернет", {"Network"}),
+    ("Учёба и наука", {"Education", "Science"}),
+    ("Разработка", {"Development"}),
+    ("Система", {"System", "Settings", "Utility"}),
+]
+
+
+def in_category(a, cat):
+    return cat is None or not cat.isdisjoint(a.get("cat") or ())
+
+
 # ---------------------------------------------------------------- каталог Flathub
 class Flathub:
     def __init__(self):
@@ -154,9 +172,11 @@ class Flathub:
             if code and not have:
                 raise RuntimeError("Каталог Flathub не скачался: " + last_line(err))
             have = xml_path if os.path.exists(xml_path) else gz_path if os.path.exists(gz_path) else None
-        if have and (not os.path.exists(INDEX) or os.path.getmtime(INDEX) < os.path.getmtime(have)):
-            self.build(have)
         self.load()
+        stale = self.apps and "cat" not in self.apps[0]          # каталог собран до разделов
+        if have and (stale or not os.path.exists(INDEX) or os.path.getmtime(INDEX) < os.path.getmtime(have)):
+            self.build(have)
+            self.load()
 
     @staticmethod
     def build(path):
@@ -180,6 +200,7 @@ class Flathub:
                             if n.get("type") == "cached" and (n.get("height") in ("64", None) or not a["icon"]):
                                 a["icon"] = (n.text or "").strip()
                         a.pop("_", None)
+                        a["cat"] = [(c.text or "").strip() for c in el.findall("categories/category")]
                         if a["name"]:
                             apps.append(a)
                 el.clear()
@@ -201,11 +222,13 @@ class Flathub:
             self.apps = []
         self.ready = bool(self.apps)
 
-    def search(self, q, limit=40):
+    def search(self, q, limit=40, cat=None):
         q = q.lower().strip()
         words = q.split()
         found = []
         for a in self.apps:
+            if not in_category(a, cat):
+                continue
             names = (a["ru"].lower(), a["name"].lower())
             text = " ".join(names + (a["id"].lower(), a["sru"].lower(), a["sum"].lower()))
             if not all(w in text for w in words):
@@ -222,7 +245,10 @@ class Flathub:
                 score = max(score, 40)
             score -= 15 * a["con"] + len(a["name"]) / 100
             found.append((score, a))
-        found.sort(key=lambda x: -x[0])
+        if q:
+            found.sort(key=lambda x: -x[0])
+        else:                                   # только раздел — по алфавиту, консольные в конце
+            found.sort(key=lambda x: (x[1]["con"], (x[1]["ru"] or x[1]["name"]).lower()))
         return [a for _s, a in found[:limit]]
 
     @staticmethod
@@ -320,7 +346,8 @@ def parse_dep11(path, out):
         name = names.get("ru") or names.get("C") or pkg
         summary = sums.get("ru") or sums.get("C") or ""
         text = " ".join([pkg, *names.values(), *sums.values(), *doc.get("kw", [])]).lower()
-        out[pkg] = {"pkg": pkg, "name": name, "summary": summary, "icon": icon, "text": text}
+        out[pkg] = {"pkg": pkg, "name": name, "summary": summary, "icon": icon, "text": text,
+                    "cat": doc.get("cat", [])}
 
     def value(v):
         v = v.strip()
@@ -355,6 +382,8 @@ def parse_dep11(path, out):
                     v = value(v)
                     if v:
                         doc.setdefault(key, {})[lang] = v
+            elif key == "Categories" and st.startswith("- "):
+                doc.setdefault("cat", []).append(value(st[2:]))
             elif key == "Keywords":
                 if not st.startswith("-") and st.endswith(":"):
                     sub = st[:-1]
@@ -378,7 +407,7 @@ def ubuntu_apps():
         try:
             with open(cache, encoding="utf-8") as f:
                 data = json.load(f)
-            if data.get("stamp") == stamp and data.get("files") == len(files):
+            if data.get("stamp") == stamp and data.get("files") == len(files) and data.get("v") == 2:
                 UBU["rows"] = data["rows"]
                 return UBU["rows"]
         except (OSError, ValueError):
@@ -395,7 +424,7 @@ def ubuntu_apps():
             os.makedirs(CACHE, exist_ok=True)
             tmp = cache + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
-                json.dump({"stamp": stamp, "files": len(files), "rows": rows}, f, ensure_ascii=False)
+                json.dump({"v": 2, "stamp": stamp, "files": len(files), "rows": rows}, f, ensure_ascii=False)
             os.replace(tmp, cache)
         except OSError:
             pass
@@ -403,21 +432,25 @@ def ubuntu_apps():
         return rows
 
 
-def ubuntu_app_search(q, limit=20):
+def ubuntu_app_search(q, limit=20, cat=None):
     words = q.lower().split()
     ql = q.lower()
-    rows = [a for a in ubuntu_apps() if all(w in a["text"] for w in words)]
+    rows = [a for a in ubuntu_apps() if in_category(a, cat) and all(w in a["text"] for w in words)]
     rows.sort(key=lambda a: (a["name"].lower() != ql and a["pkg"] != ql, not a["name"].lower().startswith(ql),
                              ql not in a["name"].lower() and ql not in a["pkg"], a["icon"] is None, len(a["name"])))
+    if not ql:                      # только раздел — по алфавиту
+        rows.sort(key=lambda a: a["name"].lower())
     rows = rows[:limit]
     state = dpkg_state(a["pkg"] for a in rows)
     return [{"src": "apt", "id": a["pkg"], "name": a["name"], "summary": a["summary"], "icon": a["icon"],
              "installed": "system" if state.get(a["pkg"]) else None} for a in rows]
 
 
-def ubuntu_search(q):
-    """(программы Ubuntu со значками, прочие пакеты Ubuntu)."""
-    apps = ubuntu_app_search(q)
+def ubuntu_search(q, cat=None):
+    """(программы Ubuntu со значками, прочие пакеты Ubuntu). Выбран раздел — только программы: у пакетов разделов нет."""
+    apps = ubuntu_app_search(q, 20 if q else 150, cat)
+    if cat is not None or not q:
+        return apps, []
     return apps, apt_search(q, 15, {a["id"] for a in apps})
 
 
@@ -645,26 +678,48 @@ class Manager(Gtk.ApplicationWindow):
         find.connect("clicked", lambda *_a: self.on_search(self.entry))
         line.pack_start(find, False, False, 0)
         box.pack_start(line, False, False, 0)
+        # разделы: «Игры», «Офис»… — показывают программы раздела, вместе с поиском сужают его
+        self.cat, self.cat_label = None, "Все"
+        cats = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=False, column_spacing=4,
+                           row_spacing=4, max_children_per_line=9)
+        first = None
+        for label, cat in CATEGORIES:
+            b = Gtk.RadioButton.new_with_label_from_widget(first, label)
+            b.set_mode(False)                  # кнопка, а не кружок
+            first = first or b
+            b.connect("toggled", self.on_category, label, cat)
+            cats.add(b)
+        box.pack_start(cats, False, False, 0)
         self.results = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
         scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
         scroll.add(self.results)
         box.pack_start(scroll, True, True, 0)
         return box
 
+    def on_category(self, button, label, cat):
+        if not button.get_active():
+            return
+        self.cat, self.cat_label = cat, label
+        self.on_search(self.entry)
+
     def on_search(self, entry):
         q = entry.get_text().strip()
+        cat = self.cat
         self.query_no += 1
         number = self.query_no
         for r in self.results.get_children():
             r.destroy()
-        if len(q) < 2:
+        if len(q) < 2 and cat is None:
             return
-        self.say(f"Ищу «{q}»…", "search")
+        if len(q) < 2:
+            q = ""
+        self.say(f"Ищу «{q}»…" if q else f"Собираю раздел «{self.cat_label}»…", "search")
 
         def work():
             inst = flatpak_installed()
             hub = [{"src": "flathub", "id": a["id"], "name": a["ru"] or a["name"], "summary": a["sru"] or a["sum"],
-                    "icon": Flathub.icon(a), "installed": inst.get(a["id"], (None,))[0]} for a in self.hub.search(q)]
+                    "icon": Flathub.icon(a), "installed": inst.get(a["id"], (None,))[0]}
+                   for a in self.hub.search(q, 40 if q else 150, cat)]
             return inst, hub
         in_thread(work, lambda r: self.found(r, number, q))
 
@@ -677,7 +732,8 @@ class Manager(Gtk.ApplicationWindow):
         self.installed, hub = r
         # Ubuntu первым (решение владельца 17.12.2026): обычные пакеты для всех, с паролем администратора;
         # Flathub ниже — свежее, но в песочнице. Поиск по Ubuntu в памяти — доли секунды, ждём его и рисуем оба.
-        in_thread(lambda: ubuntu_search(q), lambda a: self.found_apt(a, number, q, hub))
+        cat = self.cat
+        in_thread(lambda: ubuntu_search(q, cat), lambda a: self.found_apt(a, number, q, hub))
 
     def found_apt(self, apt, number, q, hub):
         if number != self.query_no:         # уже ищут другое
@@ -697,8 +753,14 @@ class Manager(Gtk.ApplicationWindow):
                 self.results.add(self.row(item))
         self.results.show_all()
         apt = apps + apt
-        if not hub and not apt:
-            self.say(f"По «{q}» ничего нет. Попробуйте другое слово или по-английски: «photo», «music».", "curious", 5)
+        where = f" в разделе «{self.cat_label}»" if self.cat is not None else ""
+        if not hub and not apt and not q:
+            self.say(f"В разделе «{self.cat_label}» пусто.", "curious", 5)
+        elif not q:
+            self.say(f"Раздел «{self.cat_label}»: Ubuntu {len(apps)}, Flathub {len(hub)}. Можно сузить поиском.",
+                     "idea", 4)
+        elif not hub and not apt:
+            self.say(f"По «{q}»{where} ничего нет. Попробуйте другое слово или по-английски: «photo», «music».", "curious", 5)
         elif not self.hub.ready:
             self.say(f"Нашёл в Ubuntu: {len(apt)}. Каталог Flathub ещё готовится.", "idea", 4)
         else:
