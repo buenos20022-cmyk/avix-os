@@ -1154,5 +1154,5 @@
   - Вывод: «со своими библиотеками на любой Linux» для рабочего стола с RDP = контейнер (Xorg, xorgxrdp, PAM,
     sesman привязаны к системе; AppImage/Flatpak их не несут). В проекте уже есть docker/ (VNC+RDP, Ubuntu 24.04).
     На imex Docker уже стоит (Marzban).
-  - [ ] Предложено владельцу: образ avix-lite (Ubuntu 24.04 внутри, наши пакеты, без браузера/Flatpak/заставок/picom),
-        RDP 3389 наружу, ограничения --memory≈600m --cpus=0.7, VPN и Marzban не трогаем.
+  - [x] Владелец: контейнер «не подходит. Значит делаем сборку отдельную под 22 ubuntu». Возвращаемся к плану:
+        наши пакеты пересобираем под jammy в chroot /var/tmp/jammy-build (debootstrap) на insgames.
