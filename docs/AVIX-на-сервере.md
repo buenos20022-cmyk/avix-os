@@ -1140,8 +1140,8 @@
 - Помеха: avix-on-server.sh требует noble; наши xrdp 0.10.7/xorgxrdp, plank+avix4, picom v13 собраны под 24.04
   и на 22.04 не встанут. PyQt6 в 22.04 нет (заставки).
 - План (ждёт решений владельца):
-  - [ ] Решение: обновить imex до 24.04 ИЛИ пересобрать наши пакеты под 22.04 (в контейнере jammy на insgames).
-  - [ ] Решение: RDP наружу (3389 + fail2ban) ИЛИ только через SSH-туннель (порт не открываем).
+  - [x] Решение владельца: пересобрать наши пакеты под 22.04 (контейнер jammy на insgames); imex не обновляем.
+  - [x] Решение владельца: RDP наружу (3389 + fail2ban), как на insgames.
   - [ ] Сценарий scripts/avix-on-server-lite.sh: без Chrome, Flatpak, заставок, PipeWire, picom (lite-mode),
         gvfs/tumbler по минимуму; xfce4 + наши: панель, док, виджеты, менеджер (только apt), Thunar.
   - [ ] Защита VPN: xray, docker/containerd — OOMScoreAdjust=-900; earlyoom с --avoid xray|dockerd|containerd|sshd,
