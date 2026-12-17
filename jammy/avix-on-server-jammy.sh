@@ -57,6 +57,16 @@ for p in $(grep -hv '^\s*#' "$A/config/packages.list"); do
 done
 "${APT[@]}" "${PK[@]}" pulseaudio pulseaudio-utils python3-pip
 "${APT[@]}" $(grep -hv '^\s*#' "$A/config/packages-optional.list") || true
+# Каталог программ (AppStream) для менеджера: названия, описания, значки. apt скачивает его только при установленном
+# пакете appstream, а значки в 22.04 по умолчанию выключены (в 24.04 включены) — без этого менеджер пуст (imex, 17.12.2026).
+cat > /etc/apt/apt.conf.d/51avix-appstream-icons <<'EOF'
+// AVIX: значки программ для менеджера приложений (в Ubuntu 22.04 выключены по умолчанию, в 24.04 включены)
+Acquire::IndexTargets::deb::DEP-11-icons-small::DefaultEnabled "true";
+Acquire::IndexTargets::deb::DEP-11-icons::DefaultEnabled "true";
+EOF
+apt-config dump >/dev/null
+apt-get update -q
+ls /var/lib/app-info/yaml/*.yml.gz >/dev/null && ls -d /var/lib/app-info/icons/*/64x64 >/dev/null
 
 log "xrdp 0.10.7 (свой, собран под 22.04)"
 getent passwd xrdp >/dev/null || { echo "нет пользователя xrdp: пакет xrdp не установлен"; exit 1; }

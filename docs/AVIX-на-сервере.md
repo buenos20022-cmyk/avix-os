@@ -1205,3 +1205,9 @@
   - imex «А заставки где?»: administrator создан ДО установки — /etc/skel (.xscreensaver с «AVIX: Волны/Матрица»,
     Thunar uca.xml) ему не попал. Скопировано (старые *.before-avix), xscreensaver-command -restart.
     jammy/avix-on-server-jammy.sh: шаг «Пользователи, созданные до установки» — то же для всех uid ≥ 1000.
+  - imex, менеджер: «Поиск не работает», «Без значков», «Без описания». Причина: нет AppStream (/var/lib/app-info) —
+    apt update был до установки пакета appstream, а значки DEP-11 в 22.04 выключены (DefaultEnabled false).
+    /etc/apt/apt.conf.d/51avix-appstream-icons + apt-get update: 1906 программ, все со значком и описанием; поиск
+    находит (первый поиск ~20 с — холодный apt на 1 ядре, дальше 0,6 с). Кэш менеджера ubuntu-apps.json удалён.
+    Грабли: printf с кавычками через ssh записал битый apt.conf — apt сломался на минуту; писать только heredoc в файле.
+    jammy-установщик: файл конфигурации + повторный apt-get update после пакетов, проверка yaml и icons.
