@@ -7,7 +7,8 @@
   AVIX-windows  — как в Windows: кнопки справа, «свернуть/развернуть/закрыть» значками,
                   крестик при наведении становится красным.
 Для экранов Retina — варианты *-xhdpi (всё вдвое крупнее), их выбирает avix-hidpi.
-Заголовок светлый, в тон теме Greybird, чтобы окна программ выглядели цельно.
+Заголовок светлый, в тон теме Greybird, чтобы окна программ выглядели цельно; тёмные варианты
+*-dark — в тон Greybird-dark (переключает «Вид окон и тема», avix-window-style light|dark).
 
 Запуск (нужен Pillow):  python make-window-themes.py
 Результат: overlay/usr/share/themes/AVIX-mac[-xhdpi]/xfwm4, AVIX-windows[-xhdpi]/xfwm4
@@ -26,18 +27,45 @@ BORDER = 4
 RADIUS = 9
 CORNER_W = 12
 
-PAL = {
-    "active": {"top": (246, 246, 246), "bottom": (222, 222, 222), "edge": (163, 163, 163),
-               "light": (255, 255, 255), "frame": (222, 222, 222), "text": "#2B2B2B"},
-    "inactive": {"top": (244, 244, 244), "bottom": (236, 236, 236), "edge": (196, 196, 196),
-                 "light": (252, 252, 252), "frame": (236, 236, 236), "text": "#8C8C8C"},
+LIGHT = {
+    "pal": {
+        "active": {"top": (246, 246, 246), "bottom": (222, 222, 222), "edge": (163, 163, 163),
+                   "light": (255, 255, 255), "frame": (222, 222, 222), "text": "#2B2B2B"},
+        "inactive": {"top": (244, 244, 244), "bottom": (236, 236, 236), "edge": (196, 196, 196),
+                     "light": (252, 252, 252), "frame": (236, 236, 236), "text": "#8C8C8C"},
+    },
+    "mac_off": ((214, 214, 214), (190, 190, 190)),
+    "glyph": ((51, 51, 51), (150, 150, 150)),        # значки Windows: активное и неактивное окно
+    "hover": (0, 0, 0),                              # подложка кнопки Windows при наведении
+    "body": (255, 255, 255), "bar": (120, 120, 120),  # окно и «текст» на картинке для окна выбора
 }
+# Тёмная — в тон Greybird-dark (фон окон #3B3E3F)
+DARK = {
+    "pal": {
+        "active": {"top": (64, 67, 69), "bottom": (50, 53, 55), "edge": (22, 24, 25),
+                   "light": (84, 88, 90), "frame": (50, 53, 55), "text": "#E6E6E6"},
+        "inactive": {"top": (54, 57, 59), "bottom": (48, 51, 53), "edge": (30, 32, 33),
+                     "light": (64, 67, 69), "frame": (48, 51, 53), "text": "#8E9193"},
+    },
+    "mac_off": ((92, 95, 97), (74, 77, 79)),
+    "glyph": ((228, 228, 228), (132, 135, 137)),
+    "hover": (255, 255, 255),
+    "body": (59, 62, 63), "bar": (170, 172, 174),
+}
+LOOK = LIGHT
+PAL = LOOK["pal"]
 MAC = {  # заливка, обводка, значок
     "close": ((255, 95, 87), (224, 68, 62), (77, 0, 0)),
     "hide": ((254, 188, 46), (222, 161, 35), (153, 87, 0)),
     "maximize": ((40, 200, 64), (26, 171, 41), (0, 101, 0)),
 }
-MAC_OFF = ((214, 214, 214), (190, 190, 190))
+MAC_OFF = LOOK["mac_off"]
+
+
+def use(look):
+    """Выбрать светлую или тёмную палитру для всего, что рисуется дальше."""
+    global LOOK, PAL, MAC_OFF
+    LOOK, PAL, MAC_OFF = look, look["pal"], look["mac_off"]
 
 
 def lerp(a, b, t):
@@ -141,12 +169,13 @@ def win_button(kind, state, look, s, toggled=False):
     img = title_strip(state, w, h)
     if kind not in ("close", "hide", "maximize"):
         return img
-    glyph = (51, 51, 51) if state == "active" else (150, 150, 150)
+    glyph = LOOK["glyph"][0 if state == "active" else 1]
+    hover = LOOK["hover"]
     bg = None
     if look == "prelight":
-        bg, glyph = ((232, 17, 35), (255, 255, 255)) if kind == "close" else ((0, 0, 0, 28), glyph)
+        bg, glyph = ((232, 17, 35), (255, 255, 255)) if kind == "close" else (hover + (28,), glyph)
     elif look == "pressed":
-        bg, glyph = ((241, 112, 122), (255, 255, 255)) if kind == "close" else ((0, 0, 0, 52), glyph)
+        bg, glyph = ((241, 112, 122), (255, 255, 255)) if kind == "close" else (hover + (52,), glyph)
     if bg is not None:
         layer = Image.new("RGBA", (w, h - 2 * s), bg if len(bg) == 4 else bg + (255,))
         img.alpha_composite(layer, (0, 2 * s))
@@ -193,8 +222,9 @@ shadow_opacity=40
 """
 
 
-def build(style, s):
-    name = f"AVIX-{style}" + ("-xhdpi" if s == 2 else "")
+def build(style, s, dark=False):
+    use(DARK if dark else LIGHT)
+    name = f"AVIX-{style}" + ("-dark" if dark else "") + ("-xhdpi" if s == 2 else "")
     out = os.path.join(OUT, name, "xfwm4")
     os.makedirs(out, exist_ok=True)
     for state in ("active", "inactive"):
@@ -222,16 +252,17 @@ def build(style, s):
                     img.save(os.path.join(out, f"{n}-{look}.png"))
     with open(os.path.join(out, "themerc"), "w", encoding="utf-8", newline="\n") as f:
         f.write(THEMERC.format(
-            desc="кнопки как в macOS" if style == "mac" else "кнопки как в Windows",
+            desc=("кнопки как в macOS" if style == "mac" else "кнопки как в Windows") + (", тёмная" if dark else ""),
             at=PAL["active"]["text"], it=PAL["inactive"]["text"],
             align="center" if style == "mac" else "left",
             boff=(6 if style == "mac" else 0) * s))
     return name
 
 
-def preview(style, s=2, width=300):
-    """Картинка заголовка окна для окна настройки «Вид окон»."""
-    name = f"AVIX-{style}" + ("-xhdpi" if s == 2 else "")
+def preview(style, s=2, width=300, dark=False):
+    """Картинка заголовка окна для окна настройки «Вид окон и тема»."""
+    use(DARK if dark else LIGHT)
+    name = f"AVIX-{style}" + ("-dark" if dark else "") + ("-xhdpi" if s == 2 else "")
     src = os.path.join(OUT, name, "xfwm4")
     piece = lambda n: Image.open(os.path.join(src, n + ".png")).convert("RGBA")  # noqa: E731
     W, th = width * s, TITLE_H * s
@@ -253,20 +284,21 @@ def preview(style, s=2, width=300):
             x -= b.width
             img.alpha_composite(b, (x, 0))
     d = ImageDraw.Draw(img)
-    d.rectangle((0, th, W - 1, th + 26 * s - 1), fill=(255, 255, 255, 255), outline=(163, 163, 163, 255))
+    d.rectangle((0, th, W - 1, th + 26 * s - 1), fill=LOOK["body"] + (255,), outline=PAL["active"]["edge"] + (255,))
     # условный «текст заголовка» серыми полосками, чтобы не зависеть от шрифтов
     bar_w = 90 * s
     bx = (W - bar_w) // 2 if style == "mac" else 12 * s
-    d.rounded_rectangle((bx, th // 2 - 3 * s, bx + bar_w, th // 2 + 3 * s), radius=3 * s, fill=(120, 120, 120, 255))
+    d.rounded_rectangle((bx, th // 2 - 3 * s, bx + bar_w, th // 2 + 3 * s), radius=3 * s, fill=LOOK["bar"] + (255,))
     out = os.path.join(HERE, "..", "overlay", "usr", "share", "avix", "window-style")
     os.makedirs(out, exist_ok=True)
-    img.save(os.path.join(out, f"{style}.png"))
+    img.save(os.path.join(out, f"{style}" + ("-dark" if dark else "") + ".png"))
 
 
 if __name__ == "__main__":
-    made = [build(style, s) for style in ("mac", "windows") for s in (1, 2)]
-    for style in ("mac", "windows"):
-        preview(style)
+    made = [build(style, s, dark) for dark in (False, True) for style in ("mac", "windows") for s in (1, 2)]
+    for dark in (False, True):
+        for style in ("mac", "windows"):
+            preview(style, dark=dark)
     sys.stdout.reconfigure(encoding="utf-8")
     print("готово:", ", ".join(made))
     sys.exit(0)
