@@ -1173,6 +1173,17 @@
     - Грабли: resolv.conf внутри chroot стал битой ссылкой после установки пакетов → заменён файлом,
       nspawn с --resolv-conf=replace-uplink.
     - Нет в jammy: python3-pyqt6 (заставки) → PyQt6 с PyPI (со своим Qt); pipewire-alsa, pipewire-module-xrdp.
-    - [ ] Сценарий jammy/avix-on-server-jammy.sh (как scripts/avix-on-server.sh, но: noble→jammy, наши пакеты из
-          jammy/out, PulseAudio вместо PipeWire, PyQt6 из pip, без Chrome; Marzban/xray: OOMScoreAdjust, earlyoom --avoid).
-    - [ ] Проба на копии jammy (1 ядро, 1 ГБ), затем imex.
+    - [x] Сценарий jammy/avix-on-server-jammy.sh. Не трогает: ядро, загрузчик, сеть, SSH, имя сервера, /etc/hosts,
+          /etc/os-release (в 24.04 там noble!), часовой пояс, язык системы (русский — /etc/X11/Xsession.d/05avix-locale),
+          настройки памяти под zram (90-avix-memory.conf: swappiness 150 — на диске с подкачкой вредно), Chrome.
+          Службы xray/docker/containerd/ssh: OOMScoreAdjust=-900 (и сразу для запущенных и процессов контейнеров);
+          earlyoom --avoid службы сервера, --prefer рабочий стол. Камера: v4l2loopback не собрался — пакет снимается.
+    - [x] Проба на копии: /var/tmp/jammy-test (debootstrap jammy + systemd), nspawn, machine-jammy\x2dtest.scope
+          MemoryMax=1G MemorySwapMax=1G CPUQuota=100% (systemd-run на сам nspawn пределы НЕ даёт — задавать scope).
+          Установка ~9,5 мин, ошибок нет, +~2 ГБ диска. RDP на 3390, X11DisplayOffset=30 (сеть общая с insgames),
+          fail2ban в копии замаскирован. Вход xfreerdp3 (поставлен на insgames): стол, часы, док, панель, picom, Punto.
+          Память сеанса (PSS) 444 МБ, процессор копии в покое 7 %.
+    - [ ] Убрать Chrome из дока в версии 22.04 (браузера нет).
+    - [ ] imex: пользователь (пароль задаёт владелец), установка, проверка Marzban/xray до/во время/после.
+  - Грабли: tools/shot.py был перезаписан снимком (передал $SHOT как путь вывода). Переписан заново (Gdk), с защитой
+    от записи поверх себя. Папка ~/.avixchk должна отсутствовать перед hidden-run — свои файлы туда не класть.
