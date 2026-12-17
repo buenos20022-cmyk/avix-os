@@ -160,6 +160,12 @@ if [ -f /etc/xrdp/startwm.sh ]; then
         sed -i 's/^rdp_layout_us=us$/rdp_layout_us=us,ru/; s/^rdp_layout_ru=ru$/rdp_layout_ru=us,ru/' "$K"
         grep -q '^\[rdp_keyboard_avix\]' "$K" || printf '\n; AVIX: клавиатура ПК и Mac (тип 4, подтип 0: Windows App, mstsc)\n[rdp_keyboard_avix]\nkeyboard_type=4\nkeyboard_subtype=0\nrdp_layouts=default_rdp_layouts\nlayouts_map=default_layouts_map\noptions=grp:alt_shift_toggle,grp:win_space_toggle\n' >> "$K"
     fi
+    # сочетания и для Mac (тип 4, подтип 3) и для всех прочих: xrdp иначе пишет options [] (проверено 18.12.2026)
+    [ -f "$K" ] && sed -i '/^layouts_map=default_layouts_map$/{n;/^options=/!i options=grp:alt_shift_toggle,grp:win_space_toggle
+}; /^layouts_map=rdp_layouts_map_mac$/{n;/^options=/!i options=grp:alt_shift_toggle,grp:win_space_toggle
+}' "$K"
+    # IBus: настройки AVIX (90_avix-ibus.gschema.override) вступают в силу после компиляции схем
+    glib-compile-schemas /usr/share/glib-2.0/schemas/ 2>/dev/null || true
     # при переподключении xrdp сбрасывает сочетания переключения раскладки — возвращаем их
     install -m 755 /usr/local/libexec/avix-xrdp-reconnect /etc/xrdp/reconnectwm.sh
     chmod 755 /usr/local/libexec/avix-remote-gate

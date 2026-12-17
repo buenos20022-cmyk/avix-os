@@ -512,3 +512,62 @@
     Обновить: extras/opensource/make.sh, затем ghpub.py снова — новый коммит поверх.
   Отдельно на потом: переключатель раскладки, который не конфликтует при RDP (замолкает, когда активно окно
   удалённого рабочего стола; копии в одной сети договариваются) — Linux, потом Mac/Windows.
+
+  - **План: ввод готовыми буквами (Unicode) из Windows App** (18.12.2026, владелец: «Давай соберём»). Отметка [x] = выполнено.
+    Зачем: Punto Switcher только на Mac. В Windows App меню Connections → Keyboard Mode → Unicode (⌃⌘U) шлёт готовые буквы,
+    Punto исправил слово — на сервер приходит правильный текст. Проверка владельца: в Windows работает, в AVIX русские буквы пропадают.
+    Причина: наш xrdp 0.10.7 кладёт готовую букву только если она есть в его раскладке (у Mac — US). Приём через IBus
+    есть лишь в ветке devel (PR 3058, май 2024), в выпуски 0.10 не вошёл. Ставить новую версию не нужно — перенести эту правку.
+    - [x] Перенесён PR 3058 (+ input_ibus.c из devel). Три куска вручную: client_info.h, configure.ac, chansrv/Makefile.am.
+      Дерево: /var/tmp/avix-xrdp/ibus/try. В проект `avix-unicode.patch` ещё не положен (первая разница потеряла папку xrdp/).
+    - [x] Собрано 18.12.2026 в chroot: /var/tmp/avix-xrdp/root/out-uni (--enable-ibus, 2 мин).
+    - [x] ibus, ibus-gtk3, ibus-gtk4 (без im-config). /usr/share/glib-2.0/schemas/90_avix-ibus.gschema.override:
+      системные раскладки, без своих сочетаний и значка. /etc/profile.d/avix-ibus.sh (GTK/QT/GLFW_IM_MODULE, XMODIFIERS),
+      /etc/xdg/autostart/avix-ibus.desktop (ibus-daemon --panel disable), xsettings Gtk/IMModule=ibus у владельца.
+    - [x] Частично: клиента RDP на сервере нет, пароль вводить нельзя. Новый xrdp на 127.0.0.1:3390 ответил как рабочий
+      (X.224 + TLS 1.3 с тем же сертификатом). Вход и буквы проверяет владелец.
+    - [x] 18.12.2026 01:13 (владелец был отключён): 21 файл (uni.sh), откат: `cd / && sudo tar xzf /var/tmp/avix-xrdp/old-unicode.tgz`
+      и перезапуск xrdp xrdp-sesman. В сеансе :10 запущен ibus-daemon, chansrv заменён (swap6.py), Xorg, камера, us,ru целы.
+    - [ ] Владелец проверяет в Windows App (Unicode), затем проект: build-xrdp.sh, архив, сумма в install.sh, packages.list, GitHub.
+    - **Ошибка 18.12.2026 01:13:** вместе с xrdp перезапущен xrdp-sesman — он забывает открытые сеансы. При входе создался
+      новый :11 и спросил облачный пароль; прежний :10 жив, но недоступен. НЕ перезапускать xrdp-sesman при открытом сеансе
+      (достаточно `systemctl restart xrdp`). Временная помощь с разрешения владельца: раздел [AVIX10] первым в /etc/xrdp/xrdp.ini —
+      прямо к /var/run/xrdp/1000/xrdp_display_10, пароль проверяется как у administrator (без облачного, как при обычном возврате).
+      Служба avix-s10-cleanup уберёт раздел, когда Xorg :10 (pid 6184) завершится; прежний файл /var/tmp/avix-xrdp/xrdp.ini.before-s10.
+    - Первое подключение: chansrv «failed to get origin global engine» — у IBus не был выбран способ ввода. Исправлено:
+      `ibus engine xkb:us::eng` в сеансе, preload-engines в 90_avix-ibus.gschema.override, автозапуск выбирает его после ibus-daemon.
+    - При прямом входе [AVIX10] reconnectwm.sh не запускается — пропали Alt+Shift/Win+Пробел (вернул setxkbmap).
+      В /etc/xrdp/xrdp_keyboard.ini добавлено options=grp:alt_shift_toggle,grp:win_space_toggle в [default] и [rdp_keyboard_mac]
+      (было только в [rdp_keyboard_avix], а xrdp писал options []). Прежний файл /var/tmp/avix-xrdp/xrdp_keyboard.ini.before-options.
+      [ ] Проверить после переподключения: в /var/log/xrdp.log options не пустые, русские буквы в Unicode.
+    - Проверка владельца 18.12.2026 ~01:30: русские буквы пошли («Привет»), но в начале слов путаница: «Gвет», «GhПвет», «Неддщ».
+      Причина: xrdp сначала ищет букву в своей таблице (Mac при входе сообщил keylayout 0x419) и шлёт клавишу, которую сервер
+      толкует по СВОЕЙ текущей раскладке; через IBus идут только буквы, которых в таблице нет.
+      [x] Правка xrdp_wm_key_unicode: при работающем IBus (UIS_ACTIVE) все печатные (>= 0x20) — через IBus, таблицу не смотреть.
+      [x] (01:3x, прежний /var/tmp/avix-xrdp/xrdp.before-allibus; xrdp-sesman BindsTo=xrdp — перезапуск xrdp перезапускает и его) Пересобрать, заменить /usr/sbin/xrdp, перезапустить ТОЛЬКО xrdp (не sesman), владелец переподключается к :10.
+    - После правки путаница осталась («Gh вет», «Рудeo»). Запись нажатий X (xinput, 01:36, удалена): букв клавишами НЕТ,
+      только Shift_L+Alt_L (Shift+Option на Mac = Alt+Shift, переключает и раскладку сервера), BackSpace, End.
+      Значит, все буквы шли готовыми через IBus, и первые 2–3 после ⌘Пробел Windows App САМ шлёт в старой раскладке
+      (запаздывает смена раскладки на Mac). Сервер это не исправит. [ ] Владелец проверяет то же в сеансе Windows.
+    - 01:43 временная запись нажатий в xrdp (только при файле /run/xrdp/avix-keylog; строки «AVIX key:» в xrdp.log).
+      Проверка 01:46 (Punto закрыт): пришло unicode «ghbdtn», ⌘ (scan 0x5b, сам Пробел не приходит), «Привет», ⌘, «Hello» —
+      всё верно, клавишами букв нет. Владелец: переключение ⌘Пробел работает и в Windows, и в AVIX.
+      Флажок удалён, строки из xrdp.log удалены. Код записи пока в /usr/sbin/xrdp (спит без флажка) —
+      [x] Чистый xrdp (без записи) собран и положен в /usr/sbin/xrdp; в силу вступит при перезапуске службы xrdp
+      (заодно xrdp снова начнёт писать в /var/log/xrdp.log: сейчас пишет в удалённый файл после sed -i).
+    - [x] 18.12.2026 В проект: avix-unicode.patch (PR 3058 + «всё через IBus»), --enable-ibus и libibus-1.0-dev в build-xrdp.sh,
+      архив и сумма в install.sh, ibus/ibus-gtk3/ibus-gtk4 в packages.list, gschema override, profile.d, autostart,
+      options= в xrdp_keyboard.ini. Затем GitHub.
+      Сделано: extras/xrdp/avix-unicode.patch (12 файлов, проверен на копии старого дерева), build-xrdp.sh (libibus-1.0-dev,
+      правка, ./bootstrap, --enable-ibus), архив пересобран (21 файл; прежний /var/tmp/avix-xrdp/xrdp-0.10.7-avix.tar.xz.before-unicode),
+      SHA256 и libibus-1.0-5 в install.sh, packages.list (ibus ibus-gtk3 ibus-gtk4), overlay: gschema override, profile.d, autostart;
+      chroot-configure.sh: options= в xrdp_keyboard.ini и glib-compile-schemas.
+    - Итог владельца 18.12.2026 ~02:00: с Punto на Mac в AVIX «Привет Hello» верно, переключение ⌘Пробел работает.
+      Возможная редкая каша: Backspace от Punto идёт клавишей (сразу в X), а буквы — через IBus; порядок может нарушиться.
+      Если всплывёт — пускать Backspace тоже через IBus (forward_key_event в XrdpIme).
+    - [ ] По просьбе владельца: облачный пароль — переключатель в «Настройки → Безопасность» (сейчас всегда включён).
+    - Отдельно на потом: **AVIX Punto** для случая, когда AVIX — основная система (Punto для Linux нет, xneur заброшен).
+      Делать способом ввода IBus (видит слово до программы, меняет без Backspace, работает в X11 и Wayland).
+      Правило: исправляет один — на машине с клавиатурой; удалённые получают готовые буквы (FreeRDP тоже умеет Unicode).
+    Отдельно на потом (мысль владельца 18.12.2026): оболочка должна ставиться «одним патчем» на любой Linux, со своими библиотеками,
+    без жёсткой привязки к Ubuntu 24.04. Обсудить подход (свой каталог /opt/avix с библиотеками, Flatpak/AppImage для программ).

@@ -1,6 +1,7 @@
 #!/bin/bash
 # xrdp 0.10.7 + xorgxrdp 0.10.5 поверх пакетов Ubuntu 24.04 (там xrdp 0.9.24).
 # Зачем: 0.9 передаёт экран кусками картинок, 0.10 — видеопотоком H.264, движение плавнее.
+# Пятая, avix-unicode.patch: готовые буквы из Windows App (режим Unicode) через IBus; Punto Switcher на Mac исправляет и в AVIX.
 # Вторая правка, avix-clipboard.patch: файлы из буфера не теряются и не обрезаются, при обрыве связи ошибка вместо зависания.
 # Третья, avix-camera.patch: границы сообщений в xrdpapi, нужны программе extras/camera.
 # Четвёртая, avix-audio.patch: звук в AAC (libavcodec60); клиенту без AAC (Windows App на Mac) несжатый 22 кГц, вдвое легче; микрофон 16 кГц моно с усилением ×4 и ограничителем.
@@ -10,13 +11,13 @@
 # Выполняется внутри собираемой системы, пакет xrdp из Ubuntu уже стоит (пользователь xrdp, службы).
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
-SHA256=b5ade8187fac380585bf7c661db7ba5f37a16a1e5c5da26f180906be527f4169
+SHA256=dd4263f8e44a232944a77d53af1f6aa7433959a70c72b7ac8500b09dc7754564
 getent passwd xrdp >/dev/null || { echo "нет пользователя xrdp: пакет xrdp не установлен"; exit 1; }
 echo "$SHA256  $HERE/xrdp-0.10.7-avix.tar.xz" | sha256sum -c -
 
 DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     libimlib2t64 libx264-164 libjpeg-turbo8 libfuse3-3 libopus0 libmp3lame0 libpixman-1-0 \
-    libxkbfile1 libxrandr2 libxfixes3 libssl3t64 libpam0g ssl-cert
+    libxkbfile1 libxrandr2 libxfixes3 libssl3t64 libpam0g ssl-cert libibus-1.0-5
 tar -C / --no-same-owner --keep-directory-symlink -xJf "$HERE/xrdp-0.10.7-avix.tar.xz"
 
 # Xorg из Ubuntu: /usr/bin/Xorg — обёртка, которая не пускает запуск не с консоли

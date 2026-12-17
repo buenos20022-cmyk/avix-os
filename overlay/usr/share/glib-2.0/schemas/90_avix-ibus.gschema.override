@@ -1,0 +1,11 @@
+# AVIX: IBus нужен только для приёма готовых букв по RDP (режим Unicode в Windows App).
+# Раскладки и их переключение остаются за системой.
+[org.freedesktop.ibus.general]
+preload-engines=['xkb:us::eng']
+use-system-keyboard-layout=true
+use-global-engine=true
+[org.freedesktop.ibus.general.hotkey]
+triggers=@as []
+[org.freedesktop.ibus.panel]
+show=0
+show-icon-on-systray=false

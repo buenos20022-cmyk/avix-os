@@ -72,3 +72,5 @@ virtualbox-guest-utils
 virtualbox-guest-x11
 qemu-guest-agent
 spice-vdagent
+# приём готовых букв по RDP (Windows App, режим Unicode)
+ibus ibus-gtk3 ibus-gtk4
