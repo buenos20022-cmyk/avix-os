@@ -27,22 +27,22 @@ FILL = 0.92          # доля квадрата, которую занимае�
 SHEETS = [
     ("00-base.png", 9, 7, [
         "user-home folder-home gnome-fs-home folder-blue-home go-home avix-home user-home-app",
-        "folder inode-directory folder-blue gnome-fs-directory stock_folder",
+        "folder inode-directory folder-blue gnome-fs-directory stock_folder org.xfce.thunar thunar system-file-manager file-manager nemo org.gnome.Nautilus pcmanfm",
         None,                                    # документ — есть в листе типов файлов
         "image-x-generic image-viewer org.xfce.ristretto ristretto eog org.gnome.eog multimedia-photo-viewer shotwell",
-        "audio-x-generic audio-player multimedia-audio-player rhythmbox org.gnome.Rhythmbox3 lollypop",
+        "audio-x-generic audio-player multimedia-audio-player rhythmbox org.gnome.Rhythmbox3 lollypop applications-multimedia multimedia",
         "video-x-generic multimedia-video-player org.xfce.parole parole totem org.gnome.Totem vlc",
         None, None, None,                        # скачать, отправить, корзина (корзина — в листе папок)
 
         "computer",
         "computer-laptop",
-        "web-browser internet-web-browser applications-internet-app",
+        "web-browser internet-web-browser applications-internet-app applications-internet internet applications-network",
         "network-workgroup",
         "printer printer-network preferences-desktop-printer system-config-printer org.xfce.PrinterSettings",
         "scanner simple-scan org.gnome.SimpleScan",
         "preferences-system org.xfce.settings.manager xfce4-settings-manager systemsettings gnome-control-center "
-        "org.gnome.Settings preferences-other-app",
-        "preferences-other org.xfce.settings.editor xfce4-settings-editor",
+        "org.gnome.Settings preferences-other-app applications-system system settings applications-administration preferences-system-hardware",
+        "preferences-other org.xfce.settings.editor xfce4-settings-editor applications-utilities utilities accessories applications-accessories applications-utilities-app",
         "system-shutdown gnome-session-halt xfsm-shutdown",
 
         None,                                    # синяя кнопка питания
@@ -56,7 +56,7 @@ SHEETS = [
         "dialog-warning",
 
         "utilities-terminal terminal org.xfce.terminal xfce4-terminal org.xfce.terminalemulator org.gnome.Console "
-        "org.gnome.Terminal kitty",
+        "org.gnome.Terminal kitty applications-development development applications-development-app",
         None,                                    # второй терминал
         "package-x-generic system-software-install synaptic softwarecenter software-store applications-store "
         "gnome-software org.gnome.Software",
@@ -75,7 +75,7 @@ SHEETS = [
         "audio-input-microphone gnome-sound-recorder org.gnome.SoundRecorder",
         "camera-web camera-video",
         "audio-headphones audio-headset",
-        "input-gaming applications-games-app gnome-games steam-generic",
+        "input-gaming applications-games-app gnome-games steam-generic applications-games games",
         None,                                    # джойстик
 
         "office-calendar x-office-calendar org.gnome.Calendar evolution-calendar",
@@ -89,12 +89,12 @@ SHEETS = [
 
         "preferences-desktop-wallpaper",
         "applications-graphics-app preferences-desktop-color",
-        "applications-graphics",
+        "applications-graphics graphics",
         "preferences-desktop-font",
         "internet-mail mail-client evolution mail-message thunderbird",
         "internet-chat empathy pidgin",
         "accessories-notes basket xpad gnote",
-        "system-users users config-users",
+        "system-users users config-users x-office-address-book org.gnome.Contacts",
         "avatar-default user-info",
     ]),
     ("01-folders.png", 4, 4, [
@@ -144,7 +144,7 @@ SHEETS = [
         "application-vnd.openxmlformats-officedocument.presentationml.presentation application-vnd.ms-powerpoint",
         "text-x-generic text-plain",
         "x-office-document application-vnd.oasis.opendocument.text "
-        "application-vnd.openxmlformats-officedocument.wordprocessingml.document application-msword application-rtf",
+        "application-vnd.openxmlformats-officedocument.wordprocessingml.document application-msword application-rtf applications-office office",
         "text-x-csrc text-x-chdr text-x-c++src text-x-python text-x-java text-x-javascript application-javascript "
         "application-json application-xml text-xml text-x-makefile text-x-go text-x-rust",
         "text-x-script application-x-shellscript text-x-sh",

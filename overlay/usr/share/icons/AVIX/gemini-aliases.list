@@ -1,17 +1,17 @@
 # главное имя (PNG в NxN/gemini) и синонимы; ставит /usr/lib/avix/avix-icon-aliases
 user-home folder-home gnome-fs-home folder-blue-home go-home avix-home user-home-app
-folder inode-directory folder-blue gnome-fs-directory stock_folder
+folder inode-directory folder-blue gnome-fs-directory stock_folder org.xfce.thunar thunar system-file-manager file-manager nemo org.gnome.Nautilus pcmanfm
 image-x-generic image-viewer org.xfce.ristretto ristretto eog org.gnome.eog multimedia-photo-viewer shotwell
-audio-x-generic audio-player multimedia-audio-player rhythmbox org.gnome.Rhythmbox3 lollypop
+audio-x-generic audio-player multimedia-audio-player rhythmbox org.gnome.Rhythmbox3 lollypop applications-multimedia multimedia
 video-x-generic multimedia-video-player org.xfce.parole parole totem org.gnome.Totem vlc
 computer
 computer-laptop
-web-browser internet-web-browser applications-internet-app
+web-browser internet-web-browser applications-internet-app applications-internet internet applications-network
 network-workgroup
 printer printer-network preferences-desktop-printer system-config-printer org.xfce.PrinterSettings
 scanner simple-scan org.gnome.SimpleScan
-preferences-system org.xfce.settings.manager xfce4-settings-manager systemsettings gnome-control-center org.gnome.Settings preferences-other-app
-preferences-other org.xfce.settings.editor xfce4-settings-editor
+preferences-system org.xfce.settings.manager xfce4-settings-manager systemsettings gnome-control-center org.gnome.Settings preferences-other-app applications-system system settings applications-administration preferences-system-hardware
+preferences-other org.xfce.settings.editor xfce4-settings-editor applications-utilities utilities accessories applications-accessories applications-utilities-app
 system-shutdown gnome-session-halt xfsm-shutdown
 security-high firewall-config gufw
 system-search edit-find-app
@@ -19,7 +19,7 @@ starred-app emblem-favorite-app applications-favorites
 dialog-information-app dialog-information
 help-browser help-contents system-help yelp org.gnome.Yelp
 dialog-warning
-utilities-terminal terminal org.xfce.terminal xfce4-terminal org.xfce.terminalemulator org.gnome.Console org.gnome.Terminal kitty
+utilities-terminal terminal org.xfce.terminal xfce4-terminal org.xfce.terminalemulator org.gnome.Console org.gnome.Terminal kitty applications-development development applications-development-app
 package-x-generic system-software-install synaptic softwarecenter software-store applications-store gnome-software org.gnome.Software
 drive-harddisk-system
 media-optical drive-optical
@@ -32,7 +32,7 @@ audio-speakers audio-volume-high-app
 audio-input-microphone gnome-sound-recorder org.gnome.SoundRecorder
 camera-web camera-video
 audio-headphones audio-headset
-input-gaming applications-games-app gnome-games steam-generic
+input-gaming applications-games-app gnome-games steam-generic applications-games games
 office-calendar x-office-calendar org.gnome.Calendar evolution-calendar
 preferences-desktop-clock org.gnome.clocks org.xfce.panel.clock avix-clock
 weather-overcast-app org.gnome.Weather
@@ -42,12 +42,12 @@ battery-full battery-full-app battery-good
 battery-full-charging battery-good-charging
 preferences-desktop-wallpaper
 applications-graphics-app preferences-desktop-color
-applications-graphics
+applications-graphics graphics
 preferences-desktop-font
 internet-mail mail-client evolution mail-message thunderbird
 internet-chat empathy pidgin
 accessories-notes basket xpad gnote
-system-users users config-users
+system-users users config-users x-office-address-book org.gnome.Contacts
 avatar-default user-info
 folder-desktop folder-blue-desktop user-desktop desktop
 folder-documents folder-blue-documents
@@ -84,7 +84,7 @@ utilities-log-viewer gnome-logs org.gnome.Logs logviewer
 x-office-spreadsheet application-vnd.oasis.opendocument.spreadsheet application-vnd.openxmlformats-officedocument.spreadsheetml.sheet application-vnd.ms-excel text-csv
 x-office-presentation application-vnd.oasis.opendocument.presentation application-vnd.openxmlformats-officedocument.presentationml.presentation application-vnd.ms-powerpoint
 text-x-generic text-plain
-x-office-document application-vnd.oasis.opendocument.text application-vnd.openxmlformats-officedocument.wordprocessingml.document application-msword application-rtf
+x-office-document application-vnd.oasis.opendocument.text application-vnd.openxmlformats-officedocument.wordprocessingml.document application-msword application-rtf applications-office office
 text-x-csrc text-x-chdr text-x-c++src text-x-python text-x-java text-x-javascript application-javascript application-json application-xml text-xml text-x-makefile text-x-go text-x-rust
 text-x-script application-x-shellscript text-x-sh
 text-html application-xhtml+xml
