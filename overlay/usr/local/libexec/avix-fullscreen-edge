@@ -1,29 +1,33 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Края экрана у окна во весь экран, как в macOS.
+"""Док и окно во весь экран — как в macOS.
 
-Окно во весь экран (Chrome по F11, видео, игра) закрывает док, а F11 на клавиатуре Mac по RDP
-не нажать — из такого окна было не выйти, не закрыв программу. Теперь:
-  • курсор к нижнему краю и чуть задержать — поверх окна появляется док;
-  • курсор к верхнему краю — кнопка «Выйти из полноэкранного режима»;
+Пока активное окно во весь экран (Chrome по F11, YouTube, видео, игра):
+  • док (Plank) переходит в режим «автоскрытие»: его нет, и область, где он стоит, свободна —
+    щелчки идут в само окно (кнопки видео и т. п.); от дока остаётся только край в 1 пиксель;
+  • увести курсор за нижний край — док выезжает поверх окна, ушли с него — прячется (это делает сам Plank);
+  • курсор к верхнему краю — кнопка «Выйти из полноэкранного режима» (F11 на Mac по RDP не нажать);
   • с клавиатуры — Alt+F11 (сочетание xfwm4; на Mac: Option+fn+F11).
-Работает в фоне, запускается вместе с сеансом. Пока окна во весь экран нет, только раз
-в 0,15 с смотрит, какое окно активно.
+Вышли из полноэкранного режима или переключились на другое окно — док снова как был.
+Работает в фоне, запускается вместе с сеансом: раз в 0,15 с смотрит, какое окно активно.
 """
+import json
+import os
 import sys
 
 import gi
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
-from gi.repository import Gdk, GLib, Gtk
+from gi.repository import Gdk, Gio, GLib, Gtk
 from Xlib import X, display, error, protocol
-from Xlib.ext import shape
 
 TICK_MS = 150
 HOLD_MS = 300          # сколько держать курсор у верхнего края, чтобы появилась кнопка выхода
-DOCK_HOLD_MS = 600     # у нижнего края дольше: по RDP с Mac курсор часто «упирается» в низ случайно
 EDGE = 2               # пикселей от края
-DOCK_ZONE = 90         # пока курсор не выше этой высоты от низа (значки дока), док остаётся поверх
+PLANK_SCHEMA = "net.launchpad.plank.dock.settings"
+PLANK_PATH = "/net/launchpad/plank/docks/dock1/"
+# если программа завершится посреди полноэкранного режима, здесь останется прежний режим дока
+SAVE = os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache")), "avix", "fullscreen-dock.json")
 
 d = display.Display()
 root = d.screen().root
@@ -71,30 +75,53 @@ def docks():
     return res
 
 
-def dock_area():
-    """Где на экране значки дока: область, куда Plank принимает мышь (x1, y1, x2, y2), или None."""
-    box = None
-    for w in docks():
-        try:
-            t = w.translate_coords(root, 0, 0)
-            rects = w.shape_get_rectangles(shape.SK.Input).rectangles
-        except (error.XError, error.BadWindow, AttributeError):
-            continue
-        for r in rects:
-            x1, y1 = r.x - t.x, r.y - t.y
-            x2, y2 = x1 + r.width, y1 + r.height
-            box = (x1, y1, x2, y2) if box is None else (min(box[0], x1), min(box[1], y1),
-                                                        max(box[2], x2), max(box[3], y2))
-    return box
+def plank_settings():
+    src = Gio.SettingsSchemaSource.get_default()
+    if src is None or src.lookup(PLANK_SCHEMA, True) is None:
+        return None
+    return Gio.Settings.new_with_path(PLANK_SCHEMA, PLANK_PATH)
 
 
 class Edge:
     def __init__(self):
-        self.bottom_since = None
         self.top_since = None
-        self.dock_up = False
         self.fs_win = None
+        self.fs_mode = False
+        self.plank = plank_settings()
+        self.restore_after_crash()
         self.bar = self.make_bar()
+
+    # --- док: автоскрытие на время полноэкранного режима
+    def restore_after_crash(self):
+        try:
+            with open(SAVE, encoding="utf-8") as f:
+                mode = json.load(f).get("hide-mode")
+        except (OSError, ValueError, AttributeError):
+            return
+        if self.plank is not None and mode:
+            self.plank.set_string("hide-mode", mode)
+        try:
+            os.remove(SAVE)
+        except OSError:
+            pass
+
+    def dock_fullscreen(self, on):
+        if on == self.fs_mode:
+            return
+        self.fs_mode = on
+        if self.plank is not None:
+            if on:
+                old = self.plank.get_string("hide-mode")
+                if old != "auto":
+                    os.makedirs(os.path.dirname(SAVE), exist_ok=True)
+                    with open(SAVE, "w", encoding="utf-8") as f:
+                        json.dump({"hide-mode": old}, f)
+                    self.plank.set_string("hide-mode", "auto")
+            else:
+                self.restore_after_crash()
+        # «поверх всех» — чтобы спрятанный док ловил курсор у края и выезжал поверх окна во весь экран
+        for w in docks():
+            send_state(w, on, NET_ABOVE)
 
     # --- кнопка «Выйти из полноэкранного режима»
     def make_bar(self):
@@ -128,38 +155,6 @@ class Edge:
         self.bar.move(g.x + (g.width - w) // 2, g.y)
         self.bar.show()
 
-    # --- док поверх окна во весь экран
-    def dock(self, up):
-        if up == self.dock_up:
-            return
-        self.dock_up = up
-        for w in docks():
-            send_state(w, up, NET_ABOVE)
-            if up:
-                w.configure(stack_mode=X.Above)
-        if not up and self.fs_win is not None:
-            self.fs_win.configure(stack_mode=X.Above)
-        d.flush()
-
-    def keep_fullscreen_on_top(self, fs):
-        """Док не вызывали, а он оказался над окном во весь экран (например, по нему щёлкнули) —
-        вернуть окно наверх, иначе док закрывает нижнюю полосу видео (качество, субтитры)."""
-        stack = prop(root, NET_STACK)
-        if fs.id not in stack:
-            return
-        pos = stack.index(fs.id)
-        if any(stack.index(w.id) > pos for w in docks() if w.id in stack):
-            fs.configure(stack_mode=X.Above)
-            d.flush()
-
-    def over_dock(self, x, y, bottom):
-        """Курсор на значках дока (с небольшим запасом). Ушёл в сторону — к кнопкам видео — док прячется."""
-        box = dock_area()
-        if box is None:
-            return y >= bottom - DOCK_ZONE
-        m = 12
-        return box[0] - m <= x <= box[2] + m and box[1] - m <= y <= box[3] + m
-
     def tick(self):
         try:
             self.step()
@@ -169,10 +164,10 @@ class Edge:
 
     def step(self):
         fs = active_fullscreen()
+        self.dock_fullscreen(fs is not None)
         if fs is None:
             self.fs_win = None
-            self.bottom_since = self.top_since = None
-            self.dock(False)
+            self.top_since = None
             if self.bar.get_visible():
                 self.bar.hide()
             return
@@ -182,19 +177,6 @@ class Edge:
         mon = dpy.get_monitor_at_point(x, y)
         g = mon.get_geometry()
         now = GLib.get_monotonic_time() // 1000
-        bottom = g.y + g.height
-        # низ: показать док
-        if y >= bottom - EDGE:
-            self.bottom_since = self.bottom_since or now
-            if now - self.bottom_since >= DOCK_HOLD_MS:
-                self.dock(True)
-        else:
-            self.bottom_since = None
-            if self.dock_up and not self.over_dock(x, y, bottom):
-                self.dock(False)
-        if not self.dock_up:
-            self.keep_fullscreen_on_top(fs)
-        # верх: кнопка выхода
         if y <= g.y + EDGE:
             self.top_since = self.top_since or now
             if now - self.top_since >= HOLD_MS and not self.bar.get_visible():
@@ -204,12 +186,18 @@ class Edge:
             if self.bar.get_visible() and y > g.y + 70:
                 self.bar.hide()
 
+    def quit(self, *_):
+        self.dock_fullscreen(False)
+        Gtk.main_quit()
+
 
 def main():
     if "--help" in sys.argv:
         print(__doc__)
         return
     e = Edge()
+    for sig in (2, 15):  # SIGINT, SIGTERM: вернуть док как был
+        GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, sig, lambda *_: (e.quit(), False)[1])
     GLib.timeout_add(TICK_MS, e.tick)
     Gtk.main()
 
