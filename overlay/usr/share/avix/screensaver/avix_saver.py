@@ -93,7 +93,7 @@ class Waves:
 
 
 CONF = os.path.expanduser("~/.config/avix/screensaver.json")
-MATRIX_DEFAULTS = {"speed": 50, "depth": 65, "fog": 50, "top": True, "clock": True}   # как в видео владельца
+MATRIX_DEFAULTS = {"speed": 50, "depth": 65, "fog": 50, "sat": 75, "top": True, "clock": True}   # как в видео владельца; зелёный сочнее (владелец)
 
 
 def matrix_conf():
@@ -212,10 +212,12 @@ class Matrix:
             q.end()
             return QPixmap.fromImage(img)
 
+        # насыщенность: 0 — почти серый, 100 — чистый зелёный (было ~59)
+        sat = 0.30 + 0.70 * max(0, min(100, self.conf.get("sat", 75))) / 100
         greens = []
         for k in range(6):                         # хвост: ровный зелёный, гаснет только к концу
             a = light * (1.0, 0.92, 0.82, 0.68, 0.48, 0.28)[k]
-            col = QColor(int(60 * a), int(205 * a), int(70 * a))
+            col = QColor.fromHsvF(124 / 360, sat, 0.82 * a)
             greens.append([one(s, col) for s in self.shapes])
         head = QColor(int(215 * light + 25), int(240 * light + 15), int(215 * light + 25))
         heads = [one(s, head) for s in self.shapes]
@@ -523,7 +525,8 @@ def settings_window():
     for i, (key, title, left, right) in enumerate([
             ("speed", "Скорость падения", "Медленно", "Быстро"),
             ("depth", "Глубина", "Мелко", "Глубоко"),
-            ("fog", "Туман", "Нет", "Густой")]):
+            ("fog", "Туман", "Нет", "Густой"),
+            ("sat", "Насыщенность зелёного", "Бледный", "Сочный")]):
         col = (i % 2) * 1
         r = (i // 2) * 3
         cell = QVBoxLayout()
@@ -557,7 +560,7 @@ def settings_window():
         boxes[key] = c
         checks.addWidget(c)
     checks.addStretch(1)
-    grid.addLayout(checks, 3, 1)
+    grid.addLayout(checks, 6, 0, 1, 2)
     root.addLayout(grid)
 
     btns = QHBoxLayout()
