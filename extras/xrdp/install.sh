@@ -42,6 +42,9 @@ ldconfig
 
 # обновление Ubuntu не должно вернуть 0.9 поверх этих файлов
 apt-mark hold xrdp xorgxrdp
+# hold не спасает от «apt install --reinstall»: у своих пакетов не должно быть кандидата из источников вовсе
+printf '%s\n' '# AVIX: свои собранные пакеты — не обновлять и не переставлять из источников Ubuntu' \
+    'Package: xrdp xorgxrdp' 'Pin: release *' 'Pin-Priority: -1' > /etc/apt/preferences.d/avix-own-xrdp
 
 # все ли библиотеки на месте
 missing="$(for f in /usr/sbin/xrdp /usr/sbin/xrdp-sesman /usr/sbin/xrdp-chansrv /usr/libexec/xrdp/xrdp-sesexec \

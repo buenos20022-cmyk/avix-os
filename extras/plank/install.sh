@@ -3,8 +3,11 @@
 # 1. avix-damped-bounce.py: значок при запуске программы
 # отскакивает как мяч — три затухающих отскока по параболе вместо двух одинаковых по синусоиде.
 # 2. avix-zoom-wave.py: увеличение под мышью идёт волной на три значка в каждую сторону, как в macOS,
-# и по долям пикселя. Сборка: build-plank.sh.
+# и по долям пикселя. 3. Док не чаще такта часов (60 к/с). 4. Подпись значка через 1 с. Сборка: build-plank.sh.
 # Пакеты из этой папки ставятся до этого скрипта. Обновление Ubuntu не должно вернуть старый Plank.
 set -e
-dpkg -l plank | grep -q 'avix3' || { echo "AVIX Plank не установлен"; exit 1; }
+dpkg -l plank | grep -q 'avix4' || { echo "AVIX Plank не установлен"; exit 1; }
 apt-mark hold plank libplank1 libplank-common
+# hold не спасает от «apt install --reinstall»: у своих пакетов не должно быть кандидата из источников вовсе
+printf '%s\n' '# AVIX: свои собранные пакеты — не обновлять и не переставлять из источников Ubuntu' \
+    'Package: plank libplank1 libplank-common' 'Pin: release *' 'Pin-Priority: -1' > /etc/apt/preferences.d/avix-own-plank
