@@ -62,6 +62,15 @@ CORE = re.compile(r"^(xfce4|xfwm4|xfdesktop4|xfconf|thunar|plank|libplank|lightd
 APT_HELPER = "/usr/local/sbin/avix-apt"
 
 
+def desktop_info(path):
+    """DesktopAppInfo или None: на кривых ярлыках (kcm_trash.desktop, org.kde.kded5.desktop из пакетов KDE,
+    пришли с Falkon) PyGObject бросает TypeError «constructor returned NULL» — раньше это роняло список."""
+    try:
+        return Gio.DesktopAppInfo.new_from_filename(path)
+    except TypeError:
+        return None
+
+
 def package_app(pkg):
     """Ярлык программы из пакета Ubuntu (для кнопки «Открыть»), если он есть."""
     _c, out, _e = run(["dpkg-query", "-L", pkg], 20)
@@ -373,7 +382,7 @@ def parse_dep11(path, out):
                 elif key == "Type":
                     doc["type"] = v
                 elif key == "Package":
-                    doc["pkg"] = v
+                    doc["pkg"] = value(v)
                 continue
             st = line.strip()
             if key in ("Name", "Summary") and line.startswith("  ") and not line.startswith("   "):
@@ -407,7 +416,7 @@ def ubuntu_apps():
         try:
             with open(cache, encoding="utf-8") as f:
                 data = json.load(f)
-            if data.get("stamp") == stamp and data.get("files") == len(files) and data.get("v") == 2:
+            if data.get("stamp") == stamp and data.get("files") == len(files) and data.get("v") == 3:
                 UBU["rows"] = data["rows"]
                 return UBU["rows"]
         except (OSError, ValueError):
@@ -424,7 +433,7 @@ def ubuntu_apps():
             os.makedirs(CACHE, exist_ok=True)
             tmp = cache + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
-                json.dump({"v": 2, "stamp": stamp, "files": len(files), "rows": rows}, f, ensure_ascii=False)
+                json.dump({"v": 3, "stamp": stamp, "files": len(files), "rows": rows}, f, ensure_ascii=False)
             os.replace(tmp, cache)
         except OSError:
             pass
@@ -432,10 +441,14 @@ def ubuntu_apps():
         return rows
 
 
+UBUNTU_SKIP = {"steam-installer"}     # не ставится без i386 (Steam есть в Flathub)
+
+
 def ubuntu_app_search(q, limit=20, cat=None):
     words = q.lower().split()
     ql = q.lower()
-    rows = [a for a in ubuntu_apps() if in_category(a, cat) and all(w in a["text"] for w in words)]
+    rows = [a for a in ubuntu_apps() if a["pkg"] not in UBUNTU_SKIP and in_category(a, cat)
+            and all(w in a["text"] for w in words)]
     rows.sort(key=lambda a: (a["name"].lower() != ql and a["pkg"] != ql, not a["name"].lower().startswith(ql),
                              ql not in a["name"].lower() and ql not in a["pkg"], a["icon"] is None, len(a["name"])))
     if not ql:                      # только раздел — по алфавиту
@@ -465,7 +478,7 @@ def desktop_apps():
             owner[path.strip()] = pkgs.split(",")[0].strip()
     apps = []
     for f in files:
-        info = Gio.DesktopAppInfo.new_from_filename(f)
+        info = desktop_info(f)
         # «Браузер», «Терминал», «Почта», «Файлы» из xfce4-settings — не программы, а ярлыки на выбранную
         # по умолчанию (exo-open --launch WebBrowser…): в списке они выглядят как лишний браузер
         if (info.get_commandline() or "").startswith("exo-open --launch") if info else False:
@@ -718,13 +731,12 @@ class Manager(Gtk.ApplicationWindow):
         if len(q) < 2:
             q = ""
         self.say(f"Ищу «{q}»…" if q else f"Собираю раздел «{self.cat_label}»…", "search")
-        sandbox = self.sandbox.get_active()
 
         def work():
             inst = flatpak_installed()
             hub = [{"src": "flathub", "id": a["id"], "name": a["ru"] or a["name"], "summary": a["sru"] or a["sum"],
                     "icon": Flathub.icon(a), "installed": inst.get(a["id"], (None,))[0]}
-                   for a in self.hub.search(q, 40 if q else 150, cat)] if sandbox else []
+                   for a in self.hub.search(q, 40 if q else 150, cat)]
             return inst, hub
         in_thread(work, lambda r: self.found(r, number, q))
 
@@ -748,6 +760,9 @@ class Manager(Gtk.ApplicationWindow):
             self.results.add(self.header("Ubuntu — для всех пользователей, спрошу пароль администратора"))
             for item in apps:
                 self.results.add(self.row(item))
+        hidden = 0 if self.sandbox.get_active() else len(hub)
+        if hidden:
+            hub = []
         if hub:
             self.results.add(self.header("Flathub — свежие версии, в песочнице; ставлю только вам, без пароля"))
             for item in hub:
@@ -759,14 +774,19 @@ class Manager(Gtk.ApplicationWindow):
         self.results.show_all()
         apt = apps + apt
         where = f" в разделе «{self.cat_label}»" if self.cat is not None else ""
-        if not hub and not apt and not q:
+        if not hub and not apt and hidden:
+            self.say(f"В Ubuntu такого нет, а в песочнице Flathub есть: {hidden}. Отметьте галочку "
+                     "«Показать программы-песочницы».", "curious", 8)
+        elif not hub and not apt and not q:
             self.say(f"В разделе «{self.cat_label}» пусто.", "curious", 5)
         elif not q:
             self.say(f"Раздел «{self.cat_label}»: программ {len(apps) + len(hub)}. Можно сузить поиском.", "idea", 4)
         elif not hub and not apt:
             self.say(f"По «{q}»{where} ничего нет. Попробуйте другое слово или по-английски: «photo», «music».", "curious", 5)
-        elif not self.sandbox.get_active():
-            self.say(f"Нашёл: {len(apt)}. Ставлю для всех пользователей, спрошу пароль администратора.", "idea", 4)
+        elif hidden or not self.sandbox.get_active():
+            more = f" Ещё {hidden} — в песочнице Flathub: отметьте галочку, чтобы увидеть." if hidden else ""
+            self.say(f"Нашёл: {len(apt)}. Ставлю для всех пользователей, спрошу пароль администратора.{more}",
+                     "idea", 6)
         elif not self.hub.ready:
             self.say(f"Нашёл в Ubuntu: {len(apt)}. Каталог Flathub ещё готовится.", "idea", 4)
         else:
@@ -1018,8 +1038,12 @@ class Manager(Gtk.ApplicationWindow):
             tail, loaded = [], False
             for text in p.stdout:
                 text = text.strip()
+                if text.startswith("avix:log "):
+                    continue
                 if text == "avix:stage:lists":
                     later(show, "Обновляю список программ Ubuntu…")
+                elif text == "avix:stage:repair":          # dpkg упал — помощник доделывает настройку и повторяет
+                    later(show, "Доделываю настройку системы и повторяю…")
                 elif text.startswith("avix:stage:"):
                     later(show, f"{verb}…")
                 elif text.startswith("dlstatus:"):        # dlstatus:N:ПРОЦЕНТ:текст — скачивание
@@ -1294,7 +1318,7 @@ def appimages():
     found = []
     desktops = {}
     for d in glob.glob(os.path.join(MENU, "appimage-*.desktop")):
-        info = Gio.DesktopAppInfo.new_from_filename(d)
+        info = desktop_info(d)
         if info:
             desktops[info.get_string("X-AVIX-AppImage") or ""] = (d, info)
     for p in sorted(glob.glob(os.path.join(APPS, "*.AppImage")) + glob.glob(os.path.join(APPS, "*.appimage"))):
