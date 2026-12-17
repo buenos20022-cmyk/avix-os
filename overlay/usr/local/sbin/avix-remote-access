@@ -2,17 +2,22 @@
 # Удалённый доступ AVIX OS: включает и выключает RDP (xrdp), хранит облачный пароль.
 # Запускается от root через pkexec из окна «Настройки → Удалённый доступ».
 #
-#   avix-remote-access status           rdp=on|off cloud=set|unset
+#   avix-remote-access status           rdp=on|off cloud=set|unset require=on|off
 #   avix-remote-access rdp on|off       вход по IP-адресу из Windows App / «Подключения к удалённому столу»
 #   avix-remote-access cloud-set        облачный пароль вызвавшего пользователя (читается из stdin)
 #   avix-remote-access cloud-clear
+#   avix-remote-access cloud-require on|off   спрашивать ли облачный пароль (по умолчанию on)
 #
 # Облачный пароль — второй пароль только для удалённого входа: за самим компьютером вход
 # обычный. Хранится не сам пароль, а его отпечаток scrypt: /var/lib/avix/remote/<имя>,
 # читать его может только root и сам пользователь (его спрашивает avix-remote-gate).
+# Восстановить его нельзя, поэтому сам он никогда не удаляется: ни выключатель «Спрашивать облачный
+# пароль» (отдельный флаг cloud-password-off), ни обновления AVIX его не трогают. Удаляет только
+# явная команда cloud-clear (в окне её нет), меняет — только cloud-set.
 set -euo pipefail
 STORE=/var/lib/avix/remote
 FLAGS=/etc/avix
+OFF_FLAG=/etc/avix/cloud-password-off     # есть файл — облачный пароль при удалённом входе не спрашивается
 
 die() { echo "avix-remote-access: $*" >&2; exit 1; }
 
@@ -39,6 +44,10 @@ cloud_state() {
     [ -n "$CALLER" ] && [ -s "$STORE/$CALLER" ] && echo set || echo unset
 }
 
+require_state() {
+    [ -e "$OFF_FLAG" ] && echo off || echo on
+}
+
 # Ключи шифрования RDP создаются на этом компьютере при первом включении. В образ системы
 # они не входят: иначе у всех установок был бы один и тот же закрытый ключ.
 ensure_rdp_keys() {
@@ -54,13 +63,13 @@ ensure_rdp_keys() {
 
 case "${1:-}" in
 status)
-    echo "rdp=$(rdp_state) cloud=$(cloud_state)"
+    echo "rdp=$(rdp_state) cloud=$(cloud_state) require=$(require_state)"
     ;;
 rdp)
     [ "$(id -u)" = 0 ] || die "нужны права администратора"
     case "${2:-}" in
     on)
-        [ "$(cloud_state)" = set ] || die "сначала задайте облачный пароль"
+        [ "$(require_state)" = off ] || [ "$(cloud_state)" = set ] || die "сначала задайте облачный пароль"
         install -d -m 755 "$FLAGS"; ensure_rdp_keys; touch "$FLAGS/rdp-enabled"
         if have_systemd; then
             systemctl enable --now xrdp-sesman xrdp
@@ -102,6 +111,15 @@ print(f"scrypt${n}${r}${p}${base64.b64encode(salt).decode()}${base64.b64encode(h
     chmod 640 "$tmp"
     mv -f "$tmp" "$STORE/$CALLER"
     echo "Облачный пароль сохранён."
+    ;;
+cloud-require)
+    [ "$(id -u)" = 0 ] || die "нужны права администратора"
+    case "${2:-}" in
+    on)  rm -f "$OFF_FLAG" ;;
+    off) install -d -m 755 "$FLAGS"; echo "облачный пароль выключен в «Удалённый доступ»" > "$OFF_FLAG"; chmod 644 "$OFF_FLAG" ;;
+    *) die "cloud-require on|off" ;;
+    esac
+    logger -t avix-remote-access -p authpriv.notice "облачный пароль при удалённом входе: ${2} (пользователь ${CALLER:-root})" || true
     ;;
 cloud-clear)
     [ "$(id -u)" = 0 ] || die "нужны права администратора"

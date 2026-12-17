@@ -130,9 +130,22 @@ def main():
     cloud_row.pack_end(cloud_btn, False, False, 0)
     box.pack_start(cloud_row, False, False, 0)
 
-    state = {"cloud": st.get("cloud") == "set", "busy": False}
+    sw_req = switch_row("Спрашивать облачный пароль",
+                        "Второй замок для удалённого входа: даже если кто-то узнает пароль "
+                        "входа в систему, без облачного пароля он не войдёт. Выключите, если "
+                        "удобнее входить только обычным паролем.")
+    sw_req.set_active(st.get("require", "on") == "on")
+    box.reorder_child(sw_req.get_parent(), box.get_children().index(cloud_row))
+
+    state = {"cloud": st.get("cloud") == "set", "busy": False, "require": st.get("require", "on") == "on"}
 
     def show_cloud():
+        cloud_row.set_sensitive(state["require"])
+        if not state["require"]:
+            cloud_note.set_text("Не спрашивается: удалённый вход только по обычному паролю. "
+                                 "Заданный пароль сохранён и снова заработает, если включить.")
+            cloud_btn.set_label("Сменить…" if state["cloud"] else "Задать…")
+            return
         if state["cloud"]:
             cloud_note.set_text("Задан. Его спросят при удалённом входе после обычного пароля. "
                                 "За самим компьютером вход обычный.")
@@ -203,7 +216,21 @@ def main():
             if not ok:
                 error(text)
 
-        if what == "rdp" and on and not state["cloud"]:
+        if what == "cloud-require":
+            def req_done(ok, text):
+                state["busy"] = True
+                state["require"] = status().get("require", "on") == "on"
+                sw.set_active(state["require"])
+                state["busy"] = False
+                show_cloud()
+                if not ok:
+                    error(text)
+                elif state["require"] and not state["cloud"]:
+                    ask_cloud()
+            state["busy"] = True
+            run_helper(["cloud-require", "on" if on else "off"], req_done)
+            return
+        if what == "rdp" and on and not state["cloud"] and state["require"]:
             # без облачного пароля RDP не включаем: сначала задать его
             state["busy"] = True
             sw.set_active(False)
@@ -219,6 +246,7 @@ def main():
         run_helper([what, "on" if on else "off"], done)
 
     sw_rdp.connect("notify::active", lambda s, _p: toggle(s, "rdp"))
+    sw_req.connect("notify::active", lambda s, _p: toggle(s, "cloud-require"))
 
     tip = Gtk.Label(xalign=0)
     tip.set_line_wrap(True)
