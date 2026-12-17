@@ -139,6 +139,19 @@ CFG="$(mktemp)"
 OS_NAME="$OS_NAME" OS_ID="$OS_ID" OS_VERSION="$OS_VERSION" DEFAULT_TIMEZONE="$(cat /etc/timezone 2>/dev/null || echo UTC)" bash "$CFG"
 rm -f "$CFG"
 
+log "Пользователи, созданные до установки: шаблоны AVIX из /etc/skel"
+# /etc/skel копируется только при создании пользователя. Без этого у прежних пользователей xscreensaver
+# не знает заставок AVIX, а у Thunar нет действий AVIX (imex, 17.12.2026). Свои настройки сохраняются в *.before-avix.
+for H in $(awk -F: '$3>=1000 && $3<60000 {print $6}' /etc/passwd); do
+    [ -d "$H" ] || continue
+    U=$(stat -c %U "$H")
+    for f in .xscreensaver .config/Thunar/uca.xml; do
+        [ -f "/etc/skel/$f" ] || continue
+        if [ -f "$H/$f" ]; then cmp -s "/etc/skel/$f" "$H/$f" && continue; cp -a "$H/$f" "$H/$f.before-avix"; fi
+        install -D -o "$U" -g "$(id -gn "$U")" -m 644 "/etc/skel/$f" "$H/$f"
+    done
+done
+
 log "earlyoom: не трогать службы сервера"
 sed -i 's/^EARLYOOM_ARGS=.*/EARLYOOM_ARGS="-r 3600 -m 5 -s 10 --avoid ^(xray|dockerd|containerd|containerd-shim.*|sshd|systemd|python|uvicorn)$ --prefer ^(Xorg|xfce4-.*|plank|picom|thunar|python3|avix-.*)$"/' /etc/default/earlyoom
 grep '^EARLYOOM_ARGS' /etc/default/earlyoom
@@ -150,4 +163,4 @@ sysctl -q --system || true
 systemctl enable earlyoom fail2ban
 systemctl restart earlyoom fail2ban
 apt-get clean
-log "ГОТОВО-AVIX-JAMMY. RDP пока выключен: avix-remote-access rdp on (облачный пароль по умолчанию выключен)"
+log "ГОТОВО-AVIX-JAMMY. RDP пока выключен: avix-remote-access cloud-set, затем avix-remote-access rdp on"
