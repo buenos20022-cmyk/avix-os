@@ -332,7 +332,7 @@
       подключает `flatpak remote-add --user flathub` и скачивает каталог (~120 МБ в ~/.local/share/flatpak, ~11 с).
       - [x] Окно: Викс с подписью слева; вкладки «Поиск», «Установленные», «Обновления».
         Файлы: `overlay/usr/share/avix/manager/avix_manager.py`, `/usr/local/bin/avix-manager`,
-        `avix-manager.desktop`, значок из «idle» (`branding/manager/make-icon.py`, hicolor 48–256).
+        `avix-manager.desktop`, значок — картинка владельца (`branding/manager/make-app-icon.py`, hicolor 48–512).
       - [x] Поиск: Flathub (ставит сам: `flatpak install --user`) и Ubuntu (`apt-cache search`, команда `sudo apt install`
         с кнопкой «Скопировать»).
       - [x] Установленные: Flatpak в папке пользователя (Открыть, Удалить), AppImage в ~/Applications («Добавить AppImage…»,
@@ -372,3 +372,11 @@
   - [x] Попутно: Менеджер больше не показывает ярлыки xfce4-settings «Браузер», «Почта», «Терминал», «Файлы»
     (Exec `exo-open --launch …`) — владелец принял «Браузер» за второй браузер. Поставлено в сеанс.
   - [ ] Проба владельца: плавность kitty по RDP; если тормозит — вернуть xfce4-terminal (он остаётся установлен).
+
+- План: новая иконка Менеджера приложений от владельца (16.12.2026): Викс с окном приложений и шестерёнкой
+  (картинка 1250×1250 на белом фоне с голубым свечением).
+  - [x] Фон у файла владельца уже прозрачный (белым его только показывал чат) — убирать нечего; скрипт
+    `branding/manager/make-app-icon.py` (Pillow) обрезает пустые края до квадрата 1186 и делает размеры.
+    Исходник — `branding/manager/icon-src.webp`. Прежний `make-icon.py` (значок из «idle») удалён.
+  - [x] Размеры hicolor 48, 64, 128, 256, 512 вместо прежних из «idle»; на тёмном и светлом фоне чисто.
+  - [x] Поставлено в сеанс 16.12.2026 (/usr/share/icons/hicolor, кэш значков), проект overlay, журнал, GitHub.
