@@ -662,7 +662,11 @@
     Урок: проверял с заменителем дока, а не с настоящим Plank в сеансе владельца; первые версии сами добавили ошибки.
     - [x] Остановить и удалить /usr/local/libexec/avix-fullscreen-edge и /etc/xdg/autostart/avix-fullscreen-edge.desktop
           (сервер и проект), hide-mode дока — 'none'.
-    - [ ] Перезагрузить VPS (заодно новый xrdp и чистый журнал xrdp; сеанс :10 закроется, [AVIX10] должен убраться сам).
-    - [ ] После перезагрузки: что в автозапуске (/etc/xdg/autostart, ~/.config/autostart, службы), доложить владельцу.
+    - [x] Перезагрузить VPS (заодно новый xrdp и чистый журнал xrdp; сеанс :10 закроется, [AVIX10] должен убраться сам).
+    - [x] После перезагрузки (03:51 по серверу; xrdp 0.10.7 новый, xrdp/sesman/fail2ban active; [AVIX10] убран до перезагрузки):
+      AVIX: avix-camera, avix-compositor, avix-dock, avix-fit-windows, avix-hidpi, avix-ibus, avix-widgets, avix-xscreensaver.
+      Лишнее/под вопросом: xscreensaver.desktop (системный, дублирует avix-xscreensaver), spice-vdagent (только для SPICE-ВМ),
+      geoclue-demo-agent; службы open-iscsi, sysstat. ~/.config/autostart пуст. Ничего не выключал — ждёт решения владельца.
+      Было: после перезагрузки: что в автозапуске (/etc/xdg/autostart, ~/.config/autostart, службы), доложить владельцу.
     - Исходный баг остаётся открытым: окно во весь экран (YouTube) — док мешает/из полного экрана трудно выйти.
 
