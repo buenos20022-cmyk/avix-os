@@ -122,6 +122,10 @@ PQ=/usr/lib/avix/pyqt6
 python3 -m pip install -q --no-cache-dir --target "$PQ" "PyQt6==$BROWSER_PYQT6"
 echo "$PQ" > /usr/lib/python3/dist-packages/avix-pyqt6.pth
 python3 -I -c 'from PyQt6.QtWidgets import QApplication; print("PyQt6 ok")'
+# Qt ≥ 6.5 для вывода на экран (модуль xcb) требует libxcb-cursor0, сам pip его не ставит: без него заставка
+# падала «could not load the Qt platform plugin xcb» (imex, 17.12.2026). Проверяем все библиотеки модуля.
+"${APT[@]}" libxcb-cursor0
+! ldd "$PQ/PyQt6/Qt6/plugins/platforms/libqxcb.so" | grep 'not found'
 
 log "Файлы AVIX"
 tar -C "$A/overlay" -cf - --exclude=.DS_Store --exclude=./etc/casper.conf --exclude=./etc/calamares \

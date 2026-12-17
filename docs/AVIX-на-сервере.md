@@ -1211,3 +1211,6 @@
     находит (первый поиск ~20 с — холодный apt на 1 ядре, дальше 0,6 с). Кэш менеджера ubuntu-apps.json удалён.
     Грабли: printf с кавычками через ssh записал битый apt.conf — apt сломался на минуту; писать только heredoc в файле.
     jammy-установщик: файл конфигурации + повторный apt-get update после пакетов, проверка yaml и icons.
+  - imex, заставка: «qt.qpa.plugin: From 6.5.0, xcb-cursor0 or libxcb-cursor0 is needed», avix-screensaver signal 6.
+    PyQt6 с PyPI (Qt 6.12) требует libxcb-cursor0 — поставлен; ldd libqxcb.so — всё на месте; «Матрица» на :10 работает.
+    В копии не поймали: там заставку не запускали (только import PyQt6). jammy-установщик: libxcb-cursor0 + проверка ldd.
