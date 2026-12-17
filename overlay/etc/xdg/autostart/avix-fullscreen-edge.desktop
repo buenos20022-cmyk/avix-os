@@ -1,7 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=AVIX: края экрана в полноэкранном режиме
-Comment=Док у нижнего края и кнопка выхода у верхнего, когда окно во весь экран
-Exec=/usr/local/libexec/avix-fullscreen-edge
-NoDisplay=true
-X-GNOME-Autostart-enabled=true
