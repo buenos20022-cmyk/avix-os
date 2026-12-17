@@ -41,7 +41,7 @@ if [ ! -e "$MARK" ]; then
     set_dock theme "'AVIX'"
     set_dock position "'bottom'"
     set_dock alignment "'center'"
-    set_dock hide-mode "'intelligent'"   # прятать, когда мешает окну: окна до низа, полный экран без дока
+    set_dock hide-mode "'none'"   # док всегда виден; во весь экран прячет наблюдатель (dock_watch)
     set_dock icon-size 48
     set_dock zoom-enabled true
     set_dock zoom-percent 160
@@ -115,41 +115,86 @@ fi
 start_plank() {
     STARTED=$SECONDS
     ( plank >/dev/null 2>>"$LOG"; log "plank завершился, код $?" ) &
-    ( sleep 3; dock_above ) &
 }
-# Док «поверх всех»: тогда он выезжает у нижнего края и над окном во весь экран (YouTube, F11).
-# Щелчкам по окну это не мешает: спрятанный Plank (режим «прятать, когда мешает окну») ловит мышь
-# только полоской у самого края. Plank сам этот флаг не ставит, поэтому ставим мы — после запуска
-# и раз в полминуты (Plank мог перезапуститься).
-dock_above() {
-    python3 - 2>/dev/null <<'EOF'
+# Док как в macOS: всегда виден и не отнимает место у окон — развёрнутое окно занимает весь экран,
+# его низ уходит под док. В окне во весь экран (YouTube, F11) дока нет: он выезжает, только если
+# довести курсор до нижнего края. Plank так не умеет, поэтому сторож дока держит рядом наблюдателя.
+# Он не опрашивает экран, а ждёт событий X (сменилось активное окно или его состояние) и:
+#  - убирает у окна Plank резерв места (_NET_WM_STRUT*), который Plank ставит в режиме 'none';
+#  - ставит доку «поверх всех», чтобы он выезжал и над окном во весь экран;
+#  - активное окно во весь экран — режим 'intelligent' (док спрятан, ловит мышь только полоской
+#    у самого края), иначе 'none' (док на месте).
+WATCH=""
+dock_watch() {
+    python3 - 2>>"$LOG" <<'EOF' &
+import select, subprocess
 from Xlib import X, display, protocol
 d = display.Display(); root = d.screen().root; A = d.intern_atom
-STATE, ABOVE, TYPE, DOCK = A("_NET_WM_STATE"), A("_NET_WM_STATE_ABOVE"), A("_NET_WM_WINDOW_TYPE"), A("_NET_WM_WINDOW_TYPE_DOCK")
+STATE, ABOVE, FULL = A("_NET_WM_STATE"), A("_NET_WM_STATE_ABOVE"), A("_NET_WM_STATE_FULLSCREEN")
+TYPE, DOCK, ACTIVE = A("_NET_WM_WINDOW_TYPE"), A("_NET_WM_WINDOW_TYPE_DOCK"), A("_NET_ACTIVE_WINDOW")
+STRUTS = (A("_NET_WM_STRUT"), A("_NET_WM_STRUT_PARTIAL"))
+KEY = "net.launchpad.plank.dock.settings:/net/launchpad/plank/docks/dock1/"
 def prop(w, a):
-    p = w.get_full_property(a, X.AnyPropertyType)
-    return list(p.value) if p else []
-def windows():   # окна верхнего уровня и на уровень ниже (если оконный менеджер обернул их в рамку)
-    for w in root.query_tree().children:
-        yield w
-        try:
-            yield from w.query_tree().children
-        except Exception:
-            pass
-for w in windows():
     try:
-        if "plank" not in [c.lower() for c in (w.get_wm_class() or ())] or DOCK not in prop(w, TYPE):
-            continue
+        p = w.get_full_property(a, X.AnyPropertyType)
+        return list(p.value) if p else []
     except Exception:
-        continue
-    if ABOVE not in prop(w, STATE):
-        root.send_event(protocol.event.ClientMessage(window=w, client_type=STATE, data=(32, [1, ABOVE, 0, 1, 0])),
-                        event_mask=X.SubstructureRedirectMask | X.SubstructureNotifyMask)
-d.flush()
+        return []
+def find_dock():   # окно Plank с типом «док»: верхний уровень или на уровень ниже (рамка)
+    for w in root.query_tree().children:
+        for c in [w] + list(getattr(w.query_tree(), "children", [])):
+            try:
+                if "plank" in [s.lower() for s in (c.get_wm_class() or ())] and DOCK in prop(c, TYPE):
+                    return c
+            except Exception:
+                pass
+def get_mode():
+    return subprocess.run(["gsettings", "get", KEY, "hide-mode"], capture_output=True, text=True).stdout.strip()
+mode, dock, active = get_mode(), None, None
+root.change_attributes(event_mask=X.PropertyChangeMask)
+def update():
+    global mode, dock, active
+    if dock is None:
+        dock = find_dock()
+        if dock is not None:
+            dock.change_attributes(event_mask=X.PropertyChangeMask)
+    a = prop(root, ACTIVE)
+    a = d.create_resource_object("window", a[0]) if a and a[0] else None
+    if a is not None and (active is None or a.id != active.id):
+        try:
+            a.change_attributes(event_mask=X.PropertyChangeMask)
+        except Exception:
+            a = None
+    active = a
+    full = active is not None and FULL in prop(active, STATE)
+    want = "'intelligent'" if full else "'none'"
+    if want != mode:
+        subprocess.run(["gsettings", "set", KEY, "hide-mode", want]); mode = want
+    if dock is not None:
+        try:
+            for s in STRUTS:
+                v = prop(dock, s)
+                if v and any(v):
+                    dock.change_property(s, A("CARDINAL"), 32, [0] * len(v))
+            if ABOVE not in prop(dock, STATE):
+                root.send_event(protocol.event.ClientMessage(window=dock, client_type=STATE, data=(32, [1, ABOVE, 0, 1, 0])),
+                                event_mask=X.SubstructureRedirectMask | X.SubstructureNotifyMask)
+        except Exception:
+            dock = None        # окно дока пропало (Plank перезапускается) — найдём заново
+    d.flush()
+update()
+while True:
+    # ждём событий; раз в 5 с проверяем без них — Plank мог перезапуститься с новым окном
+    if not select.select([d], [], [], 5)[0]:
+        dock = None
+    while d.pending_events():
+        d.next_event()
+    update()
 EOF
+    WATCH=$!
 }
 XEV=""
-cleanup() { trap - TERM INT HUP; stop_plank; [ -n "$XEV" ] && kill "$XEV" 2>/dev/null; exit 0; }
+cleanup() { trap - TERM INT HUP; [ -n "$WATCH" ] && kill "$WATCH" 2>/dev/null; stop_plank; [ -n "$XEV" ] && kill "$XEV" 2>/dev/null; exit 0; }
 trap cleanup TERM INT HUP
 
 if command -v xev >/dev/null && command -v xwininfo >/dev/null; then
@@ -161,6 +206,7 @@ else
 fi
 
 start_plank
+dock_watch
 FAILS=0
 while :; do
     if read -r -t 3 line <&3; then
@@ -180,7 +226,7 @@ while :; do
     fi
     if plank_running; then
         [ $((SECONDS - STARTED)) -gt 30 ] && FAILS=0
-        if [ $((SECONDS - ${ABOVE_AT:-0})) -ge 30 ]; then ABOVE_AT=$SECONDS; dock_above; fi
+        kill -0 "$WATCH" 2>/dev/null || { log "наблюдатель дока завершился, запускаю"; dock_watch; }
         continue
     fi
     # не запускается раз за разом — пробуем всё реже, но не реже раза в минуту

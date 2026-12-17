@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Док AVIX: простой вид или с увеличением значков, размер значков, автоскрытие.
+"""Док AVIX: простой вид или с увеличением значков, размер значков.
 
 Настройки Plank хранятся в gsettings и применяются сразу, без перезапуска дока.
 Закрепить программу или убрать её из дока — правой кнопкой по значку в самом доке.
@@ -56,10 +56,6 @@ def main():
                "Выключите для простого вида: значки стоят на месте",
                get("zoom-enabled") == "true",
                lambda on: put("zoom-enabled", "true" if on else "false"))
-    switch_row("Прятать док, когда он мешает окну",
-               "Док появится, если подвести курсор к нижнему краю",
-               get("hide-mode") not in ("'none'", ""),
-               lambda on: put("hide-mode", "'intelligent'" if on else "'none'"))
 
     size_row = Gtk.Box(spacing=12)
     size_row.pack_start(Gtk.Label(label="Размер значков", xalign=0), False, False, 0)
