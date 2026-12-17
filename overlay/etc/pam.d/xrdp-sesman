@@ -1,0 +1,22 @@
+#%PAM-1.0
+auth     required  pam_env.so readenv=1
+auth     required  pam_env.so readenv=1 envfile=/etc/default/locale
+auth	[success=1 default=ignore]	pam_unix.so
+auth	requisite	pam_deny.so
+auth	required	pam_permit.so
+-auth    optional  pam_gnome_keyring.so
+-auth    optional  pam_kwallet5.so
+
+@include common-account
+
+@include common-password
+
+# Ensure resource limits are applied
+session    required     pam_limits.so
+# Set the loginuid process attribute.
+session    required     pam_loginuid.so
+# pam_lastlog.so убран: в Ubuntu 24.04 модуля нет (libpam-modules 1.5.3), строка давала ошибку в журнале
+# при каждом входе по RDP. Время входа пишет wtmp через systemd-logind / pam_systemd (common-session).
+@include common-session
+-session optional  pam_gnome_keyring.so auto_start
+-session optional  pam_kwallet5.so auto_start
