@@ -50,7 +50,8 @@ from paste_progress import PasteProgress  # noqa: E402
 
 CONF_DIR = os.path.join(os.path.expanduser("~"), ".config", "avix")
 CONF = os.path.join(CONF_DIR, "widgets.json")
-WALLPAPERS = "/usr/share/backgrounds/avix"
+HERE = os.path.dirname(os.path.abspath(__file__))
+WALLPAPERS = "/usr/share/backgrounds/avix"   # слайды: обои AVIX, если есть; иначе — папка «Изображения»
 IMAGES = (".jpg", ".jpeg", ".png", ".webp", ".bmp")
 
 WHITE = (1, 1, 1)
@@ -1561,7 +1562,8 @@ def date_button(day, pick):
     return b
 
 
-SMILE_DIR = "/usr/share/avix/smiles"      # картинки 001-имя.png: новые достаточно положить сюда
+SMILE_DIR = next((d for d in (os.path.join(HERE, "smiles"), "/usr/share/avix/smiles") if os.path.isdir(d)),
+                 os.path.join(HERE, "smiles"))  # картинки 001-имя.png: новые достаточно положить сюда
 _smiles = {}
 
 
@@ -2189,7 +2191,7 @@ class Settings(Gtk.Window):
         self.role = "head"
         # свой класс: у этого окна тень и анимации обычные, а значок в доке — от приложения
         self.set_wmclass("avix-widgets-settings", "Avix-widgets-settings")
-        self.set_icon_name("weather-widget")
+        self.set_icon_name("avix-widgets")
         self.set_border_width(16)
         area = Widget.workarea(self)
         self.set_default_size(min(920, area.width - 40), min(640, area.height - 70))

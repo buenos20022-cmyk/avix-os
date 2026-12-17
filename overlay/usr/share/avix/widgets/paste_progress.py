@@ -357,7 +357,7 @@ class PasteProgress:
         if not self.broken:
             self.window.error("Ваш компьютер не отвечает", name,
                               f"Получено {megabytes(pos)} из {megabytes(size)}, дальше данных нет. Можно подождать. "
-                              "Чтобы прервать копирование, отключитесь от AVIX OS и подключитесь снова.", False)
+                              "Чтобы прервать копирование, отключитесь от удалённого рабочего стола и подключитесь снова.", False)
             self.window.show()
         return False
 
