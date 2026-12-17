@@ -115,6 +115,38 @@ fi
 start_plank() {
     STARTED=$SECONDS
     ( plank >/dev/null 2>>"$LOG"; log "plank завершился, код $?" ) &
+    ( sleep 3; dock_above ) &
+}
+# Док «поверх всех»: тогда он выезжает у нижнего края и над окном во весь экран (YouTube, F11).
+# Щелчкам по окну это не мешает: спрятанный Plank (режим «прятать, когда мешает окну») ловит мышь
+# только полоской у самого края. Plank сам этот флаг не ставит, поэтому ставим мы — после запуска
+# и раз в полминуты (Plank мог перезапуститься).
+dock_above() {
+    python3 - 2>/dev/null <<'EOF'
+from Xlib import X, display, protocol
+d = display.Display(); root = d.screen().root; A = d.intern_atom
+STATE, ABOVE, TYPE, DOCK = A("_NET_WM_STATE"), A("_NET_WM_STATE_ABOVE"), A("_NET_WM_WINDOW_TYPE"), A("_NET_WM_WINDOW_TYPE_DOCK")
+def prop(w, a):
+    p = w.get_full_property(a, X.AnyPropertyType)
+    return list(p.value) if p else []
+def windows():   # окна верхнего уровня и на уровень ниже (если оконный менеджер обернул их в рамку)
+    for w in root.query_tree().children:
+        yield w
+        try:
+            yield from w.query_tree().children
+        except Exception:
+            pass
+for w in windows():
+    try:
+        if "plank" not in [c.lower() for c in (w.get_wm_class() or ())] or DOCK not in prop(w, TYPE):
+            continue
+    except Exception:
+        continue
+    if ABOVE not in prop(w, STATE):
+        root.send_event(protocol.event.ClientMessage(window=w, client_type=STATE, data=(32, [1, ABOVE, 0, 1, 0])),
+                        event_mask=X.SubstructureRedirectMask | X.SubstructureNotifyMask)
+d.flush()
+EOF
 }
 XEV=""
 cleanup() { trap - TERM INT HUP; stop_plank; [ -n "$XEV" ] && kill "$XEV" 2>/dev/null; exit 0; }
@@ -148,6 +180,7 @@ while :; do
     fi
     if plank_running; then
         [ $((SECONDS - STARTED)) -gt 30 ] && FAILS=0
+        if [ $((SECONDS - ${ABOVE_AT:-0})) -ge 30 ]; then ABOVE_AT=$SECONDS; dock_above; fi
         continue
     fi
     # не запускается раз за разом — пробуем всё реже, но не реже раза в минуту
