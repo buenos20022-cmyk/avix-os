@@ -1214,3 +1214,10 @@
   - imex, заставка: «qt.qpa.plugin: From 6.5.0, xcb-cursor0 or libxcb-cursor0 is needed», avix-screensaver signal 6.
     PyQt6 с PyPI (Qt 6.12) требует libxcb-cursor0 — поставлен; ldd libqxcb.so — всё на месте; «Матрица» на :10 работает.
     В копии не поймали: там заставку не запускали (только import PyQt6). jammy-установщик: libxcb-cursor0 + проверка ldd.
+  - imex: «приложение не разворачивается на весь экран», «Проверь всё». Сверка: системные файлы imex = overlay
+    (кроме /etc/default/earlyoom — намеренно), insgames = overlay; версия не старая. Причина — dock.log:
+    ImportError Xlib.ext.res: python-xlib 0.29 (jammy), наблюдатель дока падал и перезапускался каждые 3 с
+    (1373 ошибки — и лишняя нагрузка на 1 ядро), Plank держал резерв 57 px. pip python-xlib 0.33 в /usr/local —
+    наблюдатель работает, _NET_WORKAREA до низа (31+737=768). jammy-установщик: python-xlib 0.33 + проверка импорта.
+  - imex здоровье (00:44): xray без перезапусков с 15.12, ошибок нет; Marzban Up с 12.11, restarts 0, OOM нет,
+    панель HTTP 200, 8443: 3 соединения. earlyoom 00:23 закрыл QtWebEngineProc (Falkon, 293 МБ) — «youtube упал».

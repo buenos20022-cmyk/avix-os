@@ -117,6 +117,13 @@ bash "$A/extras/thunar/install.sh"
 install -o root -g root -m 755 "$OUT/camera/avix-camera" /usr/local/bin/avix-camera
 ! ldd /usr/local/bin/avix-camera | grep 'not found'
 
+log "python-xlib 0.33 (в 22.04 — 0.29 без Xlib.ext.res)"
+# Наблюдатель дока (avix-dock, dock_watch) импортирует Xlib.ext.res — в 0.29 его нет: наблюдатель падал и
+# перезапускался каждые 3 с (лишняя нагрузка), окна не разворачивались под док (imex, 17.12.2026).
+# /usr/local/lib/python3.10/dist-packages стоит в sys.path раньше системного — берётся эта версия, и с -I тоже.
+python3 -m pip install -q --no-cache-dir 'python-xlib==0.33'
+python3 -I -c 'import Xlib.ext.res, Xlib.ext.xinput'
+
 log "PyQt6 для заставок (в 22.04 пакета нет — с PyPI, со своими библиотеками Qt)"
 PQ=/usr/lib/avix/pyqt6
 python3 -m pip install -q --no-cache-dir --target "$PQ" "PyQt6==$BROWSER_PYQT6"
