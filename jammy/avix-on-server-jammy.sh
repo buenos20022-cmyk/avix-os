@@ -120,6 +120,8 @@ tar -C "$A/overlay" -cf - --exclude=.DS_Store --exclude=./etc/casper.conf --excl
     --exclude=./etc/xdg/autostart/avix-live-setup.desktop --exclude=./usr/local/bin/avix-live-setup \
     --exclude=./usr/share/applications/avix-installer.desktop --exclude=./usr/share/applications/avix-network.desktop \
     --exclude=./etc/opt/chrome --exclude=./etc/chromium --exclude=./usr/local/sbin/avix-install-chrome \
+    --exclude=./usr/share/applications/avix-chrome.desktop --exclude=./usr/share/applications/avix-install-chrome.desktop \
+    --exclude=./usr/local/bin/avix-chrome \
     --exclude=./etc/sysctl.d/90-avix-memory.conf --exclude=./etc/systemd/zram-generator.conf \
     --exclude=./usr/share/plymouth . | tar -C / --no-same-owner --no-overwrite-dir --keep-directory-symlink -xf -
 install -d /etc/X11/xorg.conf.d
