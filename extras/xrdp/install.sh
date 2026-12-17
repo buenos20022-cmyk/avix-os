@@ -31,11 +31,12 @@ sed -i 's/^#runtime_user=xrdp$/runtime_user=xrdp/; s/^#runtime_group=xrdp$/runti
 grep -q '^runtime_user=xrdp$' /etc/xrdp/xrdp.ini || { echo "не удалось задать runtime_user в xrdp.ini"; exit 1; }
 bash "$HERE/login-screen.sh"
 # Буфер 2000 кбит (не 200): один кадр до ~250 КБ — перерисовка всего экрана приходит чёткой, а не «квадратами»;
-# средняя скорость всё равно не выше 2 Мбит/с.
+# средняя скорость всё равно не выше предела ниже.
 # Картинка экрана в H.264 без предела забивает слабый канал: TCP кончается на VPN, xrdp не видит очереди,
-# и при звонке с камерой ввод вставал на десятки секунд. Предел 2 Мбит/с и 30 к/с (Windows App на Mac берёт [x264.lan] = default)
-sed -i '/^\[x264\.default\]/,/^\[x264\.lan\]/ { s/^vbv_max_bitrate = 0 *$/vbv_max_bitrate = 2000/; s/^vbv_buffer_size = 0 *$/vbv_buffer_size = 2000/; s/^fps_num = 60 *$/fps_num = 30/ }' /etc/xrdp/gfx.toml
-grep -q '^vbv_max_bitrate = 2000$' /etc/xrdp/gfx.toml || { echo "не удалось задать предел в gfx.toml"; exit 1; }
+# и при звонке с камерой ввод вставал на десятки секунд. Предел 8 Мбит/с и 30 к/с (Windows App на Mac берёт [x264.lan] = default).
+# Было 2 Мбит/с (16.12): анимации окон на весь экран шли «квадратами»; 17.12 поднято до 8 Мбит/с по решению владельца.
+sed -i '/^\[x264\.default\]/,/^\[x264\.lan\]/ { s/^vbv_max_bitrate = \(0\|2000\) *$/vbv_max_bitrate = 8000/; s/^vbv_buffer_size = 0 *$/vbv_buffer_size = 2000/; s/^fps_num = 60 *$/fps_num = 30/ }' /etc/xrdp/gfx.toml
+grep -q '^vbv_max_bitrate = 8000$' /etc/xrdp/gfx.toml || { echo "не удалось задать предел в gfx.toml"; exit 1; }
 adduser --quiet xrdp ssl-cert
 ldconfig
 
