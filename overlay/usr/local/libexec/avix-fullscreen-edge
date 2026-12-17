@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Края экрана у окна во весь экран, как в macOS.
+
+Окно во весь экран (Chrome по F11, видео, игра) закрывает док, а F11 на клавиатуре Mac по RDP
+не нажать — из такого окна было не выйти, не закрыв программу. Теперь:
+  • курсор к нижнему краю и чуть задержать — поверх окна появляется док;
+  • курсор к верхнему краю — кнопка «Выйти из полноэкранного режима»;
+  • с клавиатуры — Alt+F11 (сочетание xfwm4; на Mac: Option+fn+F11).
+Работает в фоне, запускается вместе с сеансом. Пока окна во весь экран нет, только раз
+в 0,15 с смотрит, какое окно активно.
+"""
+import sys
+
+import gi
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gdk, GLib, Gtk
+from Xlib import X, Xatom, display, error, protocol
+
+TICK_MS = 150
+HOLD_MS = 300          # сколько держать курсор у края, чтобы сработало (чтобы не мешать играм и видео)
+EDGE = 2               # пикселей от края
+DOCK_ZONE = 140        # пока курсор ниже этой высоты от низа, док остаётся поверх
+
+d = display.Display()
+root = d.screen().root
+A = d.intern_atom
+NET_ACTIVE, NET_STATE, NET_FS, NET_ABOVE = (A("_NET_ACTIVE_WINDOW"), A("_NET_WM_STATE"),
+                                            A("_NET_WM_STATE_FULLSCREEN"), A("_NET_WM_STATE_ABOVE"))
+NET_STACK, NET_TYPE, NET_TYPE_DOCK = A("_NET_CLIENT_LIST_STACKING"), A("_NET_WM_WINDOW_TYPE"), A("_NET_WM_WINDOW_TYPE_DOCK")
+
+
+def prop(win, atom):
+    try:
+        p = win.get_full_property(atom, X.AnyPropertyType)
+        return list(p.value) if p else []
+    except (error.XError, error.BadWindow):
+        return []
+
+
+def active_fullscreen():
+    """Активное окно, если оно во весь экран, иначе None."""
+    ids = prop(root, NET_ACTIVE)
+    if not ids or not ids[0]:
+        return None
+    w = d.create_resource_object("window", ids[0])
+    return w if NET_FS in prop(w, NET_STATE) else None
+
+
+def send_state(win, add, atom):
+    ev = protocol.event.ClientMessage(window=win, client_type=NET_STATE,
+                                      data=(32, [1 if add else 0, atom, 0, 1, 0]))
+    root.send_event(ev, event_mask=X.SubstructureRedirectMask | X.SubstructureNotifyMask)
+    d.flush()
+
+
+def docks():
+    """Окна дока (Plank и любые окна типа «док»)."""
+    res = []
+    for wid in prop(root, NET_STACK):
+        w = d.create_resource_object("window", wid)
+        try:
+            cls = w.get_wm_class() or ()
+        except (error.XError, error.BadWindow):
+            continue
+        if "plank" in [c.lower() for c in cls] or NET_TYPE_DOCK in prop(w, NET_TYPE):
+            res.append(w)
+    return res
+
+
+class Edge:
+    def __init__(self):
+        self.bottom_since = None
+        self.top_since = None
+        self.dock_up = False
+        self.fs_win = None
+        self.bar = self.make_bar()
+
+    # --- кнопка «Выйти из полноэкранного режима»
+    def make_bar(self):
+        css = Gtk.CssProvider()
+        css.load_from_data(b"""
+            window.avix-fsbar { background: transparent; }
+            .avix-fsbar button { background: rgba(30,30,36,0.88); color: #fff; border: none;
+                                 border-radius: 0 0 12px 12px; padding: 8px 22px; font-weight: bold; }
+            .avix-fsbar button:hover { background: rgba(60,60,72,0.95); }
+        """)
+        Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), css,
+                                                 Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        w = Gtk.Window(type=Gtk.WindowType.POPUP)
+        w.set_type_hint(Gdk.WindowTypeHint.NOTIFICATION)
+        w.get_style_context().add_class("avix-fsbar")
+        b = Gtk.Button(label="⤡  Выйти из полноэкранного режима")
+        b.get_style_context().add_class("avix-fsbar")
+        b.connect("clicked", self.leave_fullscreen)
+        w.add(b)
+        b.show()
+        return w
+
+    def leave_fullscreen(self, *_):
+        if self.fs_win is not None:
+            send_state(self.fs_win, False, NET_FS)
+        self.bar.hide()
+
+    def show_bar(self, mon):
+        g = mon.get_geometry()
+        w = self.bar.get_preferred_size()[1].width
+        self.bar.move(g.x + (g.width - w) // 2, g.y)
+        self.bar.show()
+
+    # --- док поверх окна во весь экран
+    def dock(self, up):
+        if up == self.dock_up:
+            return
+        self.dock_up = up
+        for w in docks():
+            send_state(w, up, NET_ABOVE)
+            if up:
+                w.configure(stack_mode=X.Above)
+        d.flush()
+
+    def tick(self):
+        try:
+            self.step()
+        except (error.XError, error.ConnectionClosedError):
+            pass
+        return True
+
+    def step(self):
+        fs = active_fullscreen()
+        if fs is None:
+            self.fs_win = None
+            self.bottom_since = self.top_since = None
+            self.dock(False)
+            if self.bar.get_visible():
+                self.bar.hide()
+            return
+        self.fs_win = fs
+        dpy = Gdk.Display.get_default()
+        _scr, x, y = dpy.get_default_seat().get_pointer().get_position()[0:3]
+        mon = dpy.get_monitor_at_point(x, y)
+        g = mon.get_geometry()
+        now = GLib.get_monotonic_time() // 1000
+        bottom = g.y + g.height
+        # низ: показать док
+        if y >= bottom - EDGE:
+            self.bottom_since = self.bottom_since or now
+            if now - self.bottom_since >= HOLD_MS:
+                self.dock(True)
+        else:
+            self.bottom_since = None
+            if self.dock_up and y < bottom - DOCK_ZONE:
+                self.dock(False)
+        # верх: кнопка выхода
+        if y <= g.y + EDGE:
+            self.top_since = self.top_since or now
+            if now - self.top_since >= HOLD_MS and not self.bar.get_visible():
+                self.show_bar(mon)
+        else:
+            self.top_since = None
+            if self.bar.get_visible() and y > g.y + 70:
+                self.bar.hide()
+
+
+def main():
+    if "--help" in sys.argv:
+        print(__doc__)
+        return
+    e = Edge()
+    GLib.timeout_add(TICK_MS, e.tick)
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()
