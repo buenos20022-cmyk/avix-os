@@ -1,0 +1,238 @@
+#!/usr/bin/env python3
+"""Дата и время AVIX OS — выбор часового пояса системы.
+
+Окно: текущее время и пояс, поиск по городу или региону (можно по-русски: «Минск», «Москва»),
+применение сразу. Пояс меняется для всей системы через systemd-timedated (timedatectl set-timezone);
+администраторам (группа sudo) — без пароля, правило polkit 50-avix-timezone.rules.
+После смены перезапускаются часы панели (xfce4-panel -r): уже открытые программы помнят старый пояс.
+  avix-timezone                 — окно
+  avix-timezone status          — текущий пояс
+  avix-timezone set Europe/Minsk
+"""
+import os
+import subprocess
+import sys
+from datetime import datetime
+from zoneinfo import ZoneInfo, available_timezones
+
+# Русские названия: поиск «Минск» находит Europe/Minsk; в списке город показывается по-русски.
+RU = {
+    "Europe/Minsk": "Минск", "Europe/Moscow": "Москва", "Europe/Kyiv": "Киев", "Europe/Kiev": "Киев",
+    "Europe/Warsaw": "Варшава", "Europe/Vilnius": "Вильнюс", "Europe/Riga": "Рига", "Europe/Tallinn": "Таллин",
+    "Europe/Berlin": "Берлин", "Europe/Paris": "Париж", "Europe/London": "Лондон", "Europe/Rome": "Рим",
+    "Europe/Madrid": "Мадрид", "Europe/Prague": "Прага", "Europe/Vienna": "Вена", "Europe/Amsterdam": "Амстердам",
+    "Europe/Helsinki": "Хельсинки", "Europe/Stockholm": "Стокгольм", "Europe/Istanbul": "Стамбул",
+    "Europe/Kaliningrad": "Калининград", "Europe/Samara": "Самара", "Europe/Volgograd": "Волгоград",
+    "Europe/Chisinau": "Кишинёв", "Europe/Bucharest": "Бухарест", "Europe/Sofia": "София",
+    "Europe/Athens": "Афины", "Europe/Belgrade": "Белград", "Europe/Budapest": "Будапешт",
+    "Asia/Yekaterinburg": "Екатеринбург", "Asia/Omsk": "Омск", "Asia/Novosibirsk": "Новосибирск",
+    "Asia/Krasnoyarsk": "Красноярск", "Asia/Irkutsk": "Иркутск", "Asia/Yakutsk": "Якутск",
+    "Asia/Vladivostok": "Владивосток", "Asia/Magadan": "Магадан", "Asia/Kamchatka": "Камчатка",
+    "Asia/Almaty": "Алматы", "Asia/Tashkent": "Ташкент", "Asia/Bishkek": "Бишкек", "Asia/Dushanbe": "Душанбе",
+    "Asia/Tbilisi": "Тбилиси", "Asia/Yerevan": "Ереван", "Asia/Baku": "Баку", "Asia/Dubai": "Дубай",
+    "Asia/Tokyo": "Токио", "Asia/Shanghai": "Шанхай", "Asia/Hong_Kong": "Гонконг", "Asia/Singapore": "Сингапур",
+    "Asia/Seoul": "Сеул", "Asia/Bangkok": "Бангкок", "Asia/Kolkata": "Индия (Калькутта)",
+    "Asia/Jerusalem": "Иерусалим", "Asia/Tel_Aviv": "Тель-Авив",
+    "America/New_York": "Нью-Йорк", "America/Chicago": "Чикаго", "America/Denver": "Денвер",
+    "America/Los_Angeles": "Лос-Анджелес", "America/Toronto": "Торонто", "America/Mexico_City": "Мехико",
+    "America/Sao_Paulo": "Сан-Паулу", "America/Buenos_Aires": "Буэнос-Айрес",
+    "America/Argentina/Buenos_Aires": "Буэнос-Айрес",
+    "Australia/Sydney": "Сидней", "Africa/Cairo": "Каир", "UTC": "UTC (всемирное время)",
+}
+REGIONS = {"Europe": "Европа", "Asia": "Азия", "America": "Америка", "Africa": "Африка",
+           "Australia": "Австралия", "Pacific": "Тихий океан", "Atlantic": "Атлантика",
+           "Indian": "Индийский океан", "Antarctica": "Антарктида", "Arctic": "Арктика"}
+SKIP_PREFIX = ("Etc/", "SystemV/", "US/", "Canada/", "Brazil/", "Chile/", "Mexico/", "posix", "right/")
+
+
+def run(*args, timeout=20):
+    try:
+        r = subprocess.run(list(args), capture_output=True, text=True, timeout=timeout)
+        return r.returncode, (r.stdout + r.stderr).strip()
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 1, str(e)
+
+
+def current():
+    code, out = run("timedatectl", "show", "-p", "Timezone", "--value", timeout=5)
+    if code == 0 and out:
+        return out
+    try:
+        return os.path.realpath("/etc/localtime").split("/zoneinfo/", 1)[1]
+    except IndexError:
+        return "UTC"
+
+
+def zones():
+    out = []
+    for z in available_timezones():
+        if z.startswith(SKIP_PREFIX) or ("/" not in z and z != "UTC"):
+            continue
+        out.append(z)
+    return sorted(out)
+
+
+def offset(z):
+    try:
+        d = datetime.now(ZoneInfo(z)).utcoffset()
+    except Exception:
+        return ""
+    m = int(d.total_seconds() // 60)
+    sign = "+" if m >= 0 else "−"
+    m = abs(m)
+    return f"UTC{sign}{m // 60:02d}:{m % 60:02d}"
+
+
+def title(z):
+    city = RU.get(z) or z.rsplit("/", 1)[-1].replace("_", " ")
+    reg = REGIONS.get(z.split("/", 1)[0], "") if "/" in z else ""
+    return f"{city}, {reg}" if reg else city
+
+
+def restart_clock():
+    # часы панели держат пояс с запуска; панель перезапускает себя сама и остаётся в сеансе
+    if os.environ.get("DISPLAY") and run("pgrep", "-x", "-u", str(os.getuid()), "xfce4-panel", timeout=5)[0] == 0:
+        run("xfce4-panel", "-r", timeout=10)
+
+
+def set_zone(z):
+    if z not in available_timezones():
+        return False, f"Нет такого пояса: {z}"
+    code, out = run("timedatectl", "set-timezone", z, timeout=120)
+    if code != 0:
+        return False, out or "timedatectl: ошибка"
+    restart_clock()
+    return True, ""
+
+
+def window():
+    import gi
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import GLib, Gtk
+
+    win = Gtk.Window(title="Дата и время")
+    win.set_icon_name("preferences-system-time")
+    win.set_border_width(18)
+    win.set_default_size(520, 560)
+    win.set_position(Gtk.WindowPosition.CENTER)
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+
+    clock = Gtk.Label(xalign=0)
+    box.pack_start(clock, False, False, 2)
+    state = {"zone": current()}
+
+    def tick():
+        try:
+            now = datetime.now(ZoneInfo(state["zone"]))
+        except Exception:
+            now = datetime.now()
+        clock.set_markup(f"<span size='xx-large'><b>{now:%H:%M:%S}</b></span>   {now:%d.%m.%Y}\n"
+                         f"Часовой пояс: <b>{GLib.markup_escape_text(title(state['zone']))}</b>"
+                         f"  ({state['zone']}, {offset(state['zone'])})")
+        return True
+    tick()
+    GLib.timeout_add(1000, tick)
+
+    hint = Gtk.Label(xalign=0)
+    hint.set_markup("<small>Пояс общий для всей системы и всех пользователей. Меняется сразу.</small>")
+    hint.get_style_context().add_class("dim-label")
+    box.pack_start(hint, False, False, 0)
+
+    search = Gtk.SearchEntry()
+    search.set_placeholder_text("Город или регион: Минск, Москва, Europe…")
+    box.pack_start(search, False, False, 4)
+
+    store = Gtk.ListStore(str, str, str, str)   # title, offset, zone, search text
+    for z in zones():
+        t = title(z)
+        store.append([t, offset(z), z, f"{t} {z} {z.replace('_', ' ')}".lower()])
+    filt = store.filter_new()
+    filt.set_visible_func(lambda m, it, _d: search.get_text().strip().lower() in m[it][3])
+    view = Gtk.TreeView(model=filt)
+    view.set_headers_visible(False)
+    for i, xalign in ((0, 0.0), (1, 1.0)):
+        r = Gtk.CellRendererText(xalign=xalign)
+        if i == 1:
+            r.props.foreground = "#888"
+        col = Gtk.TreeViewColumn("", r, text=i)
+        col.set_expand(i == 0)
+        view.append_column(col)
+    sc = Gtk.ScrolledWindow()
+    sc.set_vexpand(True)
+    sc.set_shadow_type(Gtk.ShadowType.IN)
+    sc.add(view)
+    box.pack_start(sc, True, True, 0)
+
+    status = Gtk.Label(xalign=0)
+    status.set_line_wrap(True)
+    btn = Gtk.Button(label="Применить")
+    btn.get_style_context().add_class("suggested-action")
+    row = Gtk.Box(spacing=12)
+    row.pack_start(status, True, True, 0)
+    row.pack_end(btn, False, False, 0)
+    box.pack_start(row, False, False, 4)
+
+    def select_current():
+        for r in filt:
+            if r[2] == state["zone"]:
+                view.get_selection().select_path(r.path)
+                view.scroll_to_cell(r.path, None, True, 0.4, 0)
+                return
+
+    def chosen():
+        m, it = view.get_selection().get_selected()
+        return m[it][2] if it else None
+
+    def on_change(*_a):
+        z = chosen()
+        btn.set_sensitive(bool(z) and z != state["zone"])
+    view.get_selection().connect("changed", on_change)
+
+    def on_search(_e):
+        filt.refilter()
+        if len(filt) == 1:
+            view.get_selection().select_path(Gtk.TreePath.new_first())
+        on_change()
+    search.connect("search-changed", on_search)
+
+    def apply(*_a):
+        z = chosen()
+        if not z or z == state["zone"]:
+            return
+        btn.set_sensitive(False)
+        status.set_text("Меняю…")
+        while Gtk.events_pending():
+            Gtk.main_iteration()
+        ok, err = set_zone(z)
+        if ok:
+            state["zone"] = current()
+            status.set_markup(f"<span foreground='#2e9d4b'>Готово: {GLib.markup_escape_text(title(z))}</span>")
+            tick()
+        else:
+            status.set_markup(f"<span foreground='#c0392b'>Не удалось: {GLib.markup_escape_text(err[:200])}</span>")
+        on_change()
+    btn.connect("clicked", apply)
+    view.connect("row-activated", apply)
+    search.connect("activate", apply)
+
+    win.add(box)
+    win.connect("destroy", Gtk.main_quit)
+    win.show_all()
+    select_current()
+    on_change()
+    search.grab_focus()
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    arg = sys.argv[1] if len(sys.argv) > 1 else ""
+    if arg == "status":
+        print(current())
+    elif arg == "set" and len(sys.argv) > 2:
+        ok, err = set_zone(sys.argv[2])
+        print("ok" if ok else err)
+        sys.exit(0 if ok else 1)
+    elif arg:
+        print(__doc__)
+    else:
+        window()

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Date and Time
+Name[ru]=Дата и время
+Comment=Time zone of the system
+Comment[ru]=Часовой пояс системы: город, регион, смещение от UTC
+Exec=avix-timezone
+Icon=preferences-system-time
+Terminal=false
+Categories=Settings;X-XFCE-SettingsDialog;X-XFCE-SystemSettings;
+Keywords=time;date;timezone;clock;время;дата;часовой пояс;часы;зона;
+StartupNotify=true

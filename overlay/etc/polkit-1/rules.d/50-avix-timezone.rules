@@ -1,0 +1,7 @@
+// AVIX: «Дата и время» (avix-timezone) — смена часового пояса системы администраторами без пароля.
+// Сеанс по RDP — «удалённый» (без seat): по умолчанию timedated спрашивает пароль (auth_admin_keep) (18.12.2026).
+polkit.addRule(function(action, subject) {
+    if (action.id == "org.freedesktop.timedate1.set-timezone" && subject.isInGroup("sudo")) {
+        return polkit.Result.YES;
+    }
+});
