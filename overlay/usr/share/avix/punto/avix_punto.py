@@ -32,6 +32,8 @@ import gi
 gi.require_version("IBus", "1.0")
 from gi.repository import Gio, GLib, GObject, IBus
 
+import avix_layout
+
 NAME = "avix-punto"
 CONF = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "avix", "punto.json")
 CACHE = os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache")), "avix-punto")
@@ -532,8 +534,8 @@ class Engine(IBus.Engine):
 
 
 class Tray:
-    """Значок в верхней панели (StatusNotifierItem): видно, включён ли Punto.
-    Щелчок включает и выключает, правый щелчок — меню (com.canonical.dbusmenu) с настройками.
+    """Значок в верхней панели (StatusNotifierItem): текущий язык, RU или EN; выключенный Punto — пунктиром.
+    Щелчок переключает язык, правый щелчок — меню (com.canonical.dbusmenu): Punto и настройки.
     Рисует его панель, отдельного процесса и GTK здесь не нужно."""
     XML = """<node><interface name="org.kde.StatusNotifierItem">
       <property name="Category" type="s" access="read"/><property name="Id" type="s" access="read"/>
@@ -565,6 +567,7 @@ class Tray:
     WATCHER = "org.kde.StatusNotifierWatcher"
 
     def __init__(self):
+        self.layout = avix_layout.Layout(self.redraw)
         try:
             self.bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
             item, menu = Gio.DBusNodeInfo.new_for_xml(self.XML).interfaces
@@ -573,6 +576,7 @@ class Tray:
             self.revision = 1
         except GLib.Error as e:
             print("avix-punto: значка не будет:", e.message, file=sys.stderr)
+            self.bus = None
             return
         # панель может появиться позже нас или перезапуститься — тогда значок ставится заново
         Gio.bus_watch_name_on_connection(self.bus, self.WATCHER, Gio.BusNameWatcherFlags.NONE, self.show, None)
@@ -584,24 +588,27 @@ class Tray:
         self.bus.call(self.WATCHER, "/StatusNotifierWatcher", self.WATCHER, "RegisterStatusNotifierItem",
                       GLib.Variant("(s)", (self.bus.get_unique_name(),)), None, Gio.DBusCallFlags.NONE, 3000, None, None)
 
+    def redraw(self):
+        for name in ("NewIcon", "NewToolTip") if self.bus else ():
+            self.bus.emit_signal(None, "/StatusNotifierItem", "org.kde.StatusNotifierItem", name, None)
+
     def refresh(self):
         CONFIG.load()
-        for name in ("NewIcon", "NewToolTip"):
-            self.bus.emit_signal(None, "/StatusNotifierItem", "org.kde.StatusNotifierItem", name, None)
+        self.redraw()
         self.revision += 1
         self.bus.emit_signal(None, self.MENU, "com.canonical.dbusmenu", "LayoutUpdated",
                              GLib.Variant("(ui)", (self.revision, 0)))
 
     def prop(self, _bus, _sender, _path, _iface, name):
         on = CONFIG.enabled
-        tip = ("AVIX Punto включён", "Исправляет слова, набранные не в той раскладке") if on else \
-              ("AVIX Punto выключен", "Раскладка сама не исправляется")
+        tip = ("AVIX Punto включён: слова, набранные не в той раскладке, исправляются" if on else
+               "AVIX Punto выключен: раскладка сама не исправляется")
         return {"Category": GLib.Variant("s", "ApplicationStatus"), "Id": GLib.Variant("s", NAME),
                 "Title": GLib.Variant("s", "AVIX Punto"), "Status": GLib.Variant("s", "Active"),
-                "IconName": GLib.Variant("s", "avix-punto-on" if on else "avix-punto-off"),
-                "IconThemePath": GLib.Variant("s", os.path.join(os.path.dirname(os.path.abspath(__file__)), "icons")),
-                "ToolTip": GLib.Variant("(sa(iiay)ss)", ("", [], tip[0], tip[1] + ".\nЩелчок — "
-                                        + ("выключить" if on else "включить") + ", правый щелчок — настройки.")),
+                "IconName": GLib.Variant("s", avix_layout.icon(self.layout.lang, on)),
+                "IconThemePath": GLib.Variant("s", avix_layout.ICONS),
+                "ToolTip": GLib.Variant("(sa(iiay)ss)", ("", [], "Раскладка: " + self.layout.title, tip
+                                        + ".\nЩелчок — сменить язык, правый щелчок — Punto и настройки.")),
                 "ItemIsMenu": GLib.Variant("b", False), "Menu": GLib.Variant("o", self.MENU)}[name]
 
     def toggle(self):
@@ -621,13 +628,13 @@ class Tray:
             print("avix-punto:", e, file=sys.stderr)
 
     def call(self, _bus, _sender, _path, _iface, method, _args, reply):
-        (self.toggle if method == "Activate" else self.settings)()
+        (self.layout.next if method == "Activate" else self.settings)()
         reply.return_value(None)
 
     # ---------- меню по правому щелчку
     def items(self):
         return {0: {"children-display": GLib.Variant("s", "submenu")},
-                1: {"label": GLib.Variant("s", "Исправлять раскладку"), "toggle-type": GLib.Variant("s", "checkmark"),
+                1: {"label": GLib.Variant("s", "AVIX Punto: исправлять раскладку"), "toggle-type": GLib.Variant("s", "checkmark"),
                     "toggle-state": GLib.Variant("i", int(CONFIG.enabled))},
                 2: {"type": GLib.Variant("s", "separator")},
                 3: {"label": GLib.Variant("s", "Раскладка клавиатуры…")}}

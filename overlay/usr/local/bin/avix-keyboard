@@ -89,10 +89,13 @@ def punto_set(on=None, never=None):
 def window():
     import gi
     gi.require_version("Gtk", "3.0")
-    from gi.repository import Gtk
+    gi.require_version("Gdk", "3.0")
+    from gi.repository import Gdk, GdkPixbuf, GLib, Gtk
+    sys.path.insert(0, "/usr/share/avix/punto")
+    import avix_layout
 
     win = Gtk.Window(title="Раскладка клавиатуры")
-    win.set_icon_name("preferences-desktop-keyboard")
+    win.set_icon_name("avix-punto")
     win.set_border_width(18)
     win.set_resizable(False)
     win.set_position(Gtk.WindowPosition.CENTER)
@@ -117,13 +120,38 @@ def window():
             box.pack_start(lab, False, False, 0)
     box.pack_start(Gtk.Separator(), False, False, 6)
     row = Gtk.Box(spacing=12)
+    side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, valign=Gtk.Align.CENTER)
+    pic, lang = Gtk.Image(), Gtk.Label(width_chars=11)
+    side.pack_start(pic, False, False, 0)
+    side.pack_start(lang, False, False, 0)
+    row.pack_start(side, False, False, 0)
     lab = Gtk.Label(xalign=0)
     lab.set_markup("<b>Автопереключение раскладки</b>\n"
                    "Слово, набранное не в той раскладке, исправляется само:\n"
                    "«ghbdtn» → «привет», «руддщ» → «hello».")
     sw = Gtk.Switch(valign=Gtk.Align.CENTER)
     sw.set_active(punto_on())
-    sw.connect("notify::active", lambda s, _p: punto_set(s.get_active()))
+
+    def show_lang():
+        """Тот же значок, что в верхней панели: язык и включён ли Punto."""
+        c = win.get_style_context().get_color(Gtk.StateFlags.NORMAL)
+        light = c.red + c.green + c.blue < 1.5           # тёмный текст — значит, фон светлый
+        k = win.get_scale_factor()
+        pix = GdkPixbuf.Pixbuf.new_from_file_at_size(
+            os.path.join(avix_layout.ICONS, avix_layout.icon(layout.lang, sw.get_active(), light) + ".svg"), 44 * k, 44 * k)
+        pic.set_from_surface(Gdk.cairo_surface_create_from_pixbuf(pix, k, None))
+        lang.set_text(layout.title)
+
+    layout = avix_layout.Layout(show_lang)
+    sw.connect("notify::active", lambda s, _p: (punto_set(s.get_active()), show_lang()))
+    win.connect("style-updated", lambda _w: show_lang())
+    show_lang()
+
+    def reread():                                        # Punto могли переключить из меню значка
+        if sw.get_active() != punto_on():
+            sw.set_active(punto_on())
+        return True
+    GLib.timeout_add_seconds(1, reread)
     row.pack_start(lab, True, True, 0)
     row.pack_end(sw, False, False, 0)
     box.pack_start(row, False, False, 0)
