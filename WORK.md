@@ -24,7 +24,7 @@
 |---|---|---|---|---|
 | AVIX | 18.12.2026 13:29 | Папки из AVIX на Mac: новая правка `avix-clipboard-dirs-out.patch` (после `avix-clipboard-dirs.patch`), сборка arm64. `install.sh`, архив x86, `jammy/` и `docs/` не трогаю — они у insgames | `extras/xrdp/avix-clipboard-dirs-out.patch`, `extras/xrdp/build-xrdp.sh`, `extras/xrdp/test/`, `arm64/out/xrdp/`; в AVIX — `xrdp-chansrv` | `feat/rdp-folder-copy-out` |
 | AVIX | 18.12.2026 13:46 | Виджет «Процессор / Память»: убрать лишнюю полосу между кругами | `overlay/usr/share/avix/widgets/avix_widgets.py`; в AVIX — этот же файл и перезапуск виджетов | `fix/widget-gauge-line` |
-| AVIX | 18.12.2026 14:00 | picom: правка ошибки очистки фона (из-за неё была «лесенка») и `use-damage = true` — экран не перерисовывается целиком; сборка arm64. Для x86 и jammy **не включать `use-damage = true` без сборки с правкой** | `extras/picom/`, `overlay/etc/xdg/picom.conf`, `arm64/out/picom/`; в AVIX — `picom`, `picom.conf` | `fix/picom-damage` |
+| AVIX | 18.12.2026 | picom с `use-damage = true`: **проба владельца не прошла, «лесенка» вернулась. Ветку не вливать и не собирать, везде оставить `use-damage = false`** | `extras/picom/`, `overlay/etc/xdg/picom.conf`, `arm64/out/picom/` | `fix/picom-damage` |
 
 ## Ждёт
 
