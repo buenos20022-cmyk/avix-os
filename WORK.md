@@ -20,7 +20,6 @@
 
 | Кто | С какого времени (Минск) | Что | Файлы, службы | Ветка |
 |---|---|---|---|---|
-| insgames | 18.12.2026 13:27 | Архивы xrdp x86 и jammy с `avix-clipboard-dirs.patch`, от `22be1fc`, по просьбе владельца; собрано: ветка `build/xrdp-dirs`, коммит `39dd0e8` (в `main` — с согласия владельца). На insgames новый `xrdp-chansrv` на диске, проверено с Mac 18.12 (папка с видео пришла целиком). Ждёт согласия владельца на `main`. Убрать закрытый ключ RDP из `jammy/out/xrdp`, ключ создавать на каждом сервере. Только первая правка (с Mac в AVIX); `avix-clipboard-dirs-out.patch` (b6370ae) не включаю до отметки о проверке с Mac | `extras/xrdp/xrdp-0.10.7-avix.tar.xz`, `extras/xrdp/install.sh`, `jammy/out/xrdp/`, установщик jammy (ключ RDP), журнал `docs/`; на insgames — `xrdp-chansrv` без перезапуска `xrdp-sesman` | `build/xrdp-dirs` |
 | AVIX | 18.12.2026 13:29 | Папки из AVIX на Mac: новая правка `avix-clipboard-dirs-out.patch` (после `avix-clipboard-dirs.patch`), сборка arm64. `install.sh`, архив x86, `jammy/` и `docs/` не трогаю — они у insgames | `extras/xrdp/avix-clipboard-dirs-out.patch`, `extras/xrdp/build-xrdp.sh`, `extras/xrdp/test/`, `arm64/out/xrdp/`; в AVIX — `xrdp-chansrv` | `feat/rdp-folder-copy-out` |
 | AVIX | 18.12.2026 13:46 | Виджет «Процессор / Память»: убрать лишнюю полосу между кругами | `overlay/usr/share/avix/widgets/avix_widgets.py`; в AVIX — этот же файл и перезапуск виджетов | `fix/widget-gauge-line` |
 
@@ -28,12 +27,13 @@
 
 | Что | Кому | После чего |
 |---|---|---|
-| Архивы xrdp x86 и jammy с `avix-clipboard-dirs.patch` и правкой выше, SHA256 в `extras/xrdp/install.sh` | предложено: insgames | папки из AVIX на Mac — собрать один раз с обеими |
+| Архивы xrdp x86 и jammy с `avix-clipboard-dirs-out.patch` (первая правка уже в них, `c7fbe45`), SHA256 в `extras/xrdp/install.sh` | предложено: insgames | отметка о проверке второй правки с Mac |
 | Сборка xrdp x86 в GitHub Actions: собирается, тест папок проходит, падает последний шаг; ветка `build/xrdp-x86` | AVIX | решение владельца, нужна ли она |
 
 ## Готово
 
 | Когда | Кто | Что | Коммит |
 |---|---|---|---|
+| 18.12.2026 | insgames | Архивы xrdp x86 и jammy со вставкой папок с Mac (проверено с Mac на insgames); закрытый ключ RDP убран из `jammy/out`, у каждого сервера свой | c7fbe45 |
 | 18.12.2026 | AVIX | Вставка папок с Mac в AVIX (arm64), «Отправить в Мои документы», файлы видны только готовыми | 22be1fc |
 | 18.12.2026 | insgames | Предел AVIX 3,5 ядра, `machine.slice` CPUWeight=50 | 562f938 |
