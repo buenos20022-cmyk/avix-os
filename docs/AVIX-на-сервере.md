@@ -1337,3 +1337,13 @@
       (в контейнере и remote-tune.sh), действует со следующего подключения.
     - [ ] Plank: рост увеличения 200 → 100 мс, как у Mac (своя сборка, правка DOCK_ZOOM_DURATION).
     - [ ] Замер пути до Mac: время отправки кадров с сервера (tcpdump на Oracle) при наведении владельцем на док.
+  - **Вставка файла из буфера не работает** (18.12.2026, владелец: «Ошибка при получении сведений о файле
+    ~/thinclient_drives/.clipboard/… Нет такого файла»; «Недоработок и слепых копирований без проверок очень много»).
+    Журнал chansrv: «fuse: device not found» — в контейнере нет /dev/fuse (nspawn не даёт устройства по умолчанию),
+    папка thinclient_drives не монтируется. Пропуск при настройке контейнера: вставку файлов не проверял.
+    - [x] Сейчас, без перезапуска контейнера: DeviceAllow=/dev/fuse rwm (--runtime). machinectl bind с PrivateUsers
+          не работает («Can't bind mount on container with user namespacing») — узел создан с сервера: mknod c 10 229
+          в /proc/<leader>/root/dev (tmpfs контейнера), владелец — root контейнера.
+    - [x] Навсегда: avix.nspawn [Files] Bind=/dev/fuse, 50-avix-limits.conf DeviceAllow (container-setup.sh).
+    - [x] Проверка: /dev/fuse открывается; от administrator libfuse3 монтирует и снимает пробную папку (rc 0).
+    - [ ] После переподключения владельца — thinclient_drives смонтирована, вставка файла работает.

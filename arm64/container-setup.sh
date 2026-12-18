@@ -19,6 +19,8 @@ VirtualEthernet=no
 
 [Files]
 PrivateUsersOwnership=auto
+# FUSE: xrdp-chansrv монтирует ~/thinclient_drives (вставка файлов из буфера, диски клиента)
+Bind=/dev/fuse
 EOF
 $S tee /etc/systemd/system/systemd-nspawn@avix.service.d/50-avix-limits.conf >/dev/null <<'EOF'
 # Пределы AVIX, решение владельца 18.12.2026: 12 ГБ памяти, 2 ядра из 4. Остальное — сайтам и ботам Oracle.
@@ -28,5 +30,7 @@ MemoryHigh=11G
 MemorySwapMax=0
 CPUQuota=200%
 TasksMax=4096
+# /dev/fuse для xrdp-chansrv (вставка файлов из буфера); 18.12.2026
+DeviceAllow=/dev/fuse rwm
 EOF
 $S systemctl daemon-reload
