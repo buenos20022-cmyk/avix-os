@@ -1401,7 +1401,9 @@
             заменяет. imex: ключ свой (avix-remote-access rdp on создал заново), .pem — ссылки на snakeoil: менять нечего.
       - [x] SHA256 в extras/xrdp/install.sh, строка про x86 исправлена. GitHub: ветка build/xrdp-dirs (в main — с согласия владельца).
       - Вторая правка (avix-clipboard-dirs-out.patch, ветка AVIX feat/rdp-folder-copy-out) в архивы не входит до проверки с Mac.
-      - [ ] insgames: поставить новый chansrv (sesman не трогать) — действует после выхода из сеанса; проверка папки с Mac.
+      - [x] insgames: новый chansrv на диске (старый — /var/tmp/avix-xrdp/xrdp-chansrv.before-dirs), sesman не трогали;
+            владелец вышел и вошёл. С Mac: папка с видео 1,5 МБ пришла целиком, совпадает с буфером байт в байт.
+            Вложенных папок в этой пробе не было (их проверял AVIX на arm64 и тестом).
     - [x] avix-send-to-documents и действие Thunar (меню файла, есть и на столе): перемещает в «Документы», не затирая.
     - [x] thunar.xml: misc-transfer-use-partial = ALWAYS.
     - [ ] Копирование папок из AVIX на Mac — не поддерживается (clipboard_get_file).
