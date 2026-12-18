@@ -1,0 +1,8 @@
+# Вход в Kolibri по RDP: только пароль + код Google Authenticator (gate.sh), без системных паролей
+# type=auth: на шаге setcred модуль не участвует; pam_permit даёт setcred успех (если все модули
+# «не участвуют», PAM отвечает отказом — сеанс не открывался: «pam_setcred failed: Permission denied»)
+auth     required pam_exec.so type=auth expose_authtok quiet /kolibri/gate.sh
+auth     optional pam_permit.so
+account  required pam_permit.so
+session  required pam_permit.so
+password required pam_deny.so

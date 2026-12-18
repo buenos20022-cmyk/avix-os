@@ -1234,3 +1234,17 @@
           на Oracle удалены; секрет — /var/lib/avix-key/secret (0600 avix-key). Я их не открывал.
     - [x] Владелец отсканировал QR; его код проверен через службу (17.12.2026 04:15): «Код верный».
     - [ ] Доступ: наружу через Caddy (HTTPS) + токены серверов; xrdp/sudo на серверах AVIX спрашивают код у службы.
+  - **KolibriOS на Oracle для проверки отклика** (18.12.2026, владелец: «создать докер и запустить там oS Kolibri»,
+    «доступ по RDP», «добавь вход по ключу google autenticator», «Открыть порт 3391»). Исходники: kolibri/.
+    - [x] Образ kolibri:4 (debian bookworm, arm64): QEMU i386 (эмуляция) + официальная ru_RU latest-img (sha256 по списку
+          сайта). Контейнер kolibri: --network host, 1 ядро, 512 МБ, restart unless-stopped, watchtower выключен.
+    - [x] Замер (kolibri-lat.py, VNC, движение мыши → кадр): на самом Oracle ~50 мс; с ПК владельца медиана 336 мс
+          при сети 149 мс (простой клиент ждёт 2 оборота; обычный клиент ~200 мс — оценка). Отклик — это сеть.
+    - [x] RDP: xrdp 0.9.21 → xrdp-sesman (PAM: gate.sh — пароль, потом код у avix-key, клиент kolibri) → сеанс Xvnc
+          с vncviewer на весь экран → QEMU VNC 127.0.0.1:5901. Пользователь kolibri, пароль = ПАРОЛЬ(8) + 6 цифр.
+          Проверки: только пароль / неверный код / неверный пароль — отказ; верные — стол Kolibri.
+      Грабли: vnc-any + pamusername=asksame в 0.9.21 даёт PAM слово «asksame»; pam_exec не видит окружение контейнера
+      (адрес службы — файлом); pam_exec type=auth + pam_permit, иначе pam_setcred: Permission denied.
+    - [x] Порт: xrdp 0.0.0.0:3391; iptables INPUT kolibri-rdp (hashlimit 6/мин с адреса) + /etc/iptables/rules.v4
+          (копия rules.v4.bak-before-kolibri). Снаружи ещё закрыт: нужно правило в Security List Oracle Cloud (владелец).
+    - [ ] Владелец: Security List 3391/TCP; вход с Mac из Windows App.
