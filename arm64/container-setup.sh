@@ -11,7 +11,7 @@ $S tee /etc/systemd/nspawn/avix.nspawn >/dev/null <<'EOF'
 Boot=yes
 PrivateUsers=pick
 ResolvConf=copy-host
-Timezone=copy
+Timezone=off
 
 [Network]
 Private=no

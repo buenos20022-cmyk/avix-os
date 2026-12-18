@@ -117,6 +117,9 @@ grep -q '^ListenAddress=127.0.0.1$' /etc/xrdp/sesman.ini || sed -i 's/^ListenAdd
 install -d -m 755 /var/lib/avix/remote
 echo off > /var/lib/avix/remote/administrator; chown root:administrator /var/lib/avix/remote/administrator; chmod 640 /var/lib/avix/remote/administrator
 
+log "Отрисовка по сети и часовой пояс"
+bash "$HERE/remote-tune.sh"
+
 log "Службы"
 rm -f /usr/sbin/policy-rc.d
 systemctl daemon-reload
