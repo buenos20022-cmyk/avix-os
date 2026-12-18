@@ -16,4 +16,12 @@ case $c in
 esac
 sudo systemd-nspawn -q --resolv-conf=replace-uplink -D "$R" --bind="$S:/src" --bind="$O:/out" --pipe bash -c "$cmd"
 sudo chown -R "$(id -u):$(id -g)" "$O"; sudo rm -rf "$S"
+# Ключи RDP, которые make install создаёт в сборке, — не в проект: иначе у всех серверов один закрытый ключ.
+# Свои ключи сервер создаёт сам (установщик jammy и avix-remote-access).
+[ "$c" = xrdp ] && rm -f "$O/xrdp/etc/xrdp/rsakeys.ini" "$O/xrdp/etc/xrdp/key.pem" "$O/xrdp/etc/xrdp/cert.pem"
+# и файлы для сборки других программ (заголовки, .a, .la, pkgconfig) — на сервере не нужны, раньше убирались руками
+if [ "$c" = xrdp ]; then
+    rm -rf "$O/xrdp/usr/include" "$O/xrdp/usr/lib/x86_64-linux-gnu/pkgconfig"
+    find "$O" \( -name '*.a' -o -name '*.la' \) -type f -delete
+fi
 echo "ГОТОВО: $O"
