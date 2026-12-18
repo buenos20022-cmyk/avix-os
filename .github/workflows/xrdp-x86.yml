@@ -1,0 +1,51 @@
+# Сборка своего xrdp под x86 (Ubuntu 24.04 и 22.04) в чистых контейнерах и проверка вставки папок из буфера RDP.
+# Готовые файлы — в артефактах; в extras/xrdp и jammy/out их переносит человек (архив и SHA256 в install.sh).
+name: Build xrdp x86
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'extras/xrdp/*.patch'
+      - 'extras/xrdp/build-xrdp.sh'
+      - 'extras/xrdp/test/**'
+      - 'jammy/adapt-xrdp.sh'
+      - '.github/workflows/xrdp-x86.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  xrdp:
+    name: xrdp for Ubuntu ${{ matrix.ubuntu }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        ubuntu: ['24.04', '22.04']
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build and test
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/src" "$RUNNER_TEMP/out"
+          cp -a extras/xrdp/. "$RUNNER_TEMP/src/"; rm -f "$RUNNER_TEMP"/src/*.tar.xz
+          [ '${{ matrix.ubuntu }}' != 22.04 ] || bash jammy/adapt-xrdp.sh "$RUNNER_TEMP/src"
+          sudo modprobe fuse || true
+          docker run --rm --privileged -v "$RUNNER_TEMP/src:/src" -v "$RUNNER_TEMP/out:/out" ubuntu:${{ matrix.ubuntu }} bash -euo pipefail -c '
+            bash /src/build-xrdp.sh
+            apt-get install -y -qq fuse3 python3 locales >/dev/null
+            export LC_ALL=C.UTF-8
+            bash /src/test/test-folders.sh /src/xrdp-0.10.7
+            mkdir /out/pick; cp /out/xrdp/usr/sbin/xrdp-chansrv /out/pick/
+            cd /out/pick; sha256sum xrdp-chansrv | tee SHA256
+            readelf -d xrdp-chansrv | grep NEEDED | sort > NEEDED; cat NEEDED
+            ! ldd xrdp-chansrv | grep -v /usr/lib/x86_64-linux-gnu/xrdp | grep "not found" | grep -v libcommon
+          '
+      - uses: actions/upload-artifact@v6
+        with:
+          name: xrdp-chansrv-${{ matrix.ubuntu }}
+          path: ${{ runner.temp }}/out/pick
+          if-no-files-found: error
