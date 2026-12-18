@@ -23,14 +23,15 @@ PrivateUsersOwnership=auto
 Bind=/dev/fuse
 EOF
 $S tee /etc/systemd/system/systemd-nspawn@avix.service.d/50-avix-limits.conf >/dev/null <<'EOF'
-# Пределы AVIX, решение владельца 18.12.2026: 12 ГБ памяти, 2 ядра из 4. Остальное — сайтам и ботам Oracle.
+# Пределы AVIX, решение владельца 18.12.2026: 12 ГБ памяти, до 3,5 ядра из 4; machine.slice CPUWeight=50 — сайты и боты Oracle первыми.
 [Service]
 MemoryMax=12G
 MemoryHigh=11G
 MemorySwapMax=0
-CPUQuota=200%
+CPUQuota=350%
 TasksMax=4096
 # /dev/fuse для xrdp-chansrv (вставка файлов из буфера); 18.12.2026
 DeviceAllow=/dev/fuse rwm
 EOF
 $S systemctl daemon-reload
+systemctl set-property machine.slice CPUWeight=50   # контейнеры уступают процессор службам хоста

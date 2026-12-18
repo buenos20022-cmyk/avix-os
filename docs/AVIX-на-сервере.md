@@ -1375,3 +1375,10 @@
     - [x] arm64/avix-in-container.sh: docker-* из apt.conf.d, appstream + apt-config-icons + проверка yaml/icons,
           шаг Claude Code. GitHub.
     - [ ] Проба владельца: менеджер (перезапустить), Claude Code.
+  - **Claude для рабочего стола в AVIX на Oracle** (18.12.2026, владелец: «нам нужна desktop версия claude code…
+    есть и оно на insgames уже стоит»). На insgames: claude-desktop 19.28495.1 (Anthropic), источник
+    https://downloads.claude.ai/claude-desktop/apt/stable, arch=amd64,arm64, ключ claude-desktop-archive-keyring.asc.
+    Терминальный Claude Code оставлен («если тебе оно нужно, то оставь»).
+    - [ ] Ключ и источник в контейнер (как на insgames), apt install claude-desktop (arm64).
+    - [ ] Запуск на скрытом экране в контейнере: песочница Electron (пространства имён закрыты) — нужен ли --no-sandbox.
+    - [ ] Ярлык в меню (и док), установщик arm64, GitHub. Вход в аккаунт — владелец сам.
