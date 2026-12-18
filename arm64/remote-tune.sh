@@ -29,11 +29,9 @@ grep -q '^use-damage = false;' $C
 # 2. Док: увеличение остаётся 160 % (владелец: «дело не в увеличении dock и его проценте, а в скорости анимации»)
 sed -i 's/set_dock zoom-percent 130$/set_dock zoom-percent 160/' /usr/local/bin/avix-dock
 
-# 3. H.264: два потока кодировщика (действует со следующего подключения)
+# 3. H.264: кодировщик в 1 поток. 2 потока (18.12) отнимали процессор у заставки — на контейнер 2 ядра.
 G=/etc/xrdp/gfx.toml
-[ -e $B/gfx.toml.before-remote ] || cp -a $G $B/gfx.toml.before-remote
-sed -i 's/^threads = 1\b/threads = 2/' $G
-[ "$(grep -c '^threads = 2' $G)" = 1 ]
+sed -i 's/^threads = 2\b/threads = 1/' $G
 
 # 4. Часовые пояса: в образе docker нет tzdata. Сам пояс выбирают в «Настройки → Дата и время»
 #    (avix-timezone); nspawn с Timezone=off его не перезаписывает.
