@@ -10,9 +10,11 @@
      а в варианте такой пары нет (пары собраны из тех же словарей; так делал X Neural Switcher, «proto»);
   3. иначе ничего не трогаем.
 Исправленное слово отдаётся программе целиком, без стирания Backspace-ами, и переключается раскладка.
-Backspace сразу после исправления возвращает как было, а слово запоминается в исключениях (как у Caramba).
+Backspace сразу после исправления возвращает как было. В исключения слово попадает, только если его вернули
+дважды за сеанс: один раз Backspace часто жмут, чтобы просто стереть пробел.
 
 Настройки: ~/.config/avix/punto.json — {"enabled": true, "never": [...]}; переключатель в «Раскладка клавиатуры».
+По умолчанию выключен: вместе с Punto Switcher на компьютере, с которого подключаются по RDP, они мешают друг другу.
 Запуск: IBus сам по /usr/share/ibus/component/avix-punto.xml (--ibus); для проверки без перезапуска IBus —
 без аргументов: регистрирует себя в уже работающем ibus-daemon.
 Набранный текст никуда не пишется.
@@ -25,7 +27,7 @@ import sys
 
 import gi
 gi.require_version("IBus", "1.0")
-from gi.repository import GLib, GObject, IBus
+from gi.repository import Gio, GLib, GObject, IBus
 
 NAME = "avix-punto"
 CONF = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "avix", "punto.json")
@@ -161,6 +163,11 @@ class Brain:
     SHORT = {"ru": set("да не он мы вы ты на по за из от до то же ли бы во со ко уж их её ее но ну я".split()),
              "en": set("is it in on at to of we he me my no so do go up an as be by if or us am oh ok hi".split())}
 
+    def known(self, lang, word):
+        """Слово есть в словаре. Имена и названия там с большой буквы, а пишут их и строчными: «linux», «москва»."""
+        return self.spell.ok(lang, word) or (len(word) >= 4 and word.islower()
+                                             and self.spell.ok(lang, word.capitalize()))
+
     def _decide(self, word, never):
         c = core(word)
         if len(c) < 2 or any(ch.isdigit() for ch in word) or word.lower() in never or c.lower() in never:
@@ -175,11 +182,11 @@ class Brain:
         ca = core(alt)
         if len(ca) < 2 or ca.upper() == ca and len(ca) <= 4 and c.upper() == c:
             return None                                  # сокращения капсом не трогаем
-        if self.spell.ok(src, c):
+        if self.known(src, c):
             return None
         if len(c) == 2:                                  # двухбуквенные — только частые слова (в коде и командах много таких)
             return alt if ca.lower() in self.SHORT[dst] and c.lower() not in self.SHORT[src] else None
-        if self.spell.ok(dst, ca):
+        if self.known(dst, ca):
             return alt
         if len(c) >= 4 and self.pairs.bad(src, c) and not self.pairs.bad(dst, ca):
             return alt
@@ -230,7 +237,7 @@ XKB = None
 class Conf:
     def __init__(self):
         self.mtime = None
-        self.enabled = True
+        self.enabled = False            # пока пользователь не включит сам
         self.never = set()
         self.load()
 
@@ -238,7 +245,7 @@ class Conf:
         try:
             m = os.stat(CONF).st_mtime
         except OSError:
-            self.mtime, self.enabled, self.never = None, True, set()
+            self.mtime, self.enabled, self.never = None, False, set()
             return
         if m == self.mtime:
             return
@@ -246,12 +253,15 @@ class Conf:
         try:
             with open(CONF, encoding="utf-8") as f:
                 d = json.load(f)
-            self.enabled = bool(d.get("enabled", True))
+            self.enabled = bool(d.get("enabled", False))
             self.never = {str(w).lower() for w in d.get("never", [])}
         except (OSError, ValueError, AttributeError):
             pass
 
     def add_never(self, word):
+        self.save(word=word)
+
+    def save(self, enabled=None, word=None):
         try:
             with open(CONF, encoding="utf-8") as f:
                 d = json.load(f)
@@ -260,10 +270,12 @@ class Conf:
         if not isinstance(d, dict):
             d = {}
         lst = d.get("never") or []
-        if word.lower() not in [str(x).lower() for x in lst]:
+        if word and word.lower() not in [str(x).lower() for x in lst]:
             lst.append(word.lower())
         d["never"] = lst
-        d.setdefault("enabled", True)
+        d.setdefault("enabled", self.enabled)
+        if enabled is not None:
+            d["enabled"] = enabled
         os.makedirs(os.path.dirname(CONF), exist_ok=True)
         tmp = CONF + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
@@ -279,6 +291,7 @@ BOUNDARY_UNDO = {IBus.KEY_space}
 
 class Engine(IBus.Engine):
     __gtype_name__ = "AvixPuntoEngine"
+    undone = set()            # слова, которые уже возвращали в этом сеансе; общий для всех окон, на диск не пишется
 
     def __init__(self):
         super().__init__()
@@ -362,8 +375,12 @@ class Engine(IBus.Engine):
                 self.forward_key_event(IBus.KEY_BackSpace, 14, M.RELEASE_MASK)
             GLib.timeout_add(80, lambda: (self.commit_text(IBus.Text.new_from_string(orig + (boundary or ""))), False)[1])
         XKB.switch("ru" if any(is_cyr(c) for c in orig) else "en")
+        word = (core(orig) or orig).lower()
+        if word not in self.undone:
+            self.undone.add(word)
+            return
         try:
-            CONFIG.add_never(core(orig) or orig)
+            CONFIG.add_never(word)
         except OSError:
             pass
 
@@ -382,6 +399,131 @@ class Engine(IBus.Engine):
     def do_disable(self):
         if self.buf:
             self._flush()
+
+
+class Tray:
+    """Значок в верхней панели (StatusNotifierItem): видно, включён ли Punto.
+    Щелчок включает и выключает, правый щелчок — меню (com.canonical.dbusmenu) с настройками.
+    Рисует его панель, отдельного процесса и GTK здесь не нужно."""
+    XML = """<node><interface name="org.kde.StatusNotifierItem">
+      <property name="Category" type="s" access="read"/><property name="Id" type="s" access="read"/>
+      <property name="Title" type="s" access="read"/><property name="Status" type="s" access="read"/>
+      <property name="IconName" type="s" access="read"/><property name="IconThemePath" type="s" access="read"/>
+      <property name="ToolTip" type="(sa(iiay)ss)" access="read"/><property name="ItemIsMenu" type="b" access="read"/>
+      <property name="Menu" type="o" access="read"/>
+      <method name="Activate"><arg type="i" direction="in"/><arg type="i" direction="in"/></method>
+      <method name="SecondaryActivate"><arg type="i" direction="in"/><arg type="i" direction="in"/></method>
+      <signal name="NewIcon"/><signal name="NewToolTip"/>
+    </interface><interface name="com.canonical.dbusmenu">
+      <property name="Version" type="u" access="read"/><property name="Status" type="s" access="read"/>
+      <property name="TextDirection" type="s" access="read"/><property name="IconThemePath" type="as" access="read"/>
+      <method name="GetLayout"><arg type="i" direction="in"/><arg type="i" direction="in"/><arg type="as" direction="in"/>
+        <arg type="u" direction="out"/><arg type="(ia{sv}av)" direction="out"/></method>
+      <method name="GetGroupProperties"><arg type="ai" direction="in"/><arg type="as" direction="in"/>
+        <arg type="a(ia{sv})" direction="out"/></method>
+      <method name="GetProperty"><arg type="i" direction="in"/><arg type="s" direction="in"/>
+        <arg type="v" direction="out"/></method>
+      <method name="Event"><arg type="i" direction="in"/><arg type="s" direction="in"/><arg type="v" direction="in"/>
+        <arg type="u" direction="in"/></method>
+      <method name="EventGroup"><arg type="a(isvu)" direction="in"/><arg type="ai" direction="out"/></method>
+      <method name="AboutToShow"><arg type="i" direction="in"/><arg type="b" direction="out"/></method>
+      <method name="AboutToShowGroup"><arg type="ai" direction="in"/><arg type="ai" direction="out"/>
+        <arg type="ai" direction="out"/></method>
+      <signal name="LayoutUpdated"><arg type="u"/><arg type="i"/></signal>
+    </interface></node>"""
+    MENU = "/StatusNotifierItem/Menu"
+    WATCHER = "org.kde.StatusNotifierWatcher"
+
+    def __init__(self):
+        try:
+            self.bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+            item, menu = Gio.DBusNodeInfo.new_for_xml(self.XML).interfaces
+            self.bus.register_object("/StatusNotifierItem", item, self.call, self.prop, None)
+            self.bus.register_object(self.MENU, menu, self.menu_call, self.menu_prop, None)
+            self.revision = 1
+        except GLib.Error as e:
+            print("avix-punto: значка не будет:", e.message, file=sys.stderr)
+            return
+        # панель может появиться позже нас или перезапуститься — тогда значок ставится заново
+        Gio.bus_watch_name_on_connection(self.bus, self.WATCHER, Gio.BusNameWatcherFlags.NONE, self.show, None)
+        os.makedirs(os.path.dirname(CONF), exist_ok=True)
+        self.watch = Gio.File.new_for_path(CONF).monitor_file(Gio.FileMonitorFlags.WATCH_MOVES, None)
+        self.watch.connect("changed", lambda *_a: self.refresh())
+
+    def show(self, *_a):
+        self.bus.call(self.WATCHER, "/StatusNotifierWatcher", self.WATCHER, "RegisterStatusNotifierItem",
+                      GLib.Variant("(s)", (self.bus.get_unique_name(),)), None, Gio.DBusCallFlags.NONE, 3000, None, None)
+
+    def refresh(self):
+        CONFIG.load()
+        for name in ("NewIcon", "NewToolTip"):
+            self.bus.emit_signal(None, "/StatusNotifierItem", "org.kde.StatusNotifierItem", name, None)
+        self.revision += 1
+        self.bus.emit_signal(None, self.MENU, "com.canonical.dbusmenu", "LayoutUpdated",
+                             GLib.Variant("(ui)", (self.revision, 0)))
+
+    def prop(self, _bus, _sender, _path, _iface, name):
+        on = CONFIG.enabled
+        tip = ("AVIX Punto включён", "Исправляет слова, набранные не в той раскладке") if on else \
+              ("AVIX Punto выключен", "Раскладка сама не исправляется")
+        return {"Category": GLib.Variant("s", "ApplicationStatus"), "Id": GLib.Variant("s", NAME),
+                "Title": GLib.Variant("s", "AVIX Punto"), "Status": GLib.Variant("s", "Active"),
+                "IconName": GLib.Variant("s", "avix-punto-on" if on else "avix-punto-off"),
+                "IconThemePath": GLib.Variant("s", os.path.join(os.path.dirname(os.path.abspath(__file__)), "icons")),
+                "ToolTip": GLib.Variant("(sa(iiay)ss)", ("", [], tip[0], tip[1] + ".\nЩелчок — "
+                                        + ("выключить" if on else "включить") + ", правый щелчок — настройки.")),
+                "ItemIsMenu": GLib.Variant("b", False), "Menu": GLib.Variant("o", self.MENU)}[name]
+
+    def toggle(self):
+        CONFIG.load()
+        try:
+            CONFIG.save(enabled=not CONFIG.enabled)
+        except OSError as e:
+            print("avix-punto:", e, file=sys.stderr)
+        self.refresh()
+
+    @staticmethod
+    def settings():
+        try:
+            subprocess.Popen(["avix-keyboard"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             start_new_session=True)
+        except OSError as e:
+            print("avix-punto:", e, file=sys.stderr)
+
+    def call(self, _bus, _sender, _path, _iface, method, _args, reply):
+        (self.toggle if method == "Activate" else self.settings)()
+        reply.return_value(None)
+
+    # ---------- меню по правому щелчку
+    def items(self):
+        return {0: {"children-display": GLib.Variant("s", "submenu")},
+                1: {"label": GLib.Variant("s", "Исправлять раскладку"), "toggle-type": GLib.Variant("s", "checkmark"),
+                    "toggle-state": GLib.Variant("i", int(CONFIG.enabled))},
+                2: {"type": GLib.Variant("s", "separator")},
+                3: {"label": GLib.Variant("s", "Раскладка клавиатуры…")}}
+
+    def menu_prop(self, _bus, _sender, _path, _iface, name):
+        return {"Version": GLib.Variant("u", 3), "Status": GLib.Variant("s", "normal"),
+                "TextDirection": GLib.Variant("s", "ltr"), "IconThemePath": GLib.Variant("as", [])}[name]
+
+    def menu_call(self, _bus, _sender, _path, _iface, method, args, reply):
+        items, a = self.items(), args.unpack()
+        if method == "GetLayout":
+            kids = [GLib.Variant("(ia{sv}av)", (n, items[n], [])) for n in (1, 2, 3)] if a[0] == 0 and a[1] != 0 else []
+            reply.return_value(GLib.Variant("(u(ia{sv}av))", (self.revision, (a[0], items.get(a[0], {}), kids))))
+        elif method == "GetGroupProperties":
+            reply.return_value(GLib.Variant("(a(ia{sv}))", ([(n, items[n]) for n in (a[0] or items) if n in items],)))
+        elif method == "GetProperty":
+            reply.return_value(GLib.Variant("(v)", (items.get(a[0], {}).get(a[1], GLib.Variant("s", "")),)))
+        elif method == "AboutToShow":
+            reply.return_value(GLib.Variant("(b)", (False,)))
+        elif method == "AboutToShowGroup":
+            reply.return_value(GLib.Variant("(aiai)", ([], [])))
+        else:                       # Event — один щелчок, EventGroup — список (так шлёт панель XFCE)
+            for e in (a[0] if method == "EventGroup" else [a]):
+                if e[1] == "clicked":
+                    {1: self.toggle, 3: self.settings}.get(e[0], lambda: None)()
+            reply.return_value(GLib.Variant("(ai)", ([],)) if method == "EventGroup" else None)
 
 
 def main():
@@ -406,7 +548,9 @@ def main():
                                         language="ru", license="GPL-3.0-or-later", author="AVIX OS",
                                         icon="", layout="default"))
         bus.register_component(comp)
+    tray = Tray()      # держать ссылку, пока работает цикл
     loop.run()
+    del tray
 
 
 if __name__ == "__main__":
