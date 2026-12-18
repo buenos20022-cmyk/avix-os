@@ -79,6 +79,12 @@ CFG="$(mktemp)"
 OS_NAME="$OS_NAME" OS_ID="$OS_ID" OS_VERSION="$OS_VERSION" DEFAULT_TIMEZONE="$DEFAULT_TIMEZONE" bash "$CFG"
 rm -f "$CFG"
 
+log "Браузер: Chromium (deb, без песочницы); без Flatpak"
+bash "$HERE/browser-chromium.sh"
+# Программы Flathub в контейнере не запускаются (песочнице bwrap нужны пространства имён, на сервере запрещены).
+# Владелец: «Нам нужны реальные приложения» — только пакеты deb; Flatpak убираем, чтобы не предлагал нерабочее.
+apt-get purge -y -q flatpak; rm -rf /var/lib/flatpak
+
 log "python-xlib для наблюдателя дока"
 python3 -I -c 'import Xlib.ext.res, Xlib.ext.xinput'
 
