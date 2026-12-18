@@ -21,12 +21,12 @@
 | Кто | С какого времени (Минск) | Что | Файлы, службы | Ветка |
 |---|---|---|---|---|
 | insgames | 18.12.2026 13:27 | Архивы xrdp x86 и jammy с `avix-clipboard-dirs.patch`, от `22be1fc`, по просьбе владельца; сборка в chroot на insgames (x86 собран). Убрать закрытый ключ RDP из `jammy/out/xrdp`, ключ создавать на каждом сервере. Если вторая правка «папки на Mac» придёт раньше конца — пересоберу с ней | `extras/xrdp/xrdp-0.10.7-avix.tar.xz`, `extras/xrdp/install.sh`, `jammy/out/xrdp/`, установщик jammy (ключ RDP), журнал `docs/`; на insgames — `xrdp-chansrv` без перезапуска `xrdp-sesman` | `build/xrdp-dirs` |
+| AVIX | 18.12.2026 13:29 | Папки из AVIX на Mac: новая правка `avix-clipboard-dirs-out.patch` (после `avix-clipboard-dirs.patch`), сборка arm64. `install.sh`, архив x86, `jammy/` и `docs/` не трогаю — они у insgames | `extras/xrdp/avix-clipboard-dirs-out.patch`, `extras/xrdp/build-xrdp.sh`, `extras/xrdp/test/`, `arm64/out/xrdp/`; в AVIX — `xrdp-chansrv` | `feat/rdp-folder-copy-out` |
 
 ## Ждёт
 
 | Что | Кому | После чего |
 |---|---|---|
-| Папки из AVIX на Mac (вторая правка `xrdp-chansrv`), arm64 | предложено: AVIX | решение владельца |
 | Архивы xrdp x86 и jammy с `avix-clipboard-dirs.patch` и правкой выше, SHA256 в `extras/xrdp/install.sh` | предложено: insgames | папки из AVIX на Mac — собрать один раз с обеими |
 | Сборка xrdp x86 в GitHub Actions: собирается, тест папок проходит, падает последний шаг; ветка `build/xrdp-x86` | AVIX | решение владельца, нужна ли она |
 
