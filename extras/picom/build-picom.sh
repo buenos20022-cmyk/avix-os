@@ -5,6 +5,7 @@ apt-get install -y -qq git ca-certificates meson ninja-build gcc pkg-config cmak
 cd /src
 [ -d picom ] || git clone -q --depth 1 --branch v13 https://github.com/yshui/picom.git
 cd picom; git log -1 --format='commit %H %cd'
+git checkout -q . && git apply ../avix-clear-clip.patch   # очистка фона строго по области: без неё use-damage = true даёт «лесенку»
 meson setup --buildtype=release --prefix=/usr -Dwith_docs=false build >/dev/null
 ninja -C build >/dev/null
 DESTDIR=/out ninja -C build install >/dev/null
