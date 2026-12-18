@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=AVIX: прокрутка мыши
+Exec=/usr/local/bin/avix-interface --apply
+NoDisplay=true
+OnlyShowIn=XFCE;

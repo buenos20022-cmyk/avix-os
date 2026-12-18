@@ -199,6 +199,26 @@ def main():
         return False
     GLib.idle_add(grab)
 
+    # Чёрный экран вместо окна (18.12.2026): клиент RDP сразу после входа уточняет размер (1364 → 1366), xrdp при этом
+    # заново создаёт поверхность и кодировщик H.264, и единственный полный кадр окна пропадает. Дальше приходили
+    # только мелкие обновления — поле с курсором и кнопка под мышью на чёрном. Поэтому окно следует за размером
+    # экрана и перерисовывается целиком: часто в первые секунды, потом раз в 2 с, пока ждёт пароль.
+    def fit(*_):
+        g = Gdk.Display.get_default().get_monitor(0).get_geometry()
+        win.move(g.x, g.y)
+        win.resize(g.width, g.height)
+        win.queue_draw()
+        return False
+
+    def redraw(n=0):
+        win.queue_draw()
+        GLib.timeout_add(500 if n < 10 else 2000, redraw, n + 1)
+        return False
+    screen = Gdk.Screen.get_default()
+    screen.connect("size-changed", fit)
+    screen.connect("monitors-changed", fit)
+    redraw()
+
     Gtk.main()
     return 0 if result["ok"] else 1
 
