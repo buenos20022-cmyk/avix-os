@@ -1,0 +1,311 @@
+#!/usr/bin/env python3
+"""Размер и прокрутка AVIX OS: каждый пользователь подбирает интерфейс под себя.
+
+  - Размеры: шрифт, строка меню, значки дока и рабочего стола. «Мельче» и «Крупнее» меняют всё вместе,
+    ползунки — по отдельности, «Обычный» возвращает размеры системы.
+  - Прокрутка при входе по RDP: скорость и направление (свойство «AVIX Scroll Percent» мыши xrdp).
+
+Своих чисел в программе нет: обычные размеры читаются из настроек системы (/etc/xdg, схема Plank),
+остальные считаются от них. Выбор хранится только у пользователя: xfconf, dconf и ~/.config/avix/scroll.json.
+Всё меняется сразу, пароль не нужен, фоновых процессов нет.
+  avix-interface            окно
+  avix-interface --apply    при входе: вернуть мыши выбранную прокрутку
+  avix-interface --status   показать размеры и прокрутку
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+import xml.etree.ElementTree as ET
+
+PLANK = "net.launchpad.plank.dock.settings:/net/launchpad/plank/docks/dock1/"
+XFCONF = "xfce4/xfconf/xfce-perchannel-xml"
+SCROLL = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "avix", "scroll.json")
+MOUSE, PROP = "xrdpMouse", "AVIX Scroll Percent"
+STEP = 0.1                      # «Мельче» и «Крупнее» — на десятую часть обычного размера
+
+
+def run(*cmd):
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+        return r.stdout.strip() if r.returncode == 0 else ""
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def system_value(channel, path):
+    """Значение системы по умолчанию из /etc/xdg; None — система его не задаёт."""
+    for base in (os.environ.get("XDG_CONFIG_DIRS") or "/etc/xdg").split(":"):
+        try:
+            node = ET.parse(os.path.join(base, XFCONF, channel + ".xml")).getroot()
+        except (OSError, ET.ParseError):
+            continue
+        for part in path.strip("/").split("/"):
+            node = next((p for p in node.findall("property") if p.get("name") == part), None)
+            if node is None:
+                break
+        if node is not None and node.get("value") is not None:
+            return node.get("value")
+    return None
+
+
+def number(text, default):
+    m = re.search(r"\d+(?:[.,]\d+)?", text or "")
+    return float(m.group().replace(",", ".")) if m else default
+
+
+def font_size(text, default):
+    m = re.search(r"(\d+(?:[.,]\d+)?)\s*$", text or "")
+    return float(m.group(1).replace(",", ".")) if m else default
+
+
+def short(v):
+    return f"{v:g}"
+
+
+class Fonts:
+    """Шрифт программ, моноширинный и заголовков окон: меняется размер, а сам шрифт остаётся."""
+    title, lo, hi, step = "Текст", 7, 16, 0.5
+    KEYS = (("xsettings", "/Gtk/FontName"), ("xsettings", "/Gtk/MonospaceFontName"), ("xfwm4", "/general/title_font"))
+
+    def default(self):
+        return font_size(system_value(*self.KEYS[0]), 10)
+
+    def get(self):
+        return font_size(run("xfconf-query", "-c", self.KEYS[0][0], "-p", self.KEYS[0][1]), self.default())
+
+    def set(self, v):
+        for channel, path in self.KEYS:
+            now = run("xfconf-query", "-c", channel, "-p", path) or system_value(channel, path)
+            if now:
+                name = re.sub(r"\s*\d+(?:[.,]\d+)?\s*$", "", now)
+                run("xfconf-query", "-c", channel, "-p", path, "-n", "-t", "string", "-s", f"{name} {short(v)}")
+
+
+class Panel:
+    title, lo, hi, step = "Строка меню", 20, 48, 1
+    KEY = ("xfce4-panel", "/panels/panel-1/size")
+
+    def default(self):
+        return number(system_value(*self.KEY), 30)
+
+    def get(self):
+        return number(run("xfconf-query", "-c", self.KEY[0], "-p", self.KEY[1]), self.default())
+
+    def set(self, v):
+        run("xfconf-query", "-c", self.KEY[0], "-p", self.KEY[1], "-n", "-t", "uint", "-s", str(int(v)))
+
+
+class Dock:
+    title, lo, hi, step = "Док", 24, 96, 2
+
+    def default(self):
+        """Из схемы вместе с правкой AVIX: своё значение на неё не влияет."""
+        try:
+            from gi.repository import Gio
+            schema, path = PLANK.split(":")
+            return float(Gio.Settings.new_with_path(schema, path).get_default_value("icon-size").unpack())
+        except Exception:
+            return 48.0
+
+    def get(self):
+        return number(run("gsettings", "get", PLANK, "icon-size"), self.default())
+
+    def set(self, v):
+        run("gsettings", "set", PLANK, "icon-size", str(int(v)))
+
+
+class Desktop:
+    """Значки рабочего стола и подписи под ними. Обычный размер — тот, что у самого рабочего стола."""
+    title, lo, hi, step = "Значки рабочего стола", 24, 96, 2
+    C = "xfce4-desktop"
+    P = "/desktop-icons/"
+    NATIVE = 48                         # так рабочий стол рисует без настроек (xfdesktop)
+
+    def default(self):
+        return number(system_value(self.C, self.P + "icon-size"), self.NATIVE)
+
+    def get(self):
+        return number(run("xfconf-query", "-c", self.C, "-p", self.P + "icon-size"), self.default())
+
+    def set(self, v):
+        if v == self.default():
+            for p in ("icon-size", "font-size", "use-custom-font-size"):
+                run("xfconf-query", "-c", self.C, "-p", self.P + p, "-r")
+            return
+        run("xfconf-query", "-c", self.C, "-p", self.P + "icon-size", "-n", "-t", "uint", "-s", str(int(v)))
+        # подпись идёт за размером текста: так она не крупнее остального
+        run("xfconf-query", "-c", self.C, "-p", self.P + "font-size", "-n", "-t", "double", "-s", short(Fonts().get()))
+        run("xfconf-query", "-c", self.C, "-p", self.P + "use-custom-font-size", "-n", "-t", "bool", "-s", "true")
+
+
+def snapshot():
+    """Всё, что меняет окно, как есть: «Как было» возвращает и то, чего ползунки не показывают (подпись значков)."""
+    keys = [*Fonts.KEYS, Panel.KEY] + [(Desktop.C, Desktop.P + p) for p in ("icon-size", "font-size",
+                                                                          "use-custom-font-size")]
+    return {k: run("xfconf-query", "-c", k[0], "-p", k[1]) for k in keys}
+
+
+def restore(old):
+    kinds = {"icon-size": "uint", "size": "uint", "font-size": "double", "use-custom-font-size": "bool"}
+    for (channel, path), value in old.items():
+        if value:
+            kind = kinds.get(path.rsplit("/", 1)[1], "string")
+            run("xfconf-query", "-c", channel, "-p", path, "-n", "-t", kind, "-s",
+                value.replace(",", ".") if kind == "double" else value)
+        else:
+            run("xfconf-query", "-c", channel, "-p", path, "-r")
+
+
+SIZES = (Fonts(), Panel(), Dock(), Desktop())       # текст первым: подписи значков берут его размер
+
+
+def fit(size, v):
+    v = round(v / size.step) * size.step
+    return min(size.hi, max(size.lo, v))
+
+
+# ---------- прокрутка ----------
+def scroll_now():
+    """Прокрутка, с которой мышь работает сейчас, в процентах; None — драйвер её менять не умеет."""
+    m = re.search(re.escape(PROP) + r" \(\d+\):\s*(-?\d+)", run("xinput", "list-props", MOUSE))
+    return int(m.group(1)) if m else None
+
+
+def scroll_saved():
+    try:
+        with open(SCROLL, encoding="utf-8") as f:
+            v = int(json.load(f)["percent"])
+        return v if 10 <= abs(v) <= 1000 else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def scroll_set(percent, save=True):
+    run("xinput", "set-prop", MOUSE, PROP, str(int(percent)))
+    if save:
+        os.makedirs(os.path.dirname(SCROLL), exist_ok=True)
+        with open(SCROLL + ".tmp", "w", encoding="utf-8") as f:
+            json.dump({"percent": int(percent)}, f)
+        os.replace(SCROLL + ".tmp", SCROLL)
+
+
+def window():
+    import gi
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import GLib, Gtk
+
+    win = Gtk.Window(title="Размер и прокрутка")
+    win.set_icon_name("preferences-desktop-display")
+    win.set_border_width(18)
+    win.set_resizable(False)
+    win.set_position(Gtk.WindowPosition.CENTER)
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+    before, raw = {s: s.get() for s in SIZES}, snapshot()
+    scales, waiting = {}, {}
+
+    def section(title):
+        lab = Gtk.Label(xalign=0)
+        lab.set_markup(f"<b>{title}</b>")
+        box.pack_start(lab, False, False, 4)
+
+    def note(text):
+        lab = Gtk.Label(label=text, xalign=0, wrap=True, max_width_chars=56)
+        lab.get_style_context().add_class("dim-label")
+        box.pack_start(lab, False, False, 0)
+
+    def soon(key, fn):
+        """Пока ползунок ведут, не дёргать панель и рабочий стол на каждый шаг."""
+        if key in waiting:
+            GLib.source_remove(waiting[key])
+
+        def go():
+            waiting.pop(key, None)
+            fn()
+            return False
+        waiting[key] = GLib.timeout_add(150, go)
+
+    def slider(text, lo, hi, step, value, show, changed):
+        r = Gtk.Box(spacing=12)
+        r.pack_start(Gtk.Label(label=text, xalign=0), True, True, 0)
+        s = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, lo, hi, step)
+        s.set_value(value)
+        s.set_size_request(240, -1)
+        s.set_value_pos(Gtk.PositionType.RIGHT)
+        s.connect("format-value", lambda _s, v: show(v))
+        s.connect("value-changed", changed)
+        r.pack_end(s, False, False, 0)
+        box.pack_start(r, False, False, 0)
+        return s
+
+    section("Размер")
+    buttons = Gtk.Box(spacing=6, homogeneous=True)
+    box.pack_start(buttons, False, False, 0)
+    for s in SIZES:
+        def changed(w, s=s):
+            soon(s, lambda: s.set(fit(s, w.get_value())))
+        scales[s] = slider(s.title, s.lo, s.hi, s.step, s.get(), short, changed)
+
+    def put_all(values):
+        for s in SIZES:
+            scales[s].set_value(fit(s, values[s]))
+
+    def resize(direction):
+        # не меньше одного шага ползунка: мелкие размеры тоже должны сдвинуться
+        put_all({s: scales[s].get_value() + direction * max(s.step, s.default() * STEP) for s in SIZES})
+
+    def as_before():
+        put_all(before)
+        soon("raw", lambda: restore(raw))       # последним, после ползунков
+
+    for text, act in (("Мельче", lambda: resize(-1)), ("Обычный", lambda: put_all({s: s.default() for s in SIZES})),
+                      ("Крупнее", lambda: resize(1)), ("Как было", as_before)):
+        b = Gtk.Button(label=text)
+        b.connect("clicked", lambda _b, act=act: act())
+        buttons.pack_start(b, True, True, 0)
+    buttons.get_children()[3].set_tooltip_text("Размеры, какими они были, когда вы открыли это окно")
+
+    section("Прокрутка")
+    now = scroll_now()
+    if now is None:
+        note("При входе по RDP скорость прокрутки можно будет менять после обновления драйвера мыши и нового входа. "
+             "Если вы за самим компьютером, прокрутка настраивается в «Настройки → Мышь и тачпад».")
+    else:
+        reverse = Gtk.CheckButton(label="В обратную сторону", active=now < 0)
+
+        def apply(*_a):
+            soon("scroll", lambda: scroll_set(int(speed.get_value()) * (-1 if reverse.get_active() else 1)))
+        speed = slider("Скорость", 20, 1000, 10, abs(now), lambda v: f"{v:.0f} %", apply)
+        reverse.connect("toggled", apply)
+        box.pack_start(reverse, False, False, 0)
+        note("Меняется сразу: попробуйте прокрутить любое окно. Направление задаёт и сам ваш компьютер, "
+             "с которого вы подключились.")
+
+    def closing(*_a):
+        # ползунок мог сдвинуться прямо перед закрытием
+        while waiting:
+            GLib.MainContext.default().iteration(True)
+        Gtk.main_quit()
+    win.add(box)
+    win.connect("destroy", closing)
+    win.show_all()
+    Gtk.main()
+
+
+def main():
+    if "--apply" in sys.argv:
+        v = scroll_saved()
+        if v is not None and scroll_now() is not None:
+            scroll_set(v, save=False)
+    elif "--status" in sys.argv:
+        for s in SIZES:
+            print(f"{s.title}: {short(s.get())} (обычный {short(s.default())})")
+        v = scroll_now()
+        print("Прокрутка:", "драйвер не умеет" if v is None else f"{v} %")
+    else:
+        window()
+
+
+if __name__ == "__main__":
+    main()

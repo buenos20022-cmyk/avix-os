@@ -18,6 +18,7 @@ patch -d xrdp-0.10.7 -p1 --forward < avix-audio.patch
 patch -d xrdp-0.10.7 -p1 --forward < avix-unicode.patch
 patch -d xrdp-0.10.7 -p1 --forward < avix-refine.patch
 patch -d xrdp-0.10.7 -p1 --forward < avix-x264-time.patch
+patch -d xorgxrdp-0.10.5 -p1 --forward < avix-scroll.patch
 cd xrdp-0.10.7
 ./bootstrap >/tmp/bs.log 2>&1 || { tail -20 /tmp/bs.log; exit 1; }
 ./configure --prefix=/usr --sysconfdir=/etc --localstatedir=/var --libdir=/usr/lib/x86_64-linux-gnu \
