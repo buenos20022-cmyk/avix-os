@@ -1391,7 +1391,17 @@
           200 МБ, чтение конца файла 5 ГБ, опасные имена, вставка через Thunar. Затем владелец с Mac: папка с видео пришла целиком.
     - [x] arm64/out/xrdp: в архиве заменён только usr/sbin/xrdp-chansrv (собран в AVIX, параметры build-xrdp.sh).
           Действует после выхода из сеанса (не переподключения): chansrv живёт, пока жив сеанс.
-    - [ ] x86 и jammy: пересобрать архивы xrdp — правка в build-xrdp.sh уже подключена.
+    - [ ] x86 и jammy: пересобрать архивы xrdp — правка в build-xrdp.sh уже подключена. План (Claude снаружи, 18.12.2026):
+      - [x] x86: build-xrdp.sh целиком в chroot /var/tmp/avix-xrdp/root (systemd-nspawn, /src и /out отдельно), 8 правок main 22be1fc.
+      - [x] x86: в архиве заменён только usr/sbin/xrdp-chansrv; список, права, владельцы совпадают. SHA256 482e8622…88a1.
+      - [x] jammy: build-in-chroot.sh xrdp. С прежним деревом совпадает байт в байт, кроме xrdp-chansrv; build-in-chroot.sh
+            теперь сам убирает ключи и файлы для разработки (include, .a, .la, pkgconfig — раньше убирались руками).
+      - [x] Закрытый ключ RDP (rsakeys.ini) лежал в jammy/out/xrdp на GitHub, установщик jammy ставил его (и key.pem/cert.pem
+            из рабочей копии) на серверы. Убран; avix-on-server-jammy.sh не копирует ключи, создаёт свои, а раскрытый (по SHA256)
+            заменяет. imex: ключ свой (avix-remote-access rdp on создал заново), .pem — ссылки на snakeoil: менять нечего.
+      - [x] SHA256 в extras/xrdp/install.sh, строка про x86 исправлена. GitHub: ветка build/xrdp-dirs (в main — с согласия владельца).
+      - Вторая правка (avix-clipboard-dirs-out.patch, ветка AVIX feat/rdp-folder-copy-out) в архивы не входит до проверки с Mac.
+      - [ ] insgames: поставить новый chansrv (sesman не трогать) — действует после выхода из сеанса; проверка папки с Mac.
     - [x] avix-send-to-documents и действие Thunar (меню файла, есть и на столе): перемещает в «Документы», не затирая.
     - [x] thunar.xml: misc-transfer-use-partial = ALWAYS.
     - [ ] Копирование папок из AVIX на Mac — не поддерживается (clipboard_get_file).

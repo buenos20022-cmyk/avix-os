@@ -72,7 +72,9 @@ log "xrdp 0.10.7 (свой, собран под 22.04)"
 getent passwd xrdp >/dev/null || { echo "нет пользователя xrdp: пакет xrdp не установлен"; exit 1; }
 "${APT[@]}" libimlib2 libx264-163 libjpeg-turbo8 libfuse3-3 libopus0 libmp3lame0 libpixman-1-0 \
     libxkbfile1 libxrandr2 libxfixes3 libssl3 libpam0g ssl-cert libibus-1.0-5 libavcodec58 libavutil56
-tar -C "$OUT/xrdp/xrdp" -cf - . | tar -C / --no-same-owner --keep-directory-symlink -xf -
+# ключи RDP в проект не входят (см. jammy/build-in-chroot.sh); исключение — на случай старой копии jammy/out
+tar -C "$OUT/xrdp/xrdp" -cf - --exclude=./etc/xrdp/rsakeys.ini --exclude=./etc/xrdp/key.pem --exclude=./etc/xrdp/cert.pem . \
+    | tar -C / --no-same-owner --keep-directory-symlink -xf -
 tar -C "$OUT/xrdp/xorgxrdp" -cf - . | tar -C / --no-same-owner --keep-directory-symlink -xf -
 # дальше — те же настройки, что у extras/xrdp/install.sh (без распаковки архива 24.04 и без пакетов t64)
 sed -i 's|^param=Xorg$|param=/usr/lib/xorg/Xorg|' /etc/xrdp/sesman.ini
@@ -82,6 +84,21 @@ bash "$A/extras/xrdp/login-screen.sh"
 sed -i '/^\[x264\.default\]/,/^\[x264\.lan\]/ { s/^vbv_max_bitrate = \(0\|2000\) *$/vbv_max_bitrate = 8000/; s/^vbv_buffer_size = 0 *$/vbv_buffer_size = 2000/; s/^fps_num = 60 *$/fps_num = 30/ }' /etc/xrdp/gfx.toml
 grep -q '^vbv_max_bitrate = 8000$' /etc/xrdp/gfx.toml || { echo "не удалось задать предел в gfx.toml"; exit 1; }
 adduser --quiet xrdp ssl-cert
+# Свои ключи RDP у каждого сервера. До 18.12.2026 установщик ставил общий ключ из jammy/out/xrdp, он лежал
+# на GitHub и считается раскрытым: если на сервере он (или key.pem/cert.pem — обычные файлы, а не ссылки
+# на snakeoil), создаются новые. Работающий xrdp читает ключи при каждом подключении, перезапуск не нужен.
+LEAKED_RSAKEYS_SHA256=d6611e5ee23ed64528d226b176aee9c12660c2068ec4f71294d4fa9006b3bfc8
+if [ ! -s /etc/xrdp/rsakeys.ini ] || [ ! -L /etc/xrdp/key.pem ] || [ ! -L /etc/xrdp/cert.pem ] \
+   || [ "$(sha256sum < /etc/xrdp/rsakeys.ini | cut -d' ' -f1)" = "$LEAKED_RSAKEYS_SHA256" ]; then
+    make-ssl-cert generate-default-snakeoil --force-overwrite
+    rm -f /etc/xrdp/rsakeys.ini
+    (umask 077; xrdp-keygen xrdp /etc/xrdp/rsakeys.ini >/dev/null)
+    chown root:xrdp /etc/xrdp/rsakeys.ini; chmod 640 /etc/xrdp/rsakeys.ini
+    ln -sf /etc/ssl/certs/ssl-cert-snakeoil.pem /etc/xrdp/cert.pem
+    ln -sf /etc/ssl/private/ssl-cert-snakeoil.key /etc/xrdp/key.pem
+    echo "ключи RDP: созданы свои для этого сервера"
+fi
+[ "$(sha256sum < /etc/xrdp/rsakeys.ini | cut -d' ' -f1)" != "$LEAKED_RSAKEYS_SHA256" ] || { echo "раскрытый ключ RDP не заменён"; exit 1; }
 ldconfig
 apt-mark hold xrdp xorgxrdp
 printf '%s\n' '# AVIX: свои собранные пакеты — не обновлять и не переставлять из источников Ubuntu' \
