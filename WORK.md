@@ -20,7 +20,7 @@
 
 | Кто | С какого времени (Минск) | Что | Файлы, службы | Ветка |
 |---|---|---|---|---|
-| insgames | 18.12.2026 | *впиши сам, что собираешь* | | |
+| insgames | 18.12.2026 13:27 | Архивы xrdp x86 и jammy с `avix-clipboard-dirs.patch`, от `22be1fc`, по просьбе владельца; сборка в chroot на insgames (x86 собран). Убрать закрытый ключ RDP из `jammy/out/xrdp`, ключ создавать на каждом сервере. Если вторая правка «папки на Mac» придёт раньше конца — пересоберу с ней | `extras/xrdp/xrdp-0.10.7-avix.tar.xz`, `extras/xrdp/install.sh`, `jammy/out/xrdp/`, установщик jammy (ключ RDP), журнал `docs/`; на insgames — `xrdp-chansrv` без перезапуска `xrdp-sesman` | `build/xrdp-dirs` |
 
 ## Ждёт
 
