@@ -17,7 +17,7 @@ GROUP = 1 << 4                    # XkbGroupStateMask
 
 
 def icon(lang, on, light=False):
-    """Имя значка: сплошная клавиша — Punto включён, пунктир — выключен (light — для светлого фона)."""
+    """Имя значка: клавиша — Punto включён, просто буквы — выключен (light — для светлого фона)."""
     return "avix-punto-%s-%s" % (lang if lang in NAMES else "other", "on" if on else "off-light" if light else "off")
 
 

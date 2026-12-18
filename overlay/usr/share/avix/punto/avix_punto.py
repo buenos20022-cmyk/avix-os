@@ -534,7 +534,7 @@ class Engine(IBus.Engine):
 
 
 class Tray:
-    """Значок в верхней панели (StatusNotifierItem): текущий язык, RU или EN; выключенный Punto — пунктиром.
+    """Значок в верхней панели (StatusNotifierItem): текущий язык, RU или EN. Клавиша — Punto включён, просто буквы — выключен.
     Щелчок переключает язык, правый щелчок — меню (com.canonical.dbusmenu): Punto и настройки.
     Рисует его панель, отдельного процесса и GTK здесь не нужно."""
     XML = """<node><interface name="org.kde.StatusNotifierItem">
