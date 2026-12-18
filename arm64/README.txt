@@ -8,7 +8,7 @@ AVIX OS на сервере ARM (arm64) в контейнере systemd-nspawn �
   1. bash arm64/build-arm64.sh       — xrdp+xorgxrdp, picom, plank, модуль Thunar, камера под arm64 в Docker → arm64/out
   2. bash arm64/make-rootfs.sh       — Ubuntu 24.04 arm64 с systemd в /var/lib/machines/avix (из образа ubuntu:24.04)
   3. bash arm64/container-setup.sh   — avix.nspawn (сеть общая с сервером, пользователи сдвинуты) и пределы:
-                                       12 ГБ памяти, 2 ядра из 4 (решение владельца). Поменять: правка 50-avix-limits.conf,
+                                       12 ГБ памяти, до 3,5 ядра из 4 (решение владельца). Поменять: правка 50-avix-limits.conf,
                                        systemctl daemon-reload, systemctl restart systemd-nspawn@avix
   4. sudo machinectl start avix; sudo machinectl enable avix  (запуск вместе с сервером)
   5. проект в /var/lib/machines/avix/root/avix-os, токен клиента службы ключа:

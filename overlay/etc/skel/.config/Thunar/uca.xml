@@ -23,4 +23,20 @@
 	<patterns>Рабочий стол;Desktop</patterns>
 	<directories/>
 </action>
+<action>
+	<icon>folder-documents</icon>
+	<name>Отправить в Мои документы</name>
+	<submenu></submenu>
+	<unique-id>1797330385187461-3</unique-id>
+	<command>/usr/local/bin/avix-send-to-documents %F</command>
+	<description>Переместить выбранное в папку «Документы»</description>
+	<range></range>
+	<patterns>*</patterns>
+	<directories/>
+	<audio-files/>
+	<image-files/>
+	<other-files/>
+	<text-files/>
+	<video-files/>
+</action>
 </actions>

@@ -1,0 +1,293 @@
+AVIX: folders pasted from the RDP client. The whole tree is created in the clipboard dir, the file
+manager gets only the top level; names that could lead out of it are skipped. Apply after avix-clipboard.patch.
+
+--- a/sesman/chansrv/chansrv_fuse.c
++++ b/sesman/chansrv/chansrv_fuse.c
+@@ -90,6 +90,11 @@
+ {
+     return 0;
+ }
++int xfuse_add_clip_path(const char *path, int is_dir,
++                        long long size, int lindex)
++{
++    return 0;
++}
+ 
+ void xfuse_devredir_cb_enum_dir_add_entry(
+     struct state_dirscan *fip,
+@@ -1076,6 +1081,78 @@
+ }
+ 
+ /**
++ * Create a file or a directory below the .clipboard dir
++ *
++ * Directories on the way are created when the client didn't list them, or
++ * listed them after their contents.
++ *
++ * @param path path relative to .clipboard, separated by '/'. The caller has
++ *             checked that no part of it is empty, "." or ".."
++ * @param is_dir != 0 for a directory
++ * @return 0 on success, -1 on failure
++ *****************************************************************************/
++
++int
++xfuse_add_clip_path(const char *path, int is_dir, long long size, int lindex)
++{
++    char name[XFS_MAXFILENAMELEN + 1];
++    fuse_ino_t parent = g_clipboard_inum;
++    const char *p = path;
++
++    if (g_xfs == NULL)
++    {
++        return -1;
++    }
++
++    while (1)
++    {
++        const char *sep = strchr(p, '/');
++        size_t len = (sep == NULL) ? strlen(p) : (size_t)(sep - p);
++        int want_dir = (sep != NULL) || is_dir;
++        XFS_INODE *xinode;
++
++        if (len == 0 || len >= sizeof(name))
++        {
++            return -1;
++        }
++        memcpy(name, p, len);
++        name[len] = '\0';
++
++        xinode = xfs_lookup_in_dir(g_xfs, parent, name);
++        if (xinode != NULL)
++        {
++            /* Only a directory may be mentioned more than once */
++            if (!want_dir || (xinode->mode & S_IFDIR) == 0)
++            {
++                return -1;
++            }
++        }
++        else
++        {
++            xinode = xfs_add_entry(g_xfs, parent, name,
++                                   want_dir ? (0777 | S_IFDIR) :
++                                   (0666 | S_IFREG));
++            if (xinode == NULL)
++            {
++                return -1;
++            }
++            if (!want_dir)
++            {
++                xinode->size = size;
++                xinode->lindex = lindex;
++            }
++        }
++
++        if (sep == NULL)
++        {
++            return 0;
++        }
++        parent = xinode->inum;
++        p = sep + 1;
++    }
++}
++
++/**
+  *
+  *
+  * @return 0 on success, -1 on failure
+@@ -3011,8 +3088,14 @@
+ {
+     memset(e, 0, sizeof(*e));
+     e->ino = xinode->inum;
+-    e->attr_timeout = XFUSE_ATTR_TIMEOUT;
+-    e->entry_timeout = XFUSE_ENTRY_TIMEOUT;
++    if (xinode->is_redirected)
++    {
++        e->attr_timeout = XFUSE_ATTR_TIMEOUT;
++        e->entry_timeout = XFUSE_ENTRY_TIMEOUT;
++    }
++    /* else: the clipboard dir. Its contents are replaced at once by the next
++     * copy on the client, often with the same names (the same folder copied
++     * again), and the kernel must not use the old inodes: timeouts are 0 */
+     e->attr.st_ino = xinode->inum;
+     e->attr.st_mode = xinode->mode & ~g_cfg->file_umask;
+     e->attr.st_nlink = 1;
+--- a/sesman/chansrv/chansrv_fuse.h
++++ b/sesman/chansrv/chansrv_fuse.h
+@@ -61,6 +61,8 @@
+ int xfuse_file_contents_size(int stream_id, int file_size);
+ int xfuse_add_clip_dir_item(const char *filename,
+                             int flags, long long size, int lindex);
++int xfuse_add_clip_path(const char *path, int is_dir,
++                        long long size, int lindex);
+ 
+ /* State pointer types (opaque outside this module), used for
+  * callback data
+--- a/sesman/chansrv/clipboard_file.c
++++ b/sesman/chansrv/clipboard_file.c
+@@ -741,6 +741,65 @@
+ }
+ 
+ /*****************************************************************************/
++/* Turn the name of a CLIPRDR_FILEDESCRIPTOR into a path relative to the
++ * clipboard dir: "dir\\file" -> "dir/file". Folders come from the client as
++ * an entry for the folder and one for everything below it.
++ *
++ * @return 0 if OK, 1 if the name could lead out of the clipboard dir, or
++ *         can't be a file name here */
++static int
++clipboard_c2s_fix_path(char *name)
++{
++    char *p;
++    char *start = name;
++
++    if (strchr(name, '/') != NULL)
++    {
++        return 1;
++    }
++    for (p = name; ; ++p)
++    {
++        if (*p == '\\' || *p == '\0')
++        {
++            int len = p - start;
++            if (len == 0 || (len == 1 && start[0] == '.') ||
++                    (len == 2 && start[0] == '.' && start[1] == '.'))
++            {
++                return 1;
++            }
++            if (*p == '\0')
++            {
++                return 0;
++            }
++            *p = '/';
++            start = p + 1;
++        }
++        else if (*p == '\n' || *p == '\r')
++        {
++            return 1; /* would break the list of files */
++        }
++    }
++}
++
++/*****************************************************************************/
++/* Has this top-level folder already been put in the list? */
++static int
++clipboard_c2s_dir_listed(struct list *dirs, const char *name)
++{
++    int i;
++
++    /* what is below a folder usually follows it */
++    for (i = dirs->count - 1; i >= 0; --i)
++    {
++        if (strcmp((const char *)list_get_item(dirs, i), name) == 0)
++        {
++            return 1;
++        }
++    }
++    return 0;
++}
++
++/*****************************************************************************/
+ int
+ clipboard_c2s_in_files(struct stream *s, char *file_list, int file_list_size,
+                        const char *fprefix, int populate)
+@@ -752,6 +811,10 @@
+     char *ptr;
+     char *last; /* Last writeable char in buffer */
+     int dropped_files = 0; /* # files we can't add to buffer */
++    struct list *dirs; /* top-level folders already in the list */
++    char *top; /* what the user has copied: a file or a whole folder */
++    int is_dir;
++    int in_dir;
+ 
+     if (file_list_size < 1)
+     {
+@@ -777,19 +840,46 @@
+     LOG_DEVEL(LOG_LEVEL_DEBUG, "clipboard_c2s_in_files: cItems %d", citems);
+     ptr = file_list;
+     last = file_list + file_list_size - 1;
++    dirs = list_create();
++    dirs->auto_free = 1;
+ 
+     for (lindex = 0; lindex < citems; lindex++)
+     {
+         g_memset(&cfd, 0, sizeof(struct clip_file_desc));
+         if (clipboard_c2s_in_file_info(s, &cfd) != 0)
+         {
++            list_delete(dirs);
+             return 1;
+         }
+-        if ((g_pos(cfd.cFileName, "\\") >= 0) ||
+-                (cfd.fileAttributes & CB_FILE_ATTRIBUTE_DIRECTORY))
++        if (clipboard_c2s_fix_path(cfd.cFileName) != 0)
+         {
+             LOG(LOG_LEVEL_WARNING, "clipboard_c2s_in_files: skipping "
+-                "directory not supported [%s]", cfd.cFileName);
++                "bad file name [%s]", cfd.cFileName);
++            continue;
++        }
++        is_dir = (cfd.fileAttributes & CB_FILE_ATTRIBUTE_DIRECTORY) != 0;
++
++        if (populate &&
++                xfuse_add_clip_path(cfd.cFileName, is_dir,
++                                    ((long long)cfd.fileSizeHigh << 32) |
++                                    cfd.fileSizeLow, lindex) == -1)
++        {
++            LOG(LOG_LEVEL_WARNING, "clipboard_c2s_in_files: "
++                "failed to add clip dir item %s", cfd.cFileName);
++            continue;
++        }
++
++        /* Only the top level goes in the list: the file manager copies a
++         * folder with everything in it */
++        top = cfd.cFileName;
++        in_dir = 0;
++        if (strchr(top, '/') != NULL)
++        {
++            *strchr(top, '/') = '\0';
++            in_dir = 1;
++        }
++        if ((is_dir || in_dir) && clipboard_c2s_dir_listed(dirs, top))
++        {
+             continue;
+         }
+ 
+@@ -805,21 +895,16 @@
+         str_len += g_strlen(fprefix); /* e.g. "file://" */
+         str_len += g_strlen(g_fuse_clipboard_path);
+         str_len += 1; /* '/' */
+-        str_len += g_strlen(cfd.cFileName);
++        str_len += g_strlen(top);
+         if (str_len > (last - ptr))
+         {
+             dropped_files += 1;
+             continue;
+         }
+ 
+-        if (populate &&
+-                xfuse_add_clip_dir_item(cfd.cFileName, 0,
+-                                        ((long long)cfd.fileSizeHigh << 32) |
+-                                        cfd.fileSizeLow, lindex) == -1)
++        if (is_dir || in_dir)
+         {
+-            LOG(LOG_LEVEL_WARNING, "clipboard_c2s_in_files: "
+-                "failed to add clip dir item %s", cfd.cFileName);
+-            continue;
++            list_add_strdup(dirs, top);
+         }
+ 
+         if (ptr > file_list)
+@@ -836,11 +921,12 @@
+         ptr += str_len;
+         *ptr++ = '/';
+ 
+-        str_len = g_strlen(cfd.cFileName);
+-        g_strcpy(ptr, cfd.cFileName);
++        str_len = g_strlen(top);
++        g_strcpy(ptr, top);
+         ptr += str_len;
+     }
+     *ptr = '\0';
++    list_delete(dirs);
+ 
+     if (dropped_files > 0)
+     {

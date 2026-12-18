@@ -1,0 +1,54 @@
+#!/usr/bin/python3 -I
+# AVIX: «Отправить в Мои документы» — перемещает выбранное в папку документов.
+# Существующее не затирает: «имя (2).txt». Системные папки (стол, Документы, домашняя…) не трогает.
+import os, shutil, subprocess, sys
+
+def xdg(name):
+    r = subprocess.run(["xdg-user-dir", name], capture_output=True, text=True)
+    return os.path.realpath(r.stdout.strip() or os.path.expanduser("~"))
+
+def notify(title, text, icon="folder-documents"):
+    q = lambda s: "'" + s.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n") + "'"
+    subprocess.run(["gdbus", "call", "--session", "--dest", "org.freedesktop.Notifications",
+        "--object-path", "/org/freedesktop/Notifications", "--method", "org.freedesktop.Notifications.Notify",
+        q("AVIX"), "0", q(icon), q(title), q(text.replace("&", "&amp;").replace("<", "&lt;")), "[]", "{}", "5000"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+
+def free_name(folder, name, is_dir):
+    stem, ext = (name, "") if is_dir else os.path.splitext(name)
+    path, n = os.path.join(folder, name), 2
+    while os.path.lexists(path):
+        path, n = os.path.join(folder, f"{stem} ({n}){ext}"), n + 1
+    return path
+
+def main():
+    home, docs = os.path.realpath(os.path.expanduser("~")), xdg("DOCUMENTS")
+    if docs == home:
+        docs = os.path.join(home, "Документы")
+    os.makedirs(docs, exist_ok=True)
+    special = {home, docs} | {xdg(n) for n in
+        "DESKTOP DOWNLOAD TEMPLATES PUBLICSHARE MUSIC PICTURES VIDEOS".split()}
+    done, bad = [], []
+    for arg in sys.argv[1:]:
+        src = os.path.abspath(arg)
+        name, real = os.path.basename(src), os.path.realpath(src)
+        link = os.path.islink(src)
+        try:
+            if not os.path.lexists(src):
+                raise OSError("не найден")
+            if not link and (real in special or docs.startswith(real.rstrip("/") + "/")):
+                raise OSError("это системная папка")
+            if os.path.realpath(os.path.dirname(src)) == docs:
+                raise OSError("уже в Документах")
+            shutil.move(src, free_name(docs, name, os.path.isdir(src) and not link))
+            done.append(name)
+        except (OSError, shutil.Error) as e:
+            bad.append(f"{name}: {getattr(e, 'strerror', None) or e}")
+    if done:
+        notify("Отправлено в Мои документы", done[0] if len(done) == 1 else f"Объектов: {len(done)}")
+    if bad:
+        notify("Не отправлено", "\n".join(bad[:5]), "dialog-error")
+        print("\n".join(bad), file=sys.stderr)
+    return 1 if bad else 0
+
+sys.exit(main())
