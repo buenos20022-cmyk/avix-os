@@ -1,0 +1,31 @@
+[Unit]
+Description=AVIX: служба ключа доступа (Google Authenticator, только 127.0.0.1:13690)
+After=network.target
+
+[Service]
+User=avix-key
+Group=avix-key
+ExecStart=/usr/bin/python3 -I /usr/local/sbin/avix-key serve
+StateDirectory=avix-key
+StateDirectoryMode=0700
+UMask=0077
+Restart=always
+RestartSec=3
+# Изоляция: служба видит только свою папку данных, без прав и без выхода в сеть, кроме localhost
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET
+IPAddressDeny=any
+IPAddressAllow=localhost
+CapabilityBoundingSet=
+MemoryMax=64M
+CPUQuota=20%
+
+[Install]
+WantedBy=multi-user.target
