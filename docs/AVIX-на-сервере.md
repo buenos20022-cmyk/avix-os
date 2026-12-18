@@ -1251,15 +1251,26 @@
     - [x] Отклик с Mac (TCP, 10 попыток): imex 80 мс, insgames 158 мс, Oracle 264 мс. Владелец: «да подтормаживает,
           но работать можно, тексты набирать, приложения открывать». Kolibri удалена (контейнер, образ, ~/kolibri,
           клиент kolibri у avix-key, папка kolibri/ в проекте). Порт 3391 и правила оставлены — для AVIX.
-  - **План: AVIX в Docker на Oracle (arm64), первый вход по коду** (18.12.2026). Владелец: «google autenticator —
+  - **AVIX на Oracle (arm64) в контейнере, первый вход по коду** (18.12.2026). Владелец: «google autenticator —
     это проверка, что это мы … делает первый вход и пароль создает … Постоянно его запрашивать не будем. … входим как
     administrator, создаем пароль при первом входе … И после создания пароля уже будем облачный ставить и все остальное.
-    Колибри удаляем. … сначала пробуем ставить в docker». Docker отклик почти не меняет (не ВМ; сеть хоста).
+    Колибри удаляем.» Docker отклик почти не меняет (не ВМ; сеть хоста). Подробно: arm64/README.txt.
     - [x] Удалить Kolibri.
-    - [ ] Сборка наших пакетов под arm64 в Docker на Oracle (xrdp+x264, xorgxrdp, picom, plank, thunar): родной процессор.
-    - [ ] Образ AVIX (ubuntu 24.04 arm64, systemd внутри): пакеты, наш overlay, chroot-configure; без браузера Chrome
-          (под arm64 его нет), без ядра/загрузчика/сети. Пределы контейнера по памяти и процессору; папки Oracle не видны.
-    - [ ] Первый вход: у administrator нет пароля; xrdp → PAM: пока пароль не создан, в поле пароля — 6 цифр
-          Google Authenticator (проверка у avix-key), потом сразу окно «Создайте пароль». После — обычный пароль, без кода.
-    - [ ] Запуск на 3391 (iptables и Security List уже открыты), проверка на скрытом экране, замер с Mac.
+    - [x] Сборка наших пакетов под arm64 в Docker на Oracle (arm64/build-arm64.sh, 10 минут, 2 ядра, nice): xrdp 0.10.7
+          со всеми правками, xorgxrdp, picom v13, plank avix4, thunar-avix.so, avix-camera → arm64/out.
+    - [x] Docker с systemd внутри не стартует («Failed to create /init.scope control group: Read-only file system»):
+          нужны CAP_SYS_ADMIN и без AppArmor. Владелец выбрал systemd-nspawn: «Да, nspawn». На Oracle поставлен только
+          пакет systemd-container 255.4-1ubuntu8.19.
+    - [x] Контейнер /var/lib/machines/avix (Ubuntu 24.04 arm64): сеть общая с сервером, PrivateUsers=pick (root
+          контейнера — не root сервера), пределы по решению владельца: 12 ГБ памяти, 2 ядра из 4 (CPUQuota=200%).
+          machinectl enable avix — запускается вместе с сервером.
+    - [x] arm64/avix-in-container.sh внутри: пакеты AVIX, xrdp на 3391, оболочка, настройка. Без Chrome, камеры, zram,
+          earlyoom, fail2ban (почему — README). Ошибка установщика: порт 3391 записался и в [Xorg] (там port=-1) —
+          вход обрывался «Error connecting to user session»; исправлено, установщик теперь это проверяет.
+    - [x] Первый вход (arm64/first-login): administrator без пароля; в поле пароля RDP — код Google Authenticator
+          (pam_exec → avix-key, клиент avix-oracle); затем окно «Создайте пароль» (не закрывается, только у administrator);
+          пароль через sudo-правило, работает лишь пока есть /var/lib/avix/first-login.
+    - [x] Проверка на скрытом экране с insgames (xfreerdp3): administrator с обычным паролем — «could not be
+          authenticated»; временный пользователь — рабочий стол AVIX с доком и виджетами (пользователь удалён).
+    - [ ] Владелец: первый вход с Mac (administrator + код), создать пароль; замер отклика.
     - [ ] Потом: облачный пароль и остальное — по словам владельца, после создания пароля.

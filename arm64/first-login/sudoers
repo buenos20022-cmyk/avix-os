@@ -1,0 +1,3 @@
+# AVIX: при первом входе administrator задаёт себе пароль без старого (его нет). Программа сама
+# отказывает, когда пароль уже создан (нет /var/lib/avix/first-login).
+administrator ALL=(root) NOPASSWD: /usr/local/sbin/avix-first-password-set
