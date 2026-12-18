@@ -63,6 +63,7 @@ sed "s/^echo \"[0-9a-f]\{64\}  /echo \"$(sha256sum /usr/local/bin/picom | cut -d
 bash "$A/extras/plank/install.sh"
 tar -C "$A/extras/thunar/overlay" -cf - . | tar -C / --no-same-owner --no-overwrite-dir --keep-directory-symlink -xf -
 install -m 644 "$OUT/thunar/thunar-avix.so" /usr/lib/avix/thunar-avix.so
+"${APT[@]}" --allow-change-held-packages "$OUT"/thunar/*.deb
 bash "$A/extras/thunar/install.sh"
 for f in /usr/local/bin/picom /usr/lib/avix/thunar-avix.so; do ! ldd "$f" | grep 'not found'; file -b "$f" | grep -q aarch64; done
 
