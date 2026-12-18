@@ -25,6 +25,7 @@
 | AVIX | 18.12.2026 13:29 | Папки из AVIX на Mac: новая правка `avix-clipboard-dirs-out.patch` (после `avix-clipboard-dirs.patch`), сборка arm64. `install.sh`, архив x86, `jammy/` и `docs/` не трогаю — они у insgames | `extras/xrdp/avix-clipboard-dirs-out.patch`, `extras/xrdp/build-xrdp.sh`, `extras/xrdp/test/`, `arm64/out/xrdp/`; в AVIX — `xrdp-chansrv` | `feat/rdp-folder-copy-out` |
 | AVIX | 18.12.2026 13:46 | Виджет «Процессор / Память»: убрать лишнюю полосу между кругами | `overlay/usr/share/avix/widgets/avix_widgets.py`; в AVIX — этот же файл и перезапуск виджетов | `fix/widget-gauge-line` |
 | AVIX | 18.12.2026 14:16 | Менеджер приложений: поиск при вводе не работал с AVIX Punto (слово ещё не передано программе) | `overlay/usr/share/avix/manager/avix_manager.py`; в AVIX — этот же файл | `fix/manager-search` |
+| AVIX | 18.12.2026 14:18 | Окно «Размер и прокрутка»: каждый подбирает размеры и скорость прокрутки под себя, ничего не зашито; плавная прокрутка в драйвере мыши xorgxrdp | новые `overlay/usr/local/bin/avix-interface`, `overlay/usr/share/applications/avix-interface.desktop`, `extras/xrdp/avix-scroll.patch`, строка в `extras/xrdp/build-xrdp.sh` | `feat/interface-settings` |
 | AVIX | 18.12.2026 | picom с `use-damage = true`: **проба владельца не прошла, «лесенка» вернулась. Ветку не вливать и не собирать, везде оставить `use-damage = false`** | `extras/picom/`, `overlay/etc/xdg/picom.conf`, `arm64/out/picom/` | `fix/picom-damage` |
 
 ## Ждёт
