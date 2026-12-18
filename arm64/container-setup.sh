@@ -34,4 +34,4 @@ TasksMax=4096
 DeviceAllow=/dev/fuse rwm
 EOF
 $S systemctl daemon-reload
- systemctl set-property machine.slice CPUWeight=50   # контейнеры уступают процессор службам хоста
+$S systemctl set-property machine.slice CPUWeight=50   # контейнеры уступают процессор службам хоста
