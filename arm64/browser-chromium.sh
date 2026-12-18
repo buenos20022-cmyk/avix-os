@@ -26,6 +26,15 @@ install -D -m 644 /dev/stdin /etc/chromium/policies/recommended/avix-no-gpu.json
   "HardwareAccelerationModeEnabled": false
 }
 EOF
+# Вход в профиль Chromium (аккаунт Google в самом браузере, синхронизация) у сборок не от Google не работает:
+# Google закрыл синхронизацию для Chromium в 2021. У владельца этот вход зависал (18.12.2026) — кнопки входа нет,
+# на сайты Google (Gmail, YouTube) входить во вкладке можно как обычно.
+install -D -m 644 /dev/stdin /etc/chromium/policies/managed/avix-no-browser-signin.json <<'EOF'
+{
+  "BrowserSignin": 0,
+  "SyncDisabled": true
+}
+EOF
 # браузер по умолчанию, меню и док — Chromium вместо Chrome
 sed -i 's/^WebBrowser=.*/WebBrowser=chromium/' /etc/xdg/xfce4/helpers.rc
 rm -f /usr/share/xfce4/helpers/avix-chrome.desktop
