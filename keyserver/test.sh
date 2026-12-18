@@ -1,6 +1,6 @@
 set -u
 T=$(mktemp -d); export AVIX_KEY_DIR=$T AVIX_KEY_PORT=13790
-P=/avix-key.py
+P="$(cd "$(dirname "$0")" && pwd)/avix-key.py"
 python3 -I $P serve 2>$T/log & S=$!; sleep 1.5
 ls -la $T | awk 'NR>1{print $1, $NF}'
 TOK=$(cat $T/local.token)
