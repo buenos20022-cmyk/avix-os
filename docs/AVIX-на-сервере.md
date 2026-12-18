@@ -1356,3 +1356,22 @@
     - [x] Навсегда: avix.nspawn [Files] Bind=/dev/fuse, 50-avix-limits.conf DeviceAllow (container-setup.sh).
     - [x] Проверка: /dev/fuse открывается; от administrator libfuse3 монтирует и снимает пробную папку (rc 0).
     - [ ] После переподключения владельца — thinclient_drives смонтирована, вставка файла работает.
+  - **Oracle: менеджер приложений — «не работает поиск по первым буквам, приложения без значков и описаний»; поставить
+    VS Code** (18.12.2026, владелец: «поставь code в систему, до сих пор не работает поиск…»).
+    Значки: в контейнере нет apt-config-icons (/etc/apt/apt.conf.d/60icons на insgames) — в 24.04 значки DEP-11
+    выключены по умолчанию; /var/lib/swcatalog только yaml, без icons. Та же история, что на imex (51avix-appstream-icons),
+    в установщик ARM не перенёс. Ещё от образа Docker остались apt.conf.d/docker-* (Languages "none" — описания пакетов
+    без перевода; Periodic::Enable 0 — автообновления выключены; GzipIndexes; AutoRemove).
+    - [x] apt-config-icons, убрать docker-* из apt.conf.d, apt-get update; проверить swcatalog/icons; кэш менеджера
+          ubuntu-apps.json пересобрать. icons: 17 источников (48x48, 64x64), как на insgames. docker-* — в
+          /var/tmp/avix-xrdp/apt-docker-conf, старый кэш — ubuntu-apps.before-icons.json (в контейнере).
+    - [x] Поиск: ubuntu_search в контейнере от administrator — «vl» VLC (1,1 с — первый, сбор списка apt), «vlc»,
+          «фот» (Фотографии, Cheese, Ephoto), «fi», «tele», «gimp» — 0,06–0,09 с, все со значком, описания по-русски.
+          Без каталога значков программ Ubuntu в поиске не было — отсюда «не работает». Открытый менеджер держит
+          старый список: перезапустить. Окно (GUI) в контейнере не гонял — проверит владелец.
+    - [x] ~~VS Code~~ — владелец: «нет не vscode, а свое приложение. Я тебя приглашаю в AVIX». Claude Code
+          2.1.352 (официальный install.sh прочитан: только $HOME, sha256) у administrator, ~/.local/bin/claude;
+          ярлык «Claude Code» (kitty) в меню «Разработка». Вход в аккаунт — владелец сам.
+    - [x] arm64/avix-in-container.sh: docker-* из apt.conf.d, appstream + apt-config-icons + проверка yaml/icons,
+          шаг Claude Code. GitHub.
+    - [ ] Проба владельца: менеджер (перезапустить), Claude Code.

@@ -25,6 +25,9 @@ trap 'rm -f /usr/sbin/policy-rc.d' EXIT
 log "Пакеты"
 # в образе Docker ubuntu убраны man, документация и часть файлов — для обычной системы возвращаем
 rm -f /etc/dpkg/dpkg.cfg.d/excludes /etc/apt/apt.conf.d/docker-clean
+# и настройки apt образа Docker: без переводов описаний (Languages none), без автообновлений (Periodic 0),
+# сжатые списки, AutoRemove — на рабочем столе всё это мешает (18.12.2026)
+rm -f /etc/apt/apt.conf.d/docker-*
 apt-get update -q
 install -m644 "$A/config/apt-preferences" /etc/apt/preferences.d/avix-no-snap
 SKIP=' linux-generic linux-headers-generic linux-firmware intel-microcode amd64-microcode casper initramfs-tools
@@ -39,6 +42,12 @@ for p in $(grep -hv '^\s*#' "$A/config/packages.list"); do
 done
 "${APT[@]}" "${PK[@]}" python3-pip curl file
 for p in $(grep -hv '^\s*#' "$A/config/packages-optional.list"); do "${APT[@]}" "$p" || echo "необязательный пакет $p не встал"; done
+# Менеджер приложений: значки и названия программ Ubuntu — из каталога AppStream. В 24.04 значки каталога
+# выключены, включает их apt-config-icons (60icons); без них поиск Ubuntu пуст, программы без значков (18.12.2026).
+"${APT[@]}" appstream apt-config-icons
+apt-get update -q
+[ -n "$(ls /var/lib/swcatalog/yaml 2>/dev/null)" ] || { echo "нет каталога AppStream (yaml)"; exit 1; }
+[ -n "$(ls /var/lib/swcatalog/icons 2>/dev/null)" ] || { echo "нет значков AppStream"; exit 1; }
 
 log "xrdp 0.10.7 (свой, собран под arm64)"
 X="$(mktemp -d)"; cp -a "$A/extras/xrdp/." "$X/"; rm -f "$X"/*.tar.xz
@@ -116,6 +125,21 @@ grep -q "^port=tcp://:$RDP_PORT$" /etc/xrdp/xrdp.ini
 grep -q '^ListenAddress=127.0.0.1$' /etc/xrdp/sesman.ini || sed -i 's/^ListenAddress=.*/ListenAddress=127.0.0.1/' /etc/xrdp/sesman.ini
 install -d -m 755 /var/lib/avix/remote
 echo off > /var/lib/avix/remote/administrator; chown root:administrator /var/lib/avix/remote/administrator; chmod 640 /var/lib/avix/remote/administrator
+
+log "Claude Code для administrator (владелец: «Я тебя приглашаю в AVIX»)"
+# официальный установщик: ставит в домашнюю папку пользователя (~/.local/bin/claude), сверяет контрольную сумму.
+# Вход в аккаунт Claude — сам владелец при первом запуске. Ярлык в меню «Разработка».
+runuser -u administrator -- env HOME=/home/administrator bash -c '
+set -e
+curl -fsSL -o /tmp/claude-install.sh https://claude.ai/install.sh
+bash /tmp/claude-install.sh; rm -f /tmp/claude-install.sh
+~/.local/bin/claude --version
+D=~/.local/share/applications; mkdir -p $D
+printf "%s\n" "[Desktop Entry]" "Type=Application" "Name=Claude Code" \
+  "Comment=Claude в терминале: код, файлы, команды" \
+  "Exec=kitty --title \"Claude Code\" bash -lc \"cd ~; ~/.local/bin/claude; exec bash\"" \
+  "Icon=utilities-terminal" "Terminal=false" "Categories=Development;" "Keywords=claude;ai;код;помощник;" \
+  > $D/claude-code.desktop' || echo "Claude Code не встал — поставить позже: curl -fsSL https://claude.ai/install.sh | bash"
 
 log "Отрисовка по сети и часовой пояс"
 bash "$HERE/remote-tune.sh"
