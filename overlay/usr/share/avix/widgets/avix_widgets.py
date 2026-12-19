@@ -1228,6 +1228,7 @@ class Cpu(Widget):
             cr.set_line_cap(cairo.LINE_CAP_ROUND)
             cr.set_line_width(9)
             cr.set_source_rgba(*NAVY, 0.45)
+            cr.new_path()              # после надписи остаётся точка: без сброса дуга тянет к ней линию
             cr.arc(cx, 58, 40, a0, a1)
             cr.stroke()
             cr.set_source_rgb(*((1, 0.36, 0.42) if part > 0.85 else (1, 0.78, 0.30) if part > 0.6 else CYAN))
