@@ -1,0 +1,24 @@
+#!/bin/bash
+# Общий источник записи «Микрофон + звук компьютера» (avix-mix). Служба пользователя avix-mix-source.service.
+# create — источник, link — соединить с ним микрофон и звук компьютера, remove — убрать.
+set -u
+drop() { pactl list short modules | awk '/sink_name=avix-mix( |$)/{print $1}' | while read -r m; do pactl unload-module "$m"; done; }
+case "${1:-}" in
+  create)
+    drop
+    # в названии неразрывные пробелы: на обычном pipewire-pulse обрывает свойства
+    pactl load-module module-null-sink media.class=Audio/Source/Virtual sink_name=avix-mix channel_map=front-left,front-right \
+        sink_properties="device.description=Микрофон + звук компьютера priority.session=-1000 node.link-group=avix-mix node.passive=true" >/dev/null ;;
+  link)
+    for _ in $(seq 50); do
+        ok=1
+        for n in avix-mix-computer avix-mix-mic; do for c in FL FR; do
+            pw-link -l 2>/dev/null | grep -A4 "^$n:output_$c\$" | grep -q "avix-mix:input_$c" || { pw-link -P "$n:output_$c" "avix-mix:input_$c" 2>/dev/null || ok=0; }
+        done; done
+        [ $ok = 1 ] && exit 0
+        sleep 0.2
+    done
+    echo "не удалось соединить источники" >&2; exit 1 ;;
+  remove) drop ;;
+  *) echo "avix-mix-source create|link|remove" >&2; exit 2 ;;
+esac

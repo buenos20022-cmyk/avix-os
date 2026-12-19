@@ -1,0 +1,16 @@
+[Unit]
+Description=AVIX: общий источник записи «Микрофон + звук компьютера»
+After=pipewire.service wireplumber.service pipewire-pulse.service
+Requires=pipewire-pulse.service
+PartOf=pipewire.service pipewire-pulse.service
+
+[Service]
+ExecStartPre=/usr/local/libexec/avix-mix-source create
+ExecStart=/usr/bin/pipewire -c /usr/share/avix/pipewire/avix-mix.conf
+ExecStartPost=/usr/local/libexec/avix-mix-source link
+ExecStopPost=-/usr/local/libexec/avix-mix-source remove
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=pipewire-pulse.service
