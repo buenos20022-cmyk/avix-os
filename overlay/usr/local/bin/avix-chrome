@@ -1,8 +1,11 @@
 #!/bin/bash
-# Открывает Google Chrome. Если Chrome ещё не установлен, сначала ставит его.
+# Браузер AVIX: Google Chrome, если он установлен, иначе Chromium (есть во всех сборках, extras/chromium).
+# avix-chrome --install — поставить Google Chrome и открыть его.
+INSTALL=; [ "${1:-}" = --install ] && { INSTALL=1; shift; }
 if command -v google-chrome-stable >/dev/null; then
     exec google-chrome-stable "$@"
 fi
+[ -z "$INSTALL" ] && command -v chromium >/dev/null && exec chromium "$@"
 xfce4-terminal --title "Установка Google Chrome" --hide-menubar -x bash -c \
   'echo "Google Chrome ещё не установлен. Сейчас поставлю (нужен интернет)."; echo;
    sudo /usr/local/sbin/avix-install-chrome && exit 0;

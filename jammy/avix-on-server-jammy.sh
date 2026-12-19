@@ -160,7 +160,6 @@ tar -C "$A/overlay" -cf - --exclude=.DS_Store --exclude=./etc/casper.conf --excl
     --exclude=./usr/share/applications/avix-installer.desktop --exclude=./usr/share/applications/avix-network.desktop \
     --exclude=./etc/opt/chrome --exclude=./etc/chromium --exclude=./usr/local/sbin/avix-install-chrome \
     --exclude=./usr/share/applications/avix-chrome.desktop --exclude=./usr/share/applications/avix-install-chrome.desktop \
-    --exclude=./usr/local/bin/avix-chrome \
     --exclude=./etc/sysctl.d/90-avix-memory.conf --exclude=./etc/systemd/zram-generator.conf \
     --exclude=./usr/share/plymouth . | tar -C / --no-same-owner --no-overwrite-dir --keep-directory-symlink -xf -
 install -d /etc/X11/xorg.conf.d
@@ -192,8 +191,11 @@ for H in $(awk -F: '$3>=1000 && $3<60000 {print $6}' /etc/passwd); do
 done
 
 log "earlyoom: не трогать службы сервера"
-sed -i 's/^EARLYOOM_ARGS=.*/EARLYOOM_ARGS="-r 3600 -m 5 -s 10 --avoid ^(xray|dockerd|containerd|containerd-shim.*|sshd|systemd|python|uvicorn)$ --prefer ^(Xorg|xfce4-.*|plank|picom|thunar|python3|avix-.*)$"/' /etc/default/earlyoom
+sed -i 's/^EARLYOOM_ARGS=.*/EARLYOOM_ARGS="-r 3600 -m 5 -s 10 --avoid ^(xray|dockerd|containerd|containerd-shim.*|sshd|systemd|python|uvicorn)$ --prefer ^(chromium|Xorg|xfce4-.*|plank|picom|thunar|python3|avix-.*)$"/' /etc/default/earlyoom
 grep '^EARLYOOM_ARGS' /etc/default/earlyoom
+
+log "Chromium"
+bash "$A/extras/chromium/install.sh"
 
 log "Службы"
 rm -f /usr/sbin/policy-rc.d

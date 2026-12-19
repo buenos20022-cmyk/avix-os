@@ -33,7 +33,7 @@ done
 "${APT[@]}" $(grep -v '^\s*#' "$HERE/config/packages-optional.list") || true
 
 log "Dock, анимации, RDP"
-for c in picom plank thunar xrdp camera; do
+for c in picom plank thunar xrdp camera chromium; do
     [ -d "$HERE/extras/$c/overlay" ] && tar -C "$HERE/extras/$c/overlay" -cf - . | tar -C / --no-same-owner --no-overwrite-dir --keep-directory-symlink -xf -
     if ls "$HERE/extras/$c"/*.deb >/dev/null 2>&1; then "${APT[@]}" --allow-change-held-packages "$HERE/extras/$c"/*.deb; fi
     bash "$HERE/extras/$c/install.sh"

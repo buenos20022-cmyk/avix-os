@@ -233,15 +233,13 @@ class Flathub:
 
     def search(self, q, limit=40, cat=None):
         q = q.lower().strip()
-        words = q.split()
         found = []
-        for a in self.apps:
-            if not in_category(a, cat):
-                continue
+        apps = [a for a in self.apps if in_category(a, cat)]
+        if q:
+            apps = narrow(apps, q, lambda a: (a["ru"] + " " + a["name"]).lower(),
+                          lambda a: " ".join((a["ru"], a["name"], a["id"], a["sru"], a["sum"])).lower())
+        for a in apps:
             names = (a["ru"].lower(), a["name"].lower())
-            text = " ".join(names + (a["id"].lower(), a["sru"].lower(), a["sum"].lower()))
-            if not all(w in text for w in words):
-                continue
             score = 0
             for n in names:
                 if n == q:
@@ -313,10 +311,31 @@ def dpkg_state(names):
     return state
 
 
-def apt_search(q, limit=25, skip=()):
+def narrow(rows, q, name, text, names_only=False):
+    """Оставить подходящее к запросу, лучшее сверху: слово названия начинается с запроса («chr» — Chromium), запрос внутри
+    названия (office — LibreOffice), слово описания начинается с запроса. Совпадения в середине слов описания («chr» —
+    synchronize) — только если больше ничего нет: в них тонуло нужное (владелец, 19.12.2026).
+    names_only — при совпадениях в названиях описания не показывать (библиотеки и прочие пакеты)."""
     words = q.lower().split()
-    rows = [(n, s) for n, s, t in apt_list() if n not in skip and all(w in t for w in words)]
+    starts = [re.compile(r"(?<![^\W_])" + re.escape(w)) for w in words]
+    tiers = ([], [], [], [])
+    for r in rows:
+        t = text(r)
+        if not all(w in t for w in words):
+            continue
+        n = name(r)
+        if all(w in n for w in words):
+            tiers[0 if all(p.search(n) for p in starts) else 1].append(r)
+        else:
+            tiers[2 if all(p.search(t) for p in starts) else 3].append(r)
+    named = tiers[0] + tiers[1]
+    return named if named and names_only else named + tiers[2] or tiers[3]
+
+
+def apt_search(q, limit=25, skip=()):
     ql = q.lower()
+    rows = narrow([r for r in apt_list() if r[0] not in skip], q, lambda r: r[0].lower(), lambda r: r[2], True)
+    rows = [(n, s) for n, s, _t in rows]
     rows.sort(key=lambda r: (r[0] != ql, not r[0].startswith(ql), ql not in r[0], len(r[0])))
     rows = rows[:limit]
     state = dpkg_state(r[0] for r in rows)
@@ -444,11 +463,23 @@ def ubuntu_apps():
 UBUNTU_SKIP = {"steam-installer"}     # не ставится без i386 (Steam есть в Flathub)
 
 
+# Программы из подключённых AVIX источников без каталога AppStream: без этого Chromium оказался бы внизу, среди библиотек
+EXTRA_APPS = [{"pkg": "chromium", "name": "Chromium", "summary": "Браузер: основа Google Chrome, без служб Google",
+               "icon": "/usr/share/icons/hicolor/128x128/apps/chromium.png",
+               "text": "chromium chrome браузер интернет browser web", "cat": ["Network", "WebBrowser"]}]
+
+
+def extra_apps():
+    have = {n for n, _s, _t in apt_list()}
+    return [a for a in EXTRA_APPS if a["pkg"] in have]
+
+
 def ubuntu_app_search(q, limit=20, cat=None):
-    words = q.lower().split()
     ql = q.lower()
-    rows = [a for a in ubuntu_apps() if a["pkg"] not in UBUNTU_SKIP and in_category(a, cat)
-            and all(w in a["text"] for w in words)]
+    rows = [a for a in ubuntu_apps() + extra_apps() if a["pkg"] not in UBUNTU_SKIP and in_category(a, cat)]
+    if ql:
+        rows = narrow(rows, q, lambda a: (a["name"] + " " + a["pkg"]).lower(),
+                      lambda a: a["name"].lower() + " " + a["text"])
     rows.sort(key=lambda a: (a["name"].lower() != ql and a["pkg"] != ql, not a["name"].lower().startswith(ql),
                              ql not in a["name"].lower() and ql not in a["pkg"], a["icon"] is None, len(a["name"])))
     if not ql:                      # только раздел — по алфавиту

@@ -2,4 +2,5 @@
 Unattended-Upgrade::Origins-Pattern {
         "origin=Ubuntu,archive=${distro_codename}-updates";
         "origin=Google LLC,archive=stable";
+        "origin=LP-PPA-xtradeb-apps,codename=${distro_codename}";
 };
