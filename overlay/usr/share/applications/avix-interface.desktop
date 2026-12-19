@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Size and Scrolling
+Name[ru]=Размер и прокрутка
+Comment=Text, menu bar, dock and desktop icon size; scroll speed
+Comment[ru]=Размер текста, строки меню, дока и значков; скорость прокрутки
+Exec=avix-interface
+Icon=preferences-desktop-display
+Terminal=false
+Categories=Settings;DesktopSettings;X-XFCE-SettingsDialog;X-XFCE-PersonalSettings;
+Keywords=размер;масштаб;шрифт;крупнее;мельче;прокрутка;колесо;мышь;тачпад;scale;font;scroll;mouse;
+StartupNotify=true

@@ -1,0 +1,92 @@
+--- a/xrdpmouse/rdpMouse.c
++++ b/xrdpmouse/rdpMouse.c
+@@ -45,6 +45,7 @@
+ #include <mi.h>
+ #include <exevents.h>
+ #include <xserver-properties.h>
++#include <X11/Xatom.h>
+ 
+ #include "rdp.h"
+ #include "rdpInput.h"
+@@ -154,21 +155,70 @@
+ }
+ 
+ /******************************************************************************/
+-// Maybe make it configurable later
++/* AVIX: scroll speed is a per-session device property which every user sets
++   for himself (xinput set-prop xrdpMouse "AVIX Scroll Percent" 150).
++   100 is one notch per 100 units of RDP wheel rotation, as before;
++   a negative value reverses the direction. */
+ #define SCALE_FACTOR 10
++#define AVIX_SCROLL_PROP "AVIX Scroll Percent"
++#define AVIX_SCROLL_MIN 10
++#define AVIX_SCROLL_MAX 1000
++static Atom g_scroll_prop = None;
++static INT32 g_scroll_percent = 100;
+ 
++/******************************************************************************/
++static int
++rdpmouseSetProperty(DeviceIntPtr device, Atom atom, XIPropertyValuePtr val,
++                    BOOL checkonly)
++{
++    INT32 percent;
++
++    if (atom != g_scroll_prop)
++    {
++        return Success;
++    }
++    if (val->type != XA_INTEGER || val->format != 32 || val->size != 1)
++    {
++        return BadMatch;
++    }
++    percent = *((INT32 *) (val->data));
++    if (percent < -AVIX_SCROLL_MAX || percent > AVIX_SCROLL_MAX ||
++            (percent > -AVIX_SCROLL_MIN && percent < AVIX_SCROLL_MIN))
++    {
++        return BadValue;
++    }
++    if (!checkonly)
++    {
++        g_scroll_percent = percent;
++    }
++    return Success;
++}
++
++/******************************************************************************/
++static void
++rdpmouseInitProperty(DeviceIntPtr device)
++{
++    g_scroll_prop = MakeAtom(AVIX_SCROLL_PROP, strlen(AVIX_SCROLL_PROP), TRUE);
++    XIChangeDeviceProperty(device, g_scroll_prop, XA_INTEGER, 32,
++                           PropModeReplace, 1, &g_scroll_percent, FALSE);
++    XISetDevicePropertyDeletable(device, g_scroll_prop, FALSE);
++    XIRegisterPropertyHandler(device, rdpmouseSetProperty, NULL, NULL);
++}
++
++/******************************************************************************/
+ static void
+ PtrAddScrollEvent(rdpPointer *pointer, int vertical, int delta)
+ {
+     ValuatorMask *scroll_events_mask;
+     int mask_pos;
+-    int scaled_delta;
++    double scaled_delta;
+ 
+     LLOGLN(10, ("PtrAddScrollEvent: vertical %d y %d", vertical, delta));
+ 
+     scroll_events_mask = valuator_mask_new(NAXES);
+     mask_pos = vertical ? 2 : 3;
+-    scaled_delta = delta / SCALE_FACTOR == 0 ? delta > 0 ? 1 : -1 : delta / SCALE_FACTOR;
++    /* keep the fraction: a touchpad sends many small steps */
++    scaled_delta = delta * (g_scroll_percent / 100.0) / SCALE_FACTOR;
+ 
+     // XWindow's and RDP's scrolling directions are exactly opposite
+     // on vertical(Need document references).
+@@ -342,6 +392,7 @@
+             SetScrollValuator(device, 2, SCROLL_TYPE_VERTICAL, 10, 0);
+             SetScrollValuator(device, 3, SCROLL_TYPE_HORIZONTAL, 10, 0);
+ 
++            rdpmouseInitProperty(device);
+             rdpRegisterInputCallback(1, rdpInputMouse);
+             break;
+         case DEVICE_ON:
