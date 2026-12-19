@@ -22,7 +22,6 @@
 
 | Кто | С какого времени (Минск) | Что | Файлы, службы | Ветка |
 |---|---|---|---|---|
-| insgames | 19.12.2026 09:10 | Установка эталона x86 на сервер insgames (согласие владельца). xrdp и sesman не перезапускаются | сервер insgames: файлы AVIX, Thunar, Plank, xrdp-chansrv, xrdpmouse_drv.so | `feat/etalon-x86` |
 | AVIX | 19.12.2026 08:34 | Thunar arm64: исправление скрытого имени папки (одна строка из `feat/etalon-x86`), пересборка и проверка. Установка — после согласия владельца | `extras/thunar/avix-copy.patch`, `extras/thunar/test/`, `arm64/out/thunar/` | `fix/thunar-name` |
 | AVIX | 18.12.2026 | picom с `use-damage = true`: **проба владельца не прошла, «лесенка» вернулась. Ветку не вливать и не собирать, везде оставить `use-damage = false`** | `extras/picom/`, `overlay/etc/xdg/picom.conf`, `arm64/out/picom/` | `fix/picom-damage` |
 
@@ -30,7 +29,7 @@
 
 | Что | Кому | После чего |
 |---|---|---|
-| Эталон для x86 (24.04 и 22.04) собран и проверен на отдельных системах, ветка `feat/etalon-x86` (54ccd0d). На серверы не ставился, в `main` не влит | insgames | согласие владельца на установку: сначала insgames, после пробы imex |
+| Эталон x86 (`feat/etalon-x86`) установлен на сервер insgames 19.12.2026. Дальше: imex и слияние в `main` | insgames | проба владельца на insgames после нового входа |
 | Пересобрать Thunar arm64: в `extras/thunar/avix-copy.patch` исправлено скрытое имя папки, если имя заняли во время копирования (ветка `feat/etalon-x86`, тест `extras/thunar/test/test-copy.sh`) | AVIX | ветка влита в `main` |
 | Сборка xrdp x86 в GitHub Actions: собирается, тест папок проходит, падает последний шаг; ветка `build/xrdp-x86` | AVIX | решение владельца, нужна ли она |
 
