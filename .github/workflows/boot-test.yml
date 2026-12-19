@@ -7,6 +7,10 @@ on:
       run_id:
         description: ID of the Build AVIX OS ISO run
         required: true
+      menu_only:
+        description: Только меню загрузки (2-3 минуты, без готового ISO)
+        type: boolean
+        default: false
 
 permissions:
   actions: read
@@ -14,6 +18,7 @@ permissions:
 
 jobs:
   boot:
+    if: ${{ !inputs.menu_only }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     strategy:
@@ -63,6 +68,7 @@ jobs:
   # AVIX рядом с Windows: на диске EFI-раздел с заглушкой вместо загрузчика Windows и раздел AVIX.
   # Проверяется меню загрузки: видно, ждёт, обе строки запускаются. Окно установщика здесь не проверяется.
   dualboot:
+    if: ${{ !inputs.menu_only }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -78,7 +84,7 @@ jobs:
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/hostedtoolcache/CodeQL
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends qemu-system-x86 qemu-system-gui ovmf socat \
-            gdisk dosfstools ntfs-3g squashfs-tools grub-efi-amd64-bin grub-common mtools
+            gdisk dosfstools ntfs-3g squashfs-tools grub-efi-amd64-bin grub-common mtools imagemagick
           truncate -s 20G disk.img
           sgdisk -n1:0:+100M -t1:EF00 -n2:0:+16M -t2:0C01 -n3:0:+1G -t3:0700 -n4:0:0 -t4:8300 disk.img
           L=$(sudo losetup -fP --show "$PWD/disk.img"); sudo udevadm settle
@@ -142,10 +148,50 @@ jobs:
           }
           run windows $((n - 1)) 4 6 9 16 22
           run avix 0 5 8 11 14 18 40 70
+          # меню должно быть нарисовано: при ошибке темы экран почти чёрный
+          m=$(convert shots/windows-006.png -colorspace Gray -format '%[fx:mean]' info:); echo "menu brightness $m"
+          awk -v m="$m" 'BEGIN{exit !(m>0.04)}'
           sudo chown -R "$USER" shots; ls -la shots
       - uses: actions/upload-artifact@v6
         if: always()
         with:
           name: boot-dualboot
+          path: shots/
+          retention-days: 7
+
+  # Меню загрузки флешки с темой AVIX: рисуется ли оно в BIOS и UEFI
+  menu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+      - name: Draw the menu
+        run: |
+          set -eux
+          diff -r iso-template/boot/grub/themes/avix overlay/boot/grub/themes/avix
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends qemu-system-x86 qemu-system-gui ovmf socat \
+            grub-efi-amd64-bin grub-pc-bin grub-common mtools xorriso imagemagick
+          sed -i 's/@OS_NAME@/AVIX OS/' iso-template/boot/grub/grub.cfg
+          grub-mkrescue -o menu.iso iso-template
+          mkdir shots; cp /usr/share/OVMF/OVMF_VARS_4M.fd vars.fd
+          for fw in bios uefi; do
+            a=(); [ $fw = uefi ] && a=(-drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd -drive if=pflash,format=raw,file=vars.fd)
+            sudo qemu-system-x86_64 -enable-kvm -cpu host -m 1024 -machine q35 "${a[@]}" -cdrom menu.iso -vga std \
+              -display none -nic none -monitor unix:$fw.sock,server,nowait -daemonize
+            for i in 1 2 3; do sleep 2; echo "screendump $PWD/shots/menu-$fw-$i.png -f png" | sudo socat - UNIX-CONNECT:$fw.sock >/dev/null; done
+            sleep 1; echo quit | sudo socat - UNIX-CONNECT:$fw.sock || true
+          done
+          sudo chown -R "$USER" shots
+          for fw in bios uefi; do
+            m=$(convert shots/menu-$fw-3.png -colorspace Gray -format '%[fx:mean]' info:); echo "$fw $m"
+            awk -v m="$m" 'BEGIN{exit !(m>0.04)}'
+          done
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: boot-menu
           path: shots/
           retention-days: 7
