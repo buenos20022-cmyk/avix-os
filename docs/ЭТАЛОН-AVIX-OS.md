@@ -46,7 +46,9 @@
 - Тест обоих направлений: `extras/xrdp/test/test-folders.sh <папка собранного xrdp>`.
 
 ### Копирование в Thunar
-- `extras/thunar/avix-copy.patch`, сборка `extras/thunar/build-thunar-deb.sh`, пакет `thunar 4.18.8-1build3+avix1`.
+- `extras/thunar/avix-copy.patch`, сборка `extras/thunar/build-thunar-deb.sh`, пакет `thunar 4.18.8-1build3+avix2`.
+  `+avix2` (19.12.2026): если имя папки заняли во время копирования, готовая копия получает имя «Папка (copy 1)», а не
+  остаётся скрытой. Нашёл insgames; в его сборках x86 `+avix1` это уже исправлено. Проверка: `extras/thunar/test/test-copy.sh`.
   От пакета Ubuntu отличается только `/usr/bin/thunar`.
 - Новая папка копируется в скрытую «.имя.avix-copy-…» и переименовывается в конце; при отмене убирается.
 - С FUSE (буфер и диски RDP) чтение по 64 КБ, а не по 1 МБ: иначе на медленной связи шкала стоит. «Осталось около …» — через 1 с.
