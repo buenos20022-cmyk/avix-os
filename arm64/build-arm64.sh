@@ -29,7 +29,7 @@ for c in $PARTS; do
     picom)  run picom 'bash /src/build-picom.sh && rm -rf /src/picom' ;;
     plank)  run plank 'bash /src/build-plank.sh' ;;
     thunar) run thunar 'apt-get update -qq && apt-get install -y -qq gcc libc6-dev >/dev/null && bash /src/build-thunar.sh \
-            && cp /src/overlay/usr/lib/avix/thunar-avix.so /out/ && ls -la /out' ;;
+            && cp /src/overlay/usr/lib/avix/thunar-avix.so /out/ && bash /src/build-thunar-deb.sh' ;;
     camera) run camera 'apt-get update -qq && bash /src/build-camera.sh >/dev/null && cp /src/avix-camera /out/ && ls -la /out' ;;
     *) echo "неизвестная часть $c"; exit 1 ;;
     esac
