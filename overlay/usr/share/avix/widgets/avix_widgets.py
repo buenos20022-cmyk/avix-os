@@ -843,6 +843,15 @@ def option_zone(w, win):
     return box
 
 
+def zone_menu(w):
+    """Пункты контекстного меню часов: выбрать город и, если он выбран, вернуть время этого компьютера."""
+    def local():
+        w.conf.update(tz="", place="")
+        w.changed()
+    return [("Выбрать город…", lambda: w.app.open_settings(w.key))] + \
+        ([("Время этого компьютера", local)] if w.conf["tz"] else [])
+
+
 # ---------------------------------------------------------------- виджеты
 class Clock(Widget):
     kind, title, note = "clock", "Часы и календарь", "Крупное время, дата и месяц"
@@ -885,8 +894,11 @@ class Clock(Widget):
             text(cr, f"{MONTHS[now.month - 1]} {now.year}", mid, y[2], 15, align="center", weight=700, room=room, middle=True)
             draw_month(cr, 28, self.W - 56, y[3:], now.year, now.month, now)
 
+    def menu_items(self):
+        return zone_menu(self)
+
     def options(self, win):
-        return [("Часовой пояс", option_zone(self, win)), ("Показывать календарь", option_switch(self, "month"))]
+        return [("Город", option_zone(self, win)), ("Показывать календарь", option_switch(self, "month"))]
 
 
 class Analog(Widget):
@@ -931,6 +943,8 @@ class Analog(Widget):
         for h in range(1, 13):
             a = h * math.pi / 6
             text(cr, str(h), math.sin(a) * 56, -math.cos(a) * 56 - 10, 14, NAVY, "center", 600, shadow=False)
+        if self.conf["tz"]:                  # чей это час: город на циферблате под центром
+            text(cr, self.conf["place"] or self.conf["tz"], 0, 15, 11, NAVY, "center", 600, width=76, shadow=False)
         cr.set_line_cap(cairo.LINE_CAP_ROUND)
 
         def hand(a, length, width, color):
@@ -947,8 +961,11 @@ class Analog(Widget):
         cr.set_source_rgb(0.90, 0.20, 0.45)
         cr.fill()
 
-    def options(self, _win):
-        return [("Секундная стрелка", option_switch(self, "seconds"))]
+    def menu_items(self):
+        return zone_menu(self)
+
+    def options(self, win):
+        return [("Город", option_zone(self, win)), ("Секундная стрелка", option_switch(self, "seconds"))]
 
 
 class Month(Widget):

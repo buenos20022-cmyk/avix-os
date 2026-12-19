@@ -46,7 +46,7 @@ dpkg -s snapd >/dev/null 2>&1 && [ -z "$(ls /var/lib/snapd/snaps/*.snap 2>/dev/n
 install -m644 "$A/config/apt-preferences" /etc/apt/preferences.d/avix-no-snap
 # не для сервера: ядро, загрузка, сеть, установщик, железо. Нет в 22.04: PipeWire-звук RDP (вместо него PulseAudio), PyQt6 (с PyPI)
 SKIP=' linux-generic linux-headers-generic linux-firmware intel-microcode amd64-microcode casper initramfs-tools
- plymouth plymouth-theme-spinner plymouth-label grub-efi-amd64 grub-efi-amd64-bin grub-pc-bin efibootmgr
+ plymouth plymouth-theme-spinner plymouth-label grub-efi-amd64 grub-efi-amd64-bin grub-pc-bin efibootmgr os-prober
  network-manager network-manager-gnome wpasupplicant wireless-regdb iw dkms bcmwl-kernel-source mbpfan thermald
  bluez blueman lightdm lightdm-gtk-greeter calamares cryptsetup cryptsetup-initramfs gparted
  virtualbox-guest-utils virtualbox-guest-x11 qemu-guest-agent spice-vdagent systemd-zram-generator
@@ -124,6 +124,7 @@ install -m 755 "$OUT/picom/usr/bin/picom" /usr/local/bin/picom
 "${APT[@]}" --allow-change-held-packages "$OUT"/plank/*.deb
 bash "$A/extras/plank/install.sh"
 
+"${APT[@]}" --allow-change-held-packages "$OUT"/thunar/*.deb
 tar -C "$OUT/thunar/overlay" -cf - . | tar -C / --no-same-owner --no-overwrite-dir --keep-directory-symlink -xf -
 bash "$A/extras/thunar/install.sh"
 
@@ -153,16 +154,16 @@ python3 -I -c 'from PyQt6.QtWidgets import QApplication; print("PyQt6 ok")'
 
 log "Файлы AVIX"
 tar -C "$A/overlay" -cf - --exclude=.DS_Store --exclude=./etc/casper.conf --exclude=./etc/calamares \
-    --exclude=./etc/default/grub.d --exclude=./etc/lightdm --exclude=./etc/modules-load.d \
+    --exclude=./etc/default/grub.d --exclude=./etc/grub.d --exclude=./etc/lightdm --exclude=./etc/modules-load.d \
     --exclude=./etc/systemd/system/mbpfan.service.d --exclude=./etc/X11/xorg.conf.d/30-avix-touchpad.conf \
     --exclude=./etc/xdg/autostart/avix-live-setup.desktop --exclude=./usr/local/bin/avix-live-setup \
     --exclude=./usr/share/applications/avix-installer.desktop --exclude=./usr/share/applications/avix-network.desktop \
     --exclude=./etc/opt/chrome --exclude=./etc/chromium --exclude=./usr/local/sbin/avix-install-chrome \
     --exclude=./usr/share/applications/avix-chrome.desktop --exclude=./usr/share/applications/avix-install-chrome.desktop \
-    --exclude=./usr/local/bin/avix-chrome \
     --exclude=./etc/sysctl.d/90-avix-memory.conf --exclude=./etc/systemd/zram-generator.conf \
     --exclude=./usr/share/plymouth . | tar -C / --no-same-owner --no-overwrite-dir --keep-directory-symlink -xf -
 install -d /etc/X11/xorg.conf.d
+install -D -m 644 "$A/config/packages.list" /usr/share/avix/base-packages   # состав AVIX: назначенный администратор его не удаляет
 
 log "Настройка (разделы chroot-configure.sh, безопасные для работающего сервера)"
 locale-gen ru_RU.UTF-8 en_US.UTF-8 >/dev/null
@@ -193,6 +194,9 @@ done
 log "earlyoom: не трогать службы сервера"
 sed -i 's/^EARLYOOM_ARGS=.*/EARLYOOM_ARGS="-r 3600 -m 5 -s 10 --avoid ^(xray|dockerd|containerd|containerd-shim.*|sshd|systemd|python|uvicorn)$ --prefer ^(Xorg|xfce4-.*|plank|picom|thunar|python3|avix-.*)$"/' /etc/default/earlyoom
 grep '^EARLYOOM_ARGS' /etc/default/earlyoom
+
+log "Chromium"
+bash "$A/extras/chromium/install.sh"
 
 log "Службы"
 rm -f /usr/sbin/policy-rc.d

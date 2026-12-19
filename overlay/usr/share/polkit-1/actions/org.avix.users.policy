@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>AVIX OS</vendor>
+  <action id="org.avix.users">
+    <description>Manage user accounts</description>
+    <description xml:lang="ru">Управлять учётными записями</description>
+    <message>Changing user accounts needs an administrator password.</message>
+    <message xml:lang="ru">Чтобы изменить учётные записи, нужен пароль администратора.</message>
+    <icon_name>system-users</icon_name>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/local/sbin/avix-users-admin</annotate>
+  </action>
+</policyconfig>

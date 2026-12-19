@@ -1,0 +1,8 @@
+#!/bin/sh
+# AVIX: если рядом найдена другая система (например, Windows), меню загрузки видно и ждёт 10 секунд.
+# Без неё меню остаётся скрытым. Запускается сразу после 30_os-prober и смотрит, что тот записал.
+set -e
+if grep -qs "osprober" /boot/grub/grub.cfg.new; then
+    echo "set timeout_style=menu"
+    echo "set timeout=10"
+fi

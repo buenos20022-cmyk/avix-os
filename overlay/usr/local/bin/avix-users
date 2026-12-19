@@ -1,0 +1,263 @@
+#!/usr/bin/env python3
+"""Пользователи AVIX OS: окно в «Настройки → Система».
+
+Список людей и их роли, новая запись, новый пароль вместо забытого, удаление (папка сохраняется).
+Меняет всё /usr/local/sbin/avix-users-admin через pkexec: система спросит пароль администратора.
+Администраторов окно только показывает: свой пароль каждый меняет в «Настройки → Пароль».
+"""
+import grp
+import os
+import pwd
+import re
+
+HELPER = "/usr/local/sbin/avix-users-admin"
+ROLES = (("apps", "Назначенный администратор"), ("user", "Обычный пользователь"))
+ABOUT = {"admin": "Все права на этом компьютере",
+         "apps": "Ставит и удаляет программы для всех своим паролем, настройки системы не меняет",
+         "user": "Ставит программы из Flathub только себе"}
+LAT = dict(zip("абвгдеёзийклмнопрстуфхцыэ", "abvgdeeziyklmnoprstufhcye"),
+           ж="zh", ч="ch", ш="sh", щ="sch", ю="yu", я="ya", ъ="", ь="")
+
+
+def members(group):
+    try:
+        g = grp.getgrnam(group)
+    except KeyError:
+        return set()
+    return set(g.gr_mem) | {u.pw_name for u in pwd.getpwall() if u.pw_gid == g.gr_gid}
+
+
+def people():
+    """[(имя, полное имя, роль, первый ли администратор)]: сначала администраторы, потом остальные."""
+    admins, apps = members("sudo") | members("admin"), members("avix-apps")
+    rows = []
+    for u in sorted(pwd.getpwall(), key=lambda u: u.pw_uid):
+        if 1000 <= u.pw_uid < 60000 and not u.pw_shell.endswith(("nologin", "false")):
+            role = "admin" if u.pw_name in admins else "apps" if u.pw_name in apps else "user"
+            rows.append([u.pw_name, u.pw_gecos.split(",")[0], role, False])
+    rows.sort(key=lambda r: r[2] != "admin")
+    if rows and rows[0][2] == "admin":
+        rows[0][3] = True
+    return rows
+
+
+def login_from(full):
+    """«Алишер» → alisher: имя для входа из имени человека."""
+    first = (full.lower().split() or [""])[0]
+    return re.sub(r"^[^a-z]+|[^a-z0-9-]", "", "".join(LAT.get(c, c) for c in first))[:31]
+
+
+def main():
+    import gi
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gio, GLib, Gtk, Pango
+
+    win = Gtk.Window(title="Пользователи")
+    win.set_icon_name("system-users")
+    win.set_border_width(18)
+    win.set_default_size(640, 420)
+    win.set_position(Gtk.WindowPosition.CENTER)
+    win.connect("destroy", Gtk.main_quit)
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+    win.add(box)
+    head = Gtk.Label(xalign=0)
+    head.set_markup("<b>Пользователи</b>\nУ каждого свой рабочий стол и свои файлы. Изменения подтверждает администратор.")
+    box.pack_start(head, False, False, 0)
+    lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+    scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, shadow_type=Gtk.ShadowType.IN)
+    scroll.add(lst)
+    box.pack_start(scroll, True, True, 0)
+    msg = Gtk.Label(xalign=0)
+    msg.set_line_wrap(True)
+    msg.set_max_width_chars(70)
+    box.pack_start(msg, False, False, 0)
+    add = Gtk.Button(label="Добавить пользователя…", halign=Gtk.Align.START)
+    add.get_style_context().add_class("suggested-action")
+    box.pack_start(add, False, False, 0)
+
+    def paint(label, text, color):
+        label.set_markup(f"<span foreground='{color}'>{GLib.markup_escape_text(text)}</span>" if text else "")
+
+    def helper(args, good, stdin=None):
+        """pkexec в фоне: окно не замирает, пока система спрашивает пароль."""
+        box.set_sensitive(False)
+        paint(msg, "Жду подтверждения администратора…", "#6b6f88")
+
+        def finish(ok, text):
+            box.set_sensitive(True)
+            fill()
+            paint(msg, text, "#188038" if ok else "#d93025")
+
+        def done(p, res):
+            try:
+                _ok, _out, err = p.communicate_utf8_finish(res)
+            except GLib.Error as e:
+                return finish(False, str(e))
+            code = p.get_exit_status() if p.get_if_exited() else 1
+            if code == 0:
+                finish(True, good)
+            elif code in (126, 127):
+                finish(False, "Без пароля администратора ничего не менял.")
+            else:
+                finish(False, (err or "").strip() or "Не получилось.")
+        try:
+            p = Gio.Subprocess.new(["pkexec", HELPER] + args, Gio.SubprocessFlags.STDIN_PIPE
+                                   | Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE)
+        except GLib.Error as e:
+            return finish(False, str(e))
+        p.communicate_utf8_async((stdin or "") + "\n", None, done)
+
+    def form(title, info, ok_label, fields, check, combo=None):
+        """Окно с полями (подпись, секретное ли). Вернёт [значения…, роль] или None."""
+        d = Gtk.Dialog(title=title, transient_for=win, modal=True, resizable=False)
+        d.add_button("Отмена", Gtk.ResponseType.CANCEL)
+        d.add_button(ok_label, Gtk.ResponseType.OK).get_style_context().add_class("suggested-action")
+        d.set_default_response(Gtk.ResponseType.OK)
+        area = d.get_content_area()
+        area.set_spacing(10)
+        area.set_border_width(14)
+        text = Gtk.Label(label=info, xalign=0)
+        text.set_line_wrap(True)
+        text.set_max_width_chars(52)
+        area.pack_start(text, False, False, 0)
+        grid = Gtk.Grid(column_spacing=12, row_spacing=8)
+        area.pack_start(grid, False, False, 0)
+        entries, secret = [], []
+        for i, (label, hidden) in enumerate(fields):
+            grid.attach(Gtk.Label(label=label, xalign=0), 0, i, 1, 1)
+            e = Gtk.Entry(visibility=not hidden, width_chars=30, activates_default=True)
+            if hidden:
+                e.set_input_purpose(Gtk.InputPurpose.PASSWORD)
+                secret.append(e)
+            grid.attach(e, 1, i, 1, 1)
+            entries.append(e)
+        n = len(fields)
+        show = Gtk.CheckButton(label="Показать пароль")
+        show.connect("toggled", lambda b: [e.set_visibility(b.get_active()) for e in secret])
+        grid.attach(show, 1, n, 1, 1)
+        box_role = None
+        if combo:
+            box_role = Gtk.ComboBoxText()
+            for key, name in ROLES:
+                box_role.append(key, name)
+            box_role.set_active_id("user")
+            grid.attach(Gtk.Label(label="Роль", xalign=0), 0, n + 1, 1, 1)
+            grid.attach(box_role, 1, n + 1, 1, 1)
+            state = {"own": False, "busy": False}
+
+            def suggest(_e):
+                if not state["own"]:
+                    state["busy"] = True
+                    entries[1].set_text(login_from(entries[0].get_text()))
+                    state["busy"] = False
+
+            def typed(_e):
+                if not state["busy"]:
+                    state["own"] = True
+            entries[0].connect("changed", suggest)
+            entries[1].connect("changed", typed)
+        err = Gtk.Label(xalign=0)
+        err.set_line_wrap(True)
+        err.set_max_width_chars(52)
+        area.pack_start(err, False, False, 0)
+        d.show_all()
+        got = None
+        while d.run() == Gtk.ResponseType.OK:
+            values = [e.get_text() for e in entries]
+            bad = check(values)
+            if not bad:
+                got = values + ([box_role.get_active_id()] if box_role else [])
+                break
+            paint(err, bad, "#d93025")
+        d.destroy()
+        return got
+
+    def bad_password(login, p1, p2):
+        if len(p1) < 8:
+            return "Пароль — не меньше 8 символов."
+        if not all(" " <= c <= "~" for c in p1):
+            return "В пароле только латинские буквы, цифры и знаки."
+        if len(set(p1)) < 5 or login in p1.lower() or p1.isdigit():
+            return "Пароль слишком простой: нужны разные буквы, цифры и знаки, без имени пользователя."
+        return "Пароли не совпадают." if p1 != p2 else None
+
+    def on_add(_b):
+        def check(v):
+            if not re.fullmatch(r"[a-z][a-z0-9-]{1,30}", v[1]):
+                return "Имя для входа: от 2 латинских строчных букв, цифр и дефисов, первой буква."
+            return bad_password(v[1], v[2], v[3])
+        v = form("Новый пользователь", "Пароль можно задать временный: человек сменит его сам в «Настройки → Пароль».",
+                 "Создать", (("Имя", False), ("Имя для входа", False), ("Пароль", True), ("Пароль ещё раз", True)),
+                 check, True)
+        if v:
+            helper(["add", v[1], v[4], v[0].strip()], f"Готово: «{v[1]}» может входить.", v[2])
+
+    def on_password(_b, login):
+        v = form(f"Новый пароль: {login}", "Старый пароль не нужен. Сохранённые пароли Chrome этого пользователя могут "
+                 "попросить старый пароль «связки ключей».", "Сохранить", (("Новый пароль", True), ("Ещё раз", True)),
+                 lambda v: bad_password(login, v[0], v[1]))
+        if v:
+            helper(["password", login], f"Готово: у «{login}» новый пароль.", v[0])
+
+    def on_remove(_b, login):
+        d = Gtk.MessageDialog(transient_for=win, modal=True, message_type=Gtk.MessageType.WARNING,
+                              buttons=Gtk.ButtonsType.NONE, text=f"Удалить пользователя «{login}»?")
+        d.format_secondary_text("Войти он больше не сможет. Его файлы не пропадут: папка переедет в "
+                                "/var/backups/avix-users, её увидит только администратор.")
+        d.add_button("Отмена", Gtk.ResponseType.CANCEL)
+        d.add_button("Удалить", Gtk.ResponseType.OK).get_style_context().add_class("destructive-action")
+        yes = d.run() == Gtk.ResponseType.OK
+        d.destroy()
+        if yes:
+            helper(["remove", login], f"Пользователь «{login}» удалён, папка сохранена.")
+
+    def fill():
+        for c in lst.get_children():
+            c.destroy()
+        me = pwd.getpwuid(os.getuid()).pw_name
+        for login, full, role, first in people():
+            row = Gtk.ListBoxRow(activatable=False)
+            line = Gtk.Box(spacing=12, margin=10)
+            line.pack_start(Gtk.Image.new_from_icon_name("preferences-desktop-user", Gtk.IconSize.DND), False, False, 0)
+            text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            name = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END)
+            e = GLib.markup_escape_text
+            name.set_markup(f"<b>{e(full or login)}</b>" + (f"  {e(login)}" if full and full != login else "")
+                            + ("  · это вы" if login == me else ""))
+            about = Gtk.Label(label=ABOUT[role], xalign=0)
+            about.set_line_wrap(True)
+            about.set_max_width_chars(34)
+            about.get_style_context().add_class("dim-label")
+            text.pack_start(name, False, False, 0)
+            text.pack_start(about, False, False, 0)
+            line.pack_start(text, True, True, 0)
+            if role == "admin":
+                line.pack_end(Gtk.Label(label="Первый администратор" if first else "Администратор"), False, False, 0)
+            else:
+                side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, valign=Gtk.Align.CENTER)
+                combo = Gtk.ComboBoxText()
+                for key, title in ROLES:
+                    combo.append(key, title)
+                combo.set_active_id(role)
+                combo.connect("changed", lambda c, u: helper(
+                    ["role", u, c.get_active_id()], f"Готово: роль «{u}» изменена. Действует после его нового входа."), login)
+                buttons = Gtk.Box(spacing=6, homogeneous=True)
+                for title, call in (("Пароль…", on_password), ("Удалить…", on_remove)):
+                    b = Gtk.Button(label=title)
+                    b.connect("clicked", call, login)
+                    buttons.pack_start(b, True, True, 0)
+                side.pack_start(combo, False, False, 0)
+                side.pack_start(buttons, False, False, 0)
+                line.pack_end(side, False, False, 0)
+            row.add(line)
+            lst.add(row)
+        lst.show_all()
+
+    add.connect("clicked", on_add)
+    fill()
+    win.show_all()
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

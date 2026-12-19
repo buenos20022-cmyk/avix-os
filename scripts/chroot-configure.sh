@@ -127,6 +127,7 @@ update-alternatives --install "$T/default.plymouth" default.plymouth "$T/avix/av
 update-alternatives --set default.plymouth "$T/avix/avix.plymouth"
 
 echo "--- права на программы AVIX (файлы могли прийти без флага запуска)"
+groupadd -rf avix-apps          # «назначенный администратор»: ставит и удаляет программы (avix-apt --apps)
 chmod 755 /usr/local/bin/avix-* /usr/local/sbin/avix-* /usr/local/bin/xfdesktop-settings 2>/dev/null || true
 
 echo "--- меню и «Настройки»: свои окна AVIX вместо дублей и английских ярлыков пакетов"

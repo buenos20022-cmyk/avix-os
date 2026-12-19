@@ -1,7 +1,7 @@
 #!/bin/bash
 # Сборка наших пакетов AVIX под ARM (arm64, Ubuntu 24.04) в Docker — на сервере с процессором ARM (Oracle).
 # Те же скрипты, что для x86 (extras/*/build-*.sh), с заменой путей x86_64-linux-gnu → aarch64-linux-gnu.
-# Результат — arm64/out/<часть>. Запуск: bash arm64/build-arm64.sh [xrdp picom plank thunar camera]
+# Результат — arm64/out/<часть>. Запуск: bash arm64/build-arm64.sh [xrdp picom plank xfdesktop thunar camera]
 set -euo pipefail
 A="$(cd "$(dirname "$0")/.." && pwd)"
 [ "$(uname -m)" = aarch64 ] || { echo "нужен процессор ARM (aarch64)"; exit 1; }
@@ -17,7 +17,7 @@ run() {  # $1 часть, $2 команда; /src — копия extras/<час�
     $D run --rm -v "$S:/src" -v "$A/arm64/out:/o" $IMG chown -R "$(id -u):$(id -g)" /o /src
     rm -rf "$S"
 }
-PARTS="${*:-xrdp picom plank thunar camera}"
+PARTS="${*:-xrdp picom plank xfdesktop thunar camera}"
 for c in $PARTS; do
     log "$c"
     case $c in
@@ -30,6 +30,7 @@ for c in $PARTS; do
             && tar -C all -cJf xrdp-0.10.7-avix-arm64.tar.xz . && rm -rf xrdp xorgxrdp all && ls -la' ;;
     picom)  run picom 'bash /src/build-picom.sh && rm -rf /src/picom' ;;
     plank)  run plank 'bash /src/build-plank.sh' ;;
+    xfdesktop) run xfdesktop 'bash /src/build-xfdesktop.sh' ;;
     thunar) run thunar 'apt-get update -qq && apt-get install -y -qq gcc libc6-dev >/dev/null && bash /src/build-thunar.sh \
             && cp /src/overlay/usr/lib/avix/thunar-avix.so /out/ && bash /src/build-thunar-deb.sh' ;;
     camera) run camera 'apt-get update -qq && bash /src/build-camera.sh >/dev/null && cp /src/avix-camera /out/ && ls -la /out' ;;

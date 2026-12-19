@@ -1,0 +1,26 @@
+#!/bin/bash
+# Один раз для панели, настроенной до 19.12.2026: слева — «О системе», кнопка Whisker Menu становится невидимой.
+# Совсем убрать её нельзя: это она показывает меню «Приложения» из дока. У новых пользователей так сразу (xfce4-panel.xml).
+set -u
+MARK="$HOME/.config/avix/panel-about-v1"
+[ -e "$MARK" ] && exit 0
+q() { xfconf-query -c xfce4-panel "$@"; }
+[ "${1:-}" = --login ] && sleep 4
+ids=$(q -p /panels/panel-1/plugin-ids 2>/dev/null | grep -E '^[0-9]+$') || exit 0
+mkdir -p "$(dirname "$MARK")"
+w=""; max=0
+for i in $ids; do
+    case "$(q -p "/plugins/plugin-$i" 2>/dev/null)" in
+        whiskermenu) w=$i ;;
+        launcher) q -p "/plugins/plugin-$i/items" 2>/dev/null | grep -q avix-about && { touch "$MARK"; exit 0; } ;;
+    esac
+    [ "$i" -gt "$max" ] && max=$i
+done
+[ -n "$w" ] || { touch "$MARK"; exit 0; }      # меню с панели убрали сами — ничего не менять
+n=$((max + 1))
+q -n -p "/plugins/plugin-$n" -t string -s launcher
+q -n -a -p "/plugins/plugin-$n/items" -t string -s avix-about.desktop
+q -n -p "/plugins/plugin-$w/button-icon" -t string -s /usr/share/avix/panel/empty.png
+args=(); for i in $n $ids; do args+=(-t int -s "$i"); done
+q -n -a -p /panels/panel-1/plugin-ids "${args[@]}" && touch "$MARK"
+xfce4-panel -r >/dev/null 2>&1 &

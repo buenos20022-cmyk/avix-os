@@ -151,13 +151,16 @@ jobs:
             -extract /casper/filesystem.manifest "$tmp/manifest" 2>/dev/null
           if grep -q '@OS_NAME@' "$tmp/grub.cfg"; then echo 'grub.cfg not filled in'; exit 1; fi
           for p in casper calamares grub-efi-amd64 xfce4 bcmwl-kernel-source dosfstools cryptsetup \
-                   plank python3-gi gir1.2-gtk-3.0 xscreensaver papirus-icon-theme breeze-cursor-theme pulseaudio-utils; do
+                   plank python3-gi gir1.2-gtk-3.0 xscreensaver papirus-icon-theme breeze-cursor-theme pulseaudio-utils \
+                   chromium os-prober ffmpeg python3-tk; do
             grep -q "^$p " "$tmp/manifest" || { echo "Package missing in live system: $p"; exit 1; }
             echo "ok package $p"
           done
           # убраны по решению владельца и не должны вернуться зависимостями
           if grep -E '^(rustdesk|codex-mint|imex|libreoffice-[a-z]+) ' "$tmp/manifest"; then echo 'Removed package is back'; exit 1; fi
-          grep -qE '^plank .*avix2' "$tmp/manifest" || { echo 'plank is not the AVIX build'; exit 1; }
+          grep -qE '^plank .*avix6' "$tmp/manifest" || { echo 'plank is not the AVIX build'; exit 1; }
+          grep -qE '^xfdesktop4 .*avix1' "$tmp/manifest" || { echo 'xfdesktop is not the AVIX build'; exit 1; }
+          grep -qE '^thunar .*avix1' "$tmp/manifest" || { echo 'thunar is not the AVIX build'; exit 1; }
 
           echo '== Files in live system =='
           mkdir -p "$tmp/mnt"
@@ -166,7 +169,9 @@ jobs:
           sudo unsquashfs -ll "$sq" | awk '{print $1, $6}' > "$tmp/files"
           for f in usr/local/bin/picom usr/local/bin/avix-compositor usr/local/bin/avix-apps-menu \
                    usr/local/bin/avix-dock usr/local/libexec/avix-remote-gate etc/xrdp/reconnectwm.sh \
-                   usr/libexec/xrdp/xrdp-sesexec; do
+                   usr/libexec/xrdp/xrdp-sesexec etc/grub.d/31_avix_timeout \
+                   usr/local/bin/avix-password usr/local/bin/avix-users \
+                   usr/local/bin/avix-about usr/local/bin/avix-panel-about usr/local/bin/avix-desktop-shortcut usr/local/bin/video-compressor; do
             grep -qE "^-rwxr-xr-x squashfs-root/$f\$" "$tmp/files" || { echo "Missing or not executable: $f"; exit 1; }
             echo "ok $f"
           done

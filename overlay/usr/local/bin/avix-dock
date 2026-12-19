@@ -27,7 +27,7 @@ if [ ! -e "$MARK" ]; then
     grep -qw 'boot=casper' /proc/cmdline 2>/dev/null && add install avix-installer.desktop
     add apps      avix-apps.desktop
     add files     thunar.desktop org.xfce.thunar.desktop Thunar.desktop
-    add chrome    google-chrome.desktop avix-chrome.desktop
+    add chrome    google-chrome.desktop chromium.desktop avix-chrome.desktop
     add photos    org.xfce.ristretto.desktop ristretto.desktop
     add video     org.xfce.Parole.desktop org.xfce.parole.desktop parole.desktop
     add manager   avix-manager.desktop

@@ -1,0 +1,6 @@
+// AVIX: «назначенный администратор» (группа avix-apps) ставит и удаляет программы, подтверждая СВОИМ паролем.
+// Остальным это действие — только с паролем администратора. Что именно можно, проверяет avix-apt --apps.
+polkit.addRule(function(action, subject) {
+    if (action.id == "org.avix.apt-apps" && subject.isInGroup("avix-apps"))
+        return polkit.Result.AUTH_SELF_KEEP;
+});

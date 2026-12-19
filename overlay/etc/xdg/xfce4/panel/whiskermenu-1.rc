@@ -1,7 +1,7 @@
 button-title=AVIX
-button-icon=avix-logo
+button-icon=/usr/share/avix/panel/empty.png
 show-button-title=false
 show-button-icon=true
 launcher-show-name=true
 launcher-show-description=false
-favorites=google-chrome.desktop,avix-install-chrome.desktop,thunar.desktop,kitty.desktop,mousepad.desktop,xfce-settings-manager.desktop
+favorites=google-chrome.desktop,chromium.desktop,thunar.desktop,kitty.desktop,mousepad.desktop,xfce-settings-manager.desktop

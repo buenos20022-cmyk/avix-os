@@ -21,7 +21,7 @@ apt-get update -q
 dpkg -s snapd >/dev/null 2>&1 && [ -z "$(ls /var/lib/snapd/snaps/*.snap 2>/dev/null)" ] && { systemctl stop snapd.socket snapd.service || true; apt-get purge -y snapd; }
 install -m644 "$HERE/config/apt-preferences" /etc/apt/preferences.d/avix-no-snap
 SKIP=' linux-generic linux-headers-generic linux-firmware intel-microcode amd64-microcode casper initramfs-tools
- plymouth plymouth-theme-spinner plymouth-label grub-efi-amd64 grub-efi-amd64-bin grub-pc-bin efibootmgr
+ plymouth plymouth-theme-spinner plymouth-label grub-efi-amd64 grub-efi-amd64-bin grub-pc-bin efibootmgr os-prober
  network-manager network-manager-gnome wpasupplicant wireless-regdb iw dkms bcmwl-kernel-source mbpfan thermald
  bluez blueman lightdm lightdm-gtk-greeter calamares cryptsetup cryptsetup-initramfs gparted
  virtualbox-guest-utils virtualbox-guest-x11 '
@@ -33,7 +33,7 @@ done
 "${APT[@]}" $(grep -v '^\s*#' "$HERE/config/packages-optional.list") || true
 
 log "Dock, анимации, RDP"
-for c in picom plank thunar xrdp camera; do
+for c in picom plank xfdesktop thunar xrdp camera chromium video-compressor; do
     [ -d "$HERE/extras/$c/overlay" ] && tar -C "$HERE/extras/$c/overlay" -cf - . | tar -C / --no-same-owner --no-overwrite-dir --keep-directory-symlink -xf -
     if ls "$HERE/extras/$c"/*.deb >/dev/null 2>&1; then "${APT[@]}" --allow-change-held-packages "$HERE/extras/$c"/*.deb; fi
     bash "$HERE/extras/$c/install.sh"
@@ -41,12 +41,13 @@ done
 
 log "Файлы AVIX"
 tar -C "$HERE/overlay" -cf - --exclude=.DS_Store --exclude=./etc/casper.conf --exclude=./etc/calamares \
-    --exclude=./etc/default/grub.d --exclude=./etc/lightdm --exclude=./etc/modules-load.d \
+    --exclude=./etc/default/grub.d --exclude=./etc/grub.d --exclude=./etc/lightdm --exclude=./etc/modules-load.d \
     --exclude=./etc/systemd/system/mbpfan.service.d --exclude=./etc/X11/xorg.conf.d/30-avix-touchpad.conf \
     --exclude=./etc/xdg/autostart/avix-live-setup.desktop --exclude=./usr/local/bin/avix-live-setup \
     --exclude=./usr/share/applications/avix-installer.desktop --exclude=./usr/share/applications/avix-network.desktop \
     --exclude=./usr/share/plymouth . | tar -C / --no-same-owner --no-overwrite-dir --keep-directory-symlink -xf -
 install -d /etc/X11/xorg.conf.d
+install -D -m 644 "$HERE/config/packages.list" /usr/share/avix/base-packages   # состав AVIX: назначенный администратор его не удаляет
 
 log "Настройка (нужные разделы chroot-configure.sh)"
 CFG="$(mktemp)"

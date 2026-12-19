@@ -213,6 +213,7 @@ stage_extras() {
 stage_configure() {
     log "3/5 Настройка системы"
     cp -a "$HERE/overlay/." "$CHROOT/"
+    install -D -m 644 "$HERE/config/packages.list" "$CHROOT"/usr/share/avix/base-packages   # состав AVIX: назначенный администратор его не удаляет
     install -m755 "$HERE/scripts/chroot-configure.sh" "$CHROOT/tmp/chroot-configure.sh"
     mount_chroot
     in_chroot env OS_NAME="$OS_NAME" OS_ID="$OS_ID" OS_VERSION="$OS_VERSION" \

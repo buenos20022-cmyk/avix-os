@@ -3,20 +3,19 @@ title-text: ""
 desktop-image: "background.png"
 desktop-color: "#14183a"
 terminal-font: "AVIX Sans Regular 16"
-terminal-box: ""
 
 + boot_menu {
-    left = 28%
-    top = 44%
-    width = 44%
-    height = 38%
+    left = 14%
+    top = 42%
+    width = 72%
+    height = 43%
     item_font = "AVIX Sans Regular 22"
     selected_item_font = "AVIX Sans Bold 26"
     item_color = "#c9c3ee"
     selected_item_color = "#ffffff"
-    item_height = 48
+    item_height = 42
     item_padding = 18
-    item_spacing = 10
+    item_spacing = 6
     selected_item_pixmap_style = "select_*.png"
     scrollbar = false
 }

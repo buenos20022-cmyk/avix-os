@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Пользователи
+Name[en]=Users
+Comment=Учётные записи, роли, забытые пароли
+Comment[en]=Accounts, roles and password reset
+Exec=avix-users
+Icon=system-users
+Terminal=false
+Categories=Settings;X-XFCE-SettingsDialog;X-XFCE-SystemSettings;
+Keywords=пользователи;учётные записи;роль;администратор;пароль;users;accounts;
+StartupNotify=true

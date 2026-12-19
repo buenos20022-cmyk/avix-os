@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=AVIX: кнопка «О системе»
+Exec=avix-panel-about --login
+OnlyShowIn=XFCE;
+NoDisplay=true

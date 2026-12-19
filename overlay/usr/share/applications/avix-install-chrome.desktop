@@ -2,7 +2,7 @@
 Type=Application
 Name=Установить Google Chrome
 Comment=Необязательно: второй браузер с сайта Google (нужен интернет)
-Exec=/usr/local/bin/avix-chrome
+Exec=/usr/local/bin/avix-chrome --install
 Icon=web-browser
 Terminal=false
 Categories=Network;System;

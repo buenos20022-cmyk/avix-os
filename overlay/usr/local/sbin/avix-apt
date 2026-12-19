@@ -2,6 +2,9 @@
 # AVIX: программы Ubuntu из «Менеджера приложений» — установить, удалить, обновить все.
 # Запускается через pkexec (правило org.avix.apt: пароль администратора, на 5 минут запоминается).
 #   avix-apt install ПАКЕТ | remove ПАКЕТ | upgrade
+#   avix-apt --apps …  — для «назначенного администратора» (группа avix-apps, запуск через avix-apt-apps, свой пароль):
+#     только программы с ярлыком (каталог AppStream), без обновления системы; установка, которая что-то удаляет,
+#     и удаление программ из состава AVIX запрещены. Серверные пакеты и библиотеки сами по себе не ставятся.
 # Ход работы — строки apt (APT::Status-Fd): dlstatus:…:ПРОЦЕНТ:… (скачивание), pmstatus:ПАКЕТ:ПРОЦЕНТ:… (установка),
 # и свои: avix:stage:lists (обновляю список программ). Менеджер рисует по ним шкалу.
 # Скачанные пакеты (/var/cache/apt/archives) после любого исхода — установилось, не вышло, прервали — удаляются:
@@ -18,11 +21,12 @@ CORE='^(xfce4|xfwm4|xfdesktop4|xfconf|thunar|plank|libplank|lightdm|xrdp|xorgxrd
 # «I/O error», когда вывод идёт в трубу (у менеджера так всегда) — 17.12.2026 так падали Falkon и 2048.
 APT=(apt-get -y -q -o APT::Status-Fd=1 -o DPkg::Lock::Timeout=300
      -o Dpkg::Options::=--force-confold -o Dpkg::Options::=--force-confdef)
+APPS=; [ "${1:-}" = --apps ] && { APPS=1; shift; }
 op=${1:-}; pkg=${2:-}
 # весь вывод — ещё и в журнал: менеджер показывает только последнюю строку, а причину ошибки надо видеть
 LOG=/var/log/avix-apt.log
 exec > >(tee -a "$LOG") 2>&1
-echo "avix:log $(date '+%F %T') $op $pkg"
+echo "avix:log $(date '+%F %T') ${APPS:+apps uid=${PKEXEC_UID:-0} }$op $pkg"
 
 # apt с одним повтором: если dpkg упал на настройке (17.12.2026 при установке Falkon упал триггер bamfdaemon,
 # повторно настроился без ошибок), доделать настройку `dpkg --configure -a` и повторить ту же команду
@@ -40,6 +44,20 @@ check_name() {
     [[ "$pkg" =~ $OWN ]] && { say "$pkg — собственная сборка AVIX, её отсюда не меняют."; exit 2; }
     return 0
 }
+# --apps: программа ли это с ярлыком — по каталогу программ Ubuntu
+in_catalog() {
+    [ "$pkg" = chromium ] && return 0        # источник xtradeb, каталога у него нет (extras/chromium)
+    zcat /var/lib/app-info/yaml/*.yml.gz /var/lib/swcatalog/yaml/*.yml.gz 2>/dev/null | awk -v p="$pkg" '
+        /^---/ {t = q = 0} /^Type: desktop-application/ {t = 1} /^Package: / {q = ($2 == p)} t && q {f = 1} END {exit !f}'
+}
+has_launcher() {
+    local f
+    for f in $(dpkg -L "$pkg" 2>/dev/null | grep '^/usr/share/applications/.*\.desktop$'); do
+        grep -qi '^NoDisplay=true' "$f" || return 0
+    done
+    return 1
+}
+BASE=/usr/share/avix/base-packages           # состав AVIX (config/packages.list)
 lists() {   # список программ старше суток (или просят всегда) — обновить
     local t
     t=$(stat -c %Y /var/lib/apt/lists/*_InRelease 2>/dev/null | sort -n | tail -1)
@@ -54,23 +72,38 @@ install)
     check_name
     lists
     apt-cache show "$pkg" >/dev/null 2>&1 || { say "Пакета $pkg нет в Ubuntu."; exit 3; }
+    if [ -n "$APPS" ]; then
+        in_catalog || { say "$pkg — не программа из каталога. Такое ставит только первый администратор."; exit 5; }
+        sim=$(apt-get -s install "$pkg" 2>&1) || { say "Установить $pkg нельзя: $(echo "$sim" | grep -E '^E:' | tail -1)"; exit 4; }
+        bad=$(echo "$sim" | awk '/^Remv /{print $2}' | head -3 | tr '\n' ' ')
+        [ -z "$bad" ] || { say "Вместе с установкой $pkg удалились бы другие пакеты ($bad). Это может только первый администратор."; exit 5; }
+    fi
     echo "avix:stage:install"
     apt_run install "$pkg"
     ;;
 remove)
     check_name
     dpkg-query -W -f '${Status}' "$pkg" 2>/dev/null | grep -q ' installed$' || { say "$pkg не установлен."; exit 3; }
+    if [ -n "$APPS" ]; then
+        has_launcher || { say "$pkg — не программа, а часть системы. Её удаляет только первый администратор."; exit 5; }
+        [ -s "$BASE" ] || { say "Нет списка состава AVIX ($BASE) — не удаляю."; exit 5; }
+    fi
     sim=$(apt-get -s remove "$pkg" 2>&1)
     gone=$(echo "$sim" | awk '/^Remv /{print $2}')
     [ -n "$gone" ] || { say "Удалить $pkg нельзя: $(echo "$sim" | grep -E '^(E|W):' | tail -1)"; exit 4; }
     bad=$(echo "$gone" | grep -E "$CORE|$OWN" | head -3 | tr '\n' ' ')
     [ -z "$bad" ] || { say "Вместе с $pkg удалились бы части системы ($bad) — не удаляю."; exit 4; }
+    if [ -n "$APPS" ]; then
+        bad=$(echo "$gone" | grep -xF -f <(grep -v '^[[:space:]]*#' "$BASE" | tr -s ' \t' '\n' | grep .) | head -3 | tr '\n' ' ')
+        [ -z "$bad" ] || { say "Это входит в состав AVIX ($bad). Удаляет только первый администратор."; exit 5; }
+    fi
     n=$(echo "$gone" | wc -l)
     [ "$n" -le 15 ] || { say "Вместе с $pkg удалилось бы ещё $((n - 1)) пакетов — слишком много, не удаляю."; exit 4; }
     echo "avix:stage:remove"
     apt_run remove "$pkg"
     ;;
 upgrade)
+    [ -z "$APPS" ] || { say "Систему обновляет только первый администратор."; exit 5; }
     lists always
     echo "avix:stage:upgrade"
     apt_run --with-new-pkgs upgrade

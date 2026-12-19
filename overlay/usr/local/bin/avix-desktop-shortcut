@@ -1,0 +1,19 @@
+#!/bin/bash
+# Ярлык программы на рабочий стол: avix-desktop-shortcut ФАЙЛ.desktop (путь или file://…). Вызывает меню значка в доке.
+set -eu
+src="$1"
+case "$src" in file://*) src="$(python3 -I -c 'import sys,urllib.parse as u; print(u.unquote(u.urlparse(sys.argv[1]).path))' "$src")" ;; esac
+[ -f "$src" ] || exit 1
+dir="$(xdg-user-dir DESKTOP 2>/dev/null || true)"
+[ -n "$dir" ] && [ "$dir" != "$HOME/" ] && [ "$dir" != "$HOME" ] || dir="$HOME/Desktop"
+mkdir -p "$dir"
+t="$dir/$(basename "$src")"
+if [ -e "$t" ]; then
+    case "${LANG:-}" in ru*) m="Такой ярлык уже есть на рабочем столе" ;; *) m="This shortcut is already on the desktop" ;; esac
+    notify-send -i user-desktop "AVIX" "$m" 2>/dev/null || true
+    exit 0
+fi
+cp -L --no-preserve=all "$src" "$t"
+chmod 755 "$t"
+# доверенный ярлык: рабочий стол не спрашивает «Запустить всё равно?»
+gio set -t string "$t" metadata::xfce-exe-checksum "$(sha256sum "$t" | cut -d' ' -f1)" 2>/dev/null || true

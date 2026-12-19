@@ -1,0 +1,208 @@
+#!/usr/bin/env python3
+"""«О системе» AVIX OS: кнопка слева вверху на панели (вместо второго меню «Приложения», владелец 19.12.2026).
+
+Версия, процессор, память, диск и остальное; внизу — выход, перезагрузка, выключение.
+Перезагрузку и выключение разрешает polkit (50-avix-power.rules): на общем компьютере — только администратору."""
+import grp
+import os
+import platform
+import re
+import shutil
+import subprocess
+
+
+def read(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+def run(*cmd):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=4,
+                              env={**os.environ, "LC_ALL": "C.UTF-8"}).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def gb(n):
+    n /= 1024 ** 3
+    return f"{n:.0f} ГБ" if n >= 100 else f"{n:.1f} ГБ".replace(".", ",")
+
+
+def plural(n, one, few, many):
+    if n % 10 == 1 and n % 100 != 11:
+        return f"{n} {one}"
+    return f"{n} {few if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14 else many}"
+
+
+def release():
+    d = {}
+    for line in read("/etc/os-release").splitlines():
+        k, _, v = line.partition("=")
+        d[k] = v.strip().strip('"')
+    name = d.get("PRETTY_NAME", "AVIX OS")
+    if "AVIX" not in name:              # оболочка поставлена на обычную Ubuntu
+        return "AVIX OS", name
+    return name, "Ubuntu " + d.get("VERSION_ID", "")
+
+
+def cpu():
+    m = re.search(r"^Model name:\s*(.+)$", run("lscpu"), re.M)
+    name = re.sub(r"\((R|TM)\)|\bCPU\b|\bProcessor\b|@.*", "", m.group(1) if m else platform.machine())
+    return re.sub(r"\s+", " ", name).strip(), len(os.sched_getaffinity(0))
+
+
+def memory():
+    """(занято, всего): у контейнера всего — не больше его предела."""
+    m = {k: int(v) * 1024 for k, v in re.findall(r"^(\w+):\s+(\d+) kB", read("/proc/meminfo"), re.M)}
+    total, used = m.get("MemTotal", 0), m.get("MemTotal", 0) - m.get("MemAvailable", 0)
+    return used, total
+
+
+def graphics():
+    for line in run("lspci").splitlines():
+        m = re.search(r"(?:VGA compatible|3D|Display) controller: (.+?)(?: \(rev \w+\))?$", line)
+        if m:
+            return re.sub(r" Corporation| Co\., Ltd\.?|, Inc\.", "", m.group(1))
+    return "нет (удалённый рабочий стол)"
+
+
+def uptime():
+    s = int(float((read("/proc/uptime").split() or ["0"])[0]))
+    d, h, m = s // 86400, s % 86400 // 3600, s % 3600 // 60
+    parts = [plural(d, "день", "дня", "дней")] if d else []
+    parts += [plural(h, "час", "часа", "часов")] if h else []
+    return " ".join(parts + ([plural(m, "минута", "минуты", "минут")] if not d else []))
+
+
+def role():
+    def has(g):
+        try:
+            return grp.getgrnam(g).gr_gid in os.getgroups()
+        except KeyError:
+            return False
+    return "администратор" if has("sudo") else "назначенный администратор" if has("avix-apps") else "обычный пользователь"
+
+
+def facts():
+    """[(название, значение, доля занятого или None)]"""
+    _name, base = release()
+    c, n = cpu()
+    used, total = memory()
+    disk = shutil.disk_usage("/")
+    taken = disk.total - disk.free
+    return [("Основа", base, None),
+            ("Ядро Linux", platform.release(), None),
+            ("Компьютер", platform.node(), None),
+            ("Пользователь", f"{os.environ.get('USER') or os.getlogin()}, {role()}", None),
+            ("Процессор", f"{c}, {plural(n, 'ядро', 'ядра', 'ядер')}", None),
+            ("Память", f"занято {gb(used)} из {gb(total)}", used / total if total else 0),
+            ("Диск", f"занято {gb(taken)} из {gb(disk.total)}", taken / disk.total),
+            ("Графика", graphics(), None),
+            ("Работает", uptime(), None)]
+
+
+def allowed(what):
+    """Разрешено ли CanPowerOff / CanReboot без пароля администратора."""
+    out = run("busctl", "--system", "call", "org.freedesktop.login1", "/org/freedesktop/login1",
+              "org.freedesktop.login1.Manager", what)
+    return '"yes"' in out
+
+
+def main():
+    import gi
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gdk, GLib, Gtk, Pango
+    GLib.set_prgname("avix-about")
+    Gdk.set_program_class("Avix-about")
+    name, _base = release()
+
+    win = Gtk.Window(title="О системе", resizable=False, window_position=Gtk.WindowPosition.CENTER)
+    win.set_icon_name("avix-logo")
+    win.connect("destroy", Gtk.main_quit)
+    win.connect("key-press-event", lambda w, e: e.keyval == Gdk.KEY_Escape and (w.destroy() or True))
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, margin=22)
+    win.add(box)
+
+    head = Gtk.Box(spacing=16)
+    logo = Gtk.Image.new_from_icon_name("avix-logo", Gtk.IconSize.DIALOG)
+    logo.set_pixel_size(72)
+    head.pack_start(logo, False, False, 0)
+    title = Gtk.Label(xalign=0)
+    title.set_markup(f"<span size='xx-large' weight='bold'>{GLib.markup_escape_text(name)}</span>")
+    head.pack_start(title, False, False, 0)
+    box.pack_start(head, False, False, 0)
+
+    grid = Gtk.Grid(column_spacing=18, row_spacing=8)
+    box.pack_start(grid, False, False, 0)
+    live, row = {}, 0
+    for key, value, share in facts():
+        k = Gtk.Label(label=key, xalign=1, valign=Gtk.Align.START)
+        k.get_style_context().add_class("dim-label")
+        v = Gtk.Label(label=value, xalign=0, selectable=True, can_focus=False, wrap=True, max_width_chars=46,
+                      wrap_mode=Pango.WrapMode.WORD_CHAR)
+        grid.attach(k, 0, row, 1, 1)
+        grid.attach(v, 1, row, 1, 1)
+        row += 1
+        bar = None
+        if share is not None:
+            bar = Gtk.ProgressBar(fraction=min(1, share), hexpand=True)
+            grid.attach(bar, 1, row, 1, 1)
+            row += 1
+        live[key] = (v, bar)
+
+    def refresh():
+        for key, value, share in facts():
+            live[key][0].set_text(value)
+            if share is not None:
+                live[key][1].set_fraction(min(1, share))
+        return True
+    GLib.timeout_add_seconds(5, refresh)
+
+    def ask(text, button, option):
+        d = Gtk.MessageDialog(transient_for=win, modal=True, message_type=Gtk.MessageType.QUESTION, text=text,
+                              secondary_text="Несохранённая работа в открытых программах пропадёт.")
+        d.add_button("Отмена", Gtk.ResponseType.CANCEL)
+        d.add_button(button, Gtk.ResponseType.OK).get_style_context().add_class("destructive-action")
+        d.set_default_response(Gtk.ResponseType.CANCEL)
+        if d.run() == Gtk.ResponseType.OK:
+            subprocess.Popen(["xfce4-session-logout", option])
+        d.destroy()
+
+    def copy(b):
+        text = "\n".join([name] + [f"{k}: {v}" for k, v, _s in facts()])
+        Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(text, -1)
+        b.set_label("Скопировано")
+        GLib.timeout_add(1500, lambda: b.set_label("Копировать сведения") and False)
+    b = Gtk.Button(label="Копировать сведения", halign=Gtk.Align.START)
+    b.connect("clicked", copy)
+    box.pack_start(b, False, False, 0)
+    box.pack_start(Gtk.Separator(), False, False, 0)
+
+    row = Gtk.Box(spacing=10, homogeneous=True)
+    box.pack_start(row, False, False, 0)
+    blocked = False
+    for label, icon, question, option, check in (
+            ("Выйти", "system-log-out", "Выйти из системы?", "--logout", None),
+            ("Перезагрузить", "system-reboot", "Перезагрузить компьютер?", "--reboot", "CanReboot"),
+            ("Выключить", "system-shutdown", "Выключить компьютер?", "--halt", "CanPowerOff")):
+        b = Gtk.Button(label=label, image=Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.LARGE_TOOLBAR),
+                       always_show_image=True)
+        b.connect("clicked", lambda _b, q=question, l=label, o=option: ask(q, l, o))
+        if check and not allowed(check):
+            b.set_sensitive(False)
+            blocked = True
+        row.pack_start(b, True, True, 0)
+    if blocked:
+        n = Gtk.Label(label="Перезагрузить и выключить может только администратор.", xalign=0)
+        n.get_style_context().add_class("dim-label")
+        box.pack_start(n, False, False, 0)
+    win.show_all()
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()
