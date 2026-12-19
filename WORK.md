@@ -22,6 +22,7 @@
 
 | Кто | С какого времени (Минск) | Что | Файлы, службы | Ветка |
 |---|---|---|---|---|
+| insgames | 19.12.2026 | Общий источник звука «Микрофон + звук компьютера» для записи экрана в AVIX на Oracle, согласие владельца: «Сделать». PipeWire не перезапускается | служба пользователя `avix-mix-source`, `/usr/share/avix/pipewire` | `feat/mix-source` |
 | AVIX | 18.12.2026 | picom с `use-damage = true`: **проба владельца не прошла, «лесенка» вернулась. Ветку не вливать и не собирать, везде оставить `use-damage = false`** | `extras/picom/`, `overlay/etc/xdg/picom.conf`, `arm64/out/picom/` | `fix/picom-damage` |
 
 ## Ждёт
