@@ -22,6 +22,7 @@
 
 | Кто | С какого времени (Минск) | Что | Файлы, службы | Ветка |
 |---|---|---|---|---|
+| insgames | 19.12.2026 | Установить Video Compressor в AVIX на Oracle (просьба владельца). Службы, док и панель не перезапускаются | `extras/video-compressor` из `main`, без правок кода | — |
 | AVIX | 18.12.2026 | picom с `use-damage = true`: **проба владельца не прошла, «лесенка» вернулась. Ветку не вливать и не собирать, везде оставить `use-damage = false`** | `extras/picom/`, `overlay/etc/xdg/picom.conf`, `arm64/out/picom/` | `fix/picom-damage` |
 
 ## Ждёт
