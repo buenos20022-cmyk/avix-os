@@ -16,7 +16,7 @@
 # Выполняется внутри собираемой системы, пакет xrdp из Ubuntu уже стоит (пользователь xrdp, службы).
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
-SHA256=482e8622b4a16e5283f5cb86f51e22a5f0a7dd2fcfcd4a2d7f58d749f66188a1
+SHA256=0211b01834f9e879fe60743162c7caf71b603da31b99659d59fc0e69b53188ae
 getent passwd xrdp >/dev/null || { echo "нет пользователя xrdp: пакет xrdp не установлен"; exit 1; }
 echo "$SHA256  $HERE/xrdp-0.10.7-avix.tar.xz" | sha256sum -c -
 
