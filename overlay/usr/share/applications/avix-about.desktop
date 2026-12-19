@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=О системе
+Name[en]=About this system
+Comment=Версия AVIX OS, процессор, память, диск; выход и выключение
+Comment[en]=AVIX OS version, processor, memory, disk; log out and shut down
+Exec=avix-about
+Icon=avix-logo
+Terminal=false
+Categories=Settings;X-XFCE-SettingsDialog;X-XFCE-SystemSettings;
+Keywords=о системе;версия;память;процессор;диск;выключить;перезагрузить;выйти;about;system;
+StartupNotify=true

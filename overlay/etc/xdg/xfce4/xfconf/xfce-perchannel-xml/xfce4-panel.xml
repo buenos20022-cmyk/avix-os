@@ -11,6 +11,7 @@
       <property name="size" type="uint" value="30"/>
       <property name="icon-size" type="uint" value="16"/>
       <property name="plugin-ids" type="array">
+        <value type="int" value="10"/>
         <value type="int" value="1"/>
         <value type="int" value="2"/>
         <value type="int" value="4"/>
@@ -23,7 +24,15 @@
     </property>
   </property>
   <property name="plugins" type="empty">
-    <property name="plugin-1" type="string" value="whiskermenu"/>
+    <!-- слева — «О системе»; Whisker Menu невидим (пустой значок): его меню «Приложения» открывает док (владелец 19.12.2026) -->
+    <property name="plugin-10" type="string" value="launcher">
+      <property name="items" type="array">
+        <value type="string" value="avix-about.desktop"/>
+      </property>
+    </property>
+    <property name="plugin-1" type="string" value="whiskermenu">
+      <property name="button-icon" type="string" value="/usr/share/avix/panel/empty.png"/>
+    </property>
     <property name="plugin-2" type="string" value="separator">
       <property name="expand" type="bool" value="true"/>
       <property name="style" type="uint" value="0"/>

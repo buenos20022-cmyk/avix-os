@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Video Compressor
+Comment=Сжать видео и сохранить кадры в ZIP
+Comment[en]=Compress video and export frames to ZIP
+Exec=video-compressor %f
+Icon=video-compressor
+Terminal=false
+Categories=AudioVideo;Video;AudioVideoEditing;
+Keywords=видео;сжать;сжатие;уменьшить;кадры;раскадровка;video;compress;ffmpeg;
+MimeType=video/mp4;video/quicktime;video/x-matroska;
+StartupWMClass=Video-compressor
