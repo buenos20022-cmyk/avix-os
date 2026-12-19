@@ -61,6 +61,8 @@ install -m 755 "$OUT/picom/usr/bin/picom" /usr/local/bin/picom
 sed "s/^echo \"[0-9a-f]\{64\}  /echo \"$(sha256sum /usr/local/bin/picom | cut -d' ' -f1)  /" "$A/extras/picom/install.sh" | bash
 "${APT[@]}" --allow-change-held-packages "$OUT"/plank/*.deb
 bash "$A/extras/plank/install.sh"
+"${APT[@]}" --allow-change-held-packages "$OUT"/xfdesktop/*.deb
+bash "$A/extras/xfdesktop/install.sh"
 tar -C "$A/extras/thunar/overlay" -cf - . | tar -C / --no-same-owner --no-overwrite-dir --keep-directory-symlink -xf -
 install -m 644 "$OUT/thunar/thunar-avix.so" /usr/lib/avix/thunar-avix.so
 "${APT[@]}" --allow-change-held-packages "$OUT"/thunar/*.deb
