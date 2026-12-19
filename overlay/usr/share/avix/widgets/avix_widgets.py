@@ -402,7 +402,8 @@ def draw_digits(cr, theme, s, x, y, high, room):
         return False
     ratio = first.get_width() / 200
     count = len(s.replace(":", ""))
-    gap = 0.22                                          # ширина двоеточия в долях высоты
+    colon = files[":"] and picture(files[":"], 200)
+    gap = max(0.22, colon.get_width() / 200 if colon else 0)       # ширина двоеточия в долях высоты
     high = min(high, room / (count * ratio + gap))
     cell, left = high * ratio, x - high * (count * ratio + gap) / 2
     for c in s:
@@ -1313,7 +1314,7 @@ class Weather(Widget):
         d, right = self.data, self.W - 16
         name = weather_look(d["code"], d["day"])[1]
         side = 44 * min(self.ss, 1.6)
-        self.look(cr, d["code"], d["day"], 45, y[1] + 5, 46, 68, left=14)
+        self.look(cr, d["code"], d["day"], 45, y[1] + 5, 46, 60, left=14)
         text(cr, degrees(d["t"]), 86, y[1], 42, weight=300, room=right - side - 92, middle=True)
         for n, s in ((-1, f"{d['wind']:.0f} м/с"), (1, f"{d['hum']} %")):
             text(cr, s, right, y[1] + 3 + n * max(9, 7.5 * self.ss), 12, SOFT, "right", room=side, middle=True)
