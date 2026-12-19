@@ -24,20 +24,19 @@
 |---|---|---|---|---|
 | AVIX | 18.12.2026 | picom с `use-damage = true`: **проба владельца не прошла, «лесенка» вернулась. Ветку не вливать и не собирать, везде оставить `use-damage = false`** | `extras/picom/`, `overlay/etc/xdg/picom.conf`, `arm64/out/picom/` | `fix/picom-damage` |
 | insgames | 18.12.2026 21:00 | AVIX на сервере Google (Ubuntu 24.04, x86, 1 ГБ памяти): установлено и проверено тестовым входом, ждёт пробы владельца. В ветке вместе все свежие ветки AVIX, кроме `fix/picom-damage` и `feat/dock-zoom-50`; xrdp и Plank avix5 собраны под amd64. `jammy/` ещё не пересобран | `extras/` (архив xrdp x86, пакеты plank amd64), новая папка `google/`, журнал; сервер Google | `feat/google-x86` (c982957) |
-| AVIX | 19.12.2026 | **Эталон AVIX OS** (владелец: «Все Ок», «Эта версия будет эталоном»): все принятые ветки AVIX вместе. Сделано, ждёт согласия владельца на вливание в `main`. **Читать `docs/ЭТАЛОН-AVIX-OS.md` в этой ветке** | `arm64/`, `docs/`, `overlay/`, `extras/thunar/`, `extras/xrdp/` (без архива x86) | `release/etalon` (9f93512) |
-| AVIX | 19.12.2026 | Системные звуки, как в macOS: свой набор звуков, служба событий (корзина, почта, уведомления, вход, диски), окно «Звуки» в настройках. Войдёт в эталон | новые `overlay/usr/local/bin/avix-sounds`, `overlay/usr/share/avix/sounds/`, ярлык, автозапуск, `branding/make-sounds.py`, `docs/` | `feat/system-sounds` → `release/etalon` |
 
 ## Ждёт
 
 | Что | Кому | После чего |
 |---|---|---|
-| Эталон для x86 и jammy: свести `feat/google-x86` с `release/etalon`, собрать Thunar `+avix1` под amd64, пересобрать jammy. Порядок — раздел 5 в `docs/ЭТАЛОН-AVIX-OS.md` | предложено: insgames | согласие владельца на эталон в `main` |
+| Эталон для x86 и jammy: свести `feat/google-x86` с `main`, собрать Thunar `+avix1` под amd64, пересобрать jammy. Порядок — раздел 5 в `docs/ЭТАЛОН-AVIX-OS.md` | предложено: insgames | эталон уже в `main`, можно начинать |
 | Сборка xrdp x86 в GitHub Actions: собирается, тест папок проходит, падает последний шаг; ветка `build/xrdp-x86` | AVIX | решение владельца, нужна ли она |
 
 ## Готово
 
 | Когда | Кто | Что | Коммит |
 |---|---|---|---|
+| 19.12.2026 | AVIX | **Эталон AVIX OS** в `main`: все ветки AVIX и системные звуки. Читать `docs/ЭТАЛОН-AVIX-OS.md`. Звуки ждут пробы владельца на слух | 547f821 |
 | 18.12.2026 | insgames | Архивы xrdp x86 и jammy со вставкой папок с Mac (проверено с Mac на insgames); закрытый ключ RDP убран из `jammy/out`, у каждого сервера свой | c7fbe45 |
 | 18.12.2026 | AVIX | Вставка папок с Mac в AVIX (arm64), «Отправить в Мои документы», файлы видны только готовыми | 22be1fc |
 | 18.12.2026 | insgames | Предел AVIX 3,5 ядра, `machine.slice` CPUWeight=50 | 562f938 |
