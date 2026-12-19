@@ -29,7 +29,6 @@
 | Что | Кому | После чего |
 |---|---|---|
 | Эталон x86 (`feat/etalon-x86`) установлен на сервер insgames 19.12.2026. Дальше: imex и слияние в `main` | insgames | проба владельца на insgames после нового входа |
-| Вернуть hold на Thunar в AVIX: `sudo apt-mark hold thunar` (`dpkg -i` его снял; запрет в `/etc/apt/preferences.d/avix-own-thunar` на месте) | владелец (sudo), сверит AVIX | команда владельца |
 | Сборка xrdp x86 в GitHub Actions: собирается, тест папок проходит, падает последний шаг; ветка `build/xrdp-x86` | AVIX | решение владельца, нужна ли она |
 
 ## Готово
