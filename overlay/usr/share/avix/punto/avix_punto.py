@@ -6,26 +6,33 @@
 Как работает. Слово, пока его печатают, держится в предварительном вводе IBus без подчёркивания —
 на экране это обычный текст. Когда слово кончилось (пробел, Enter, Tab, знак, цифра), оно проверяется:
   1. словари LibreOffice (hunspell ru_RU, en_US): набранное — не слово, а то же в другой раскладке — слово;
-  2. если слова нет ни в одном словаре: в набранном есть пара букв, которой в его языке не бывает,
-     а в варианте такой пары нет (пары собраны из тех же словарей; так делал X Neural Switcher, «proto»);
+  2. если слова нет ни в одном словаре: насколько сочетания букв похожи на каждый из языков (тройки букв
+     из тех же словарей). Вариант должен быть заметно правдоподобнее набранного;
   3. иначе ничего не трогаем.
 Исправленное слово отдаётся программе целиком, без стирания Backspace-ами, и переключается раскладка.
-Backspace сразу после исправления возвращает как было, а слово запоминается в исключениях (как у Caramba).
+Одна буква («z ghbdtn») ждёт следующего слова: если оно исправлено, исправляется и она.
+Backspace сразу после исправления возвращает как было. В исключения слово попадает, только если его вернули
+дважды за сеанс и оставили: Backspace часто жмут, чтобы просто стереть пробел или всё слово.
 
 Настройки: ~/.config/avix/punto.json — {"enabled": true, "never": [...]}; переключатель в «Раскладка клавиатуры».
+По умолчанию выключен: вместе с Punto Switcher на компьютере, с которого подключаются по RDP, они мешают друг другу.
 Запуск: IBus сам по /usr/share/ibus/component/avix-punto.xml (--ibus); для проверки без перезапуска IBus —
 без аргументов: регистрирует себя в уже работающем ibus-daemon.
 Набранный текст никуда не пишется.
 """
 import ctypes
 import json
+import math
 import os
 import subprocess
 import sys
+from collections import Counter
 
 import gi
 gi.require_version("IBus", "1.0")
-from gi.repository import GLib, GObject, IBus
+from gi.repository import Gio, GLib, GObject, IBus
+
+import avix_layout
 
 NAME = "avix-punto"
 CONF = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "avix", "punto.json")
@@ -38,6 +45,9 @@ RU = "ёйцукенгшщзхъфывапролджэячсмитьбю." + "Ё
 TO_RU = dict(zip(EN, RU))
 TO_EN = dict(zip(RU, EN))
 WORD_PUNCT = set("[];',.`{}:\"<>~")      # в английской раскладке это русские буквы х ъ ж э б ю ё
+# знак сразу после исправленного слова набран той же чужой раскладкой: «ghbdtn/» — это «привет.»
+SIGN = {"ru": {"/": ".", "?": ",", "&": "?", "^": ":", "$": ";", "#": "№"},
+        "en": {".": "/", ",": "?", "?": "&", ":": "^", ";": "$", "№": "#"}}
 
 
 def is_cyr(c):
@@ -91,99 +101,177 @@ class Speller:
             return False
 
 
-class Pairs:
-    """Пары букв, которые встречаются в словах языка. Чего нет — «невозможное сочетание» (proto у xneur)."""
+class Model:
+    """Правдоподобие слова: средний логарифм вероятности буквы после двух предыдущих, по словам из словаря языка."""
+    VERSION = 1
 
     def __init__(self):
-        self.seen = {}
-        path = os.path.join(CACHE, "pairs.json")
+        self.n = {}
+        path = os.path.join(CACHE, "trigrams.json")
         try:
             with open(path, encoding="utf-8") as f:
-                self.seen = {k: set(v) for k, v in json.load(f).items()}
-            return
-        except (OSError, ValueError):
+                d = json.load(f)
+            if d.get("version") == self.VERSION and set(d["n"]) == set(DICTS):
+                self.n = d["n"]
+        except (OSError, ValueError, KeyError, AttributeError, TypeError):
             pass
-        for lang, base in DICTS.items():
-            letters = is_cyr if lang == "ru" else is_lat
-            seen = set()
+        if not self.n:
+            for lang, base in DICTS.items():
+                self._build(lang, base)
             try:
-                enc = "UTF-8"
-                with open(base + ".aff", "rb") as f:
-                    for line in f:
-                        if line.startswith(b"SET "):
-                            enc = line.split()[1].decode()
-                            break
-                with open(base + ".dic", encoding=enc, errors="ignore") as f:
-                    next(f, None)
-                    for line in f:
-                        w = line.split("/", 1)[0].split()[0].lower() if line.strip() else ""
-                        if len(w) < 2 or not all(letters(c) for c in w):
-                            continue
-                        for a, b in zip(w, w[1:]):
-                            seen.add(a + b)
+                os.makedirs(CACHE, exist_ok=True)
+                with open(path + ".tmp", "w", encoding="utf-8") as f:
+                    json.dump({"version": self.VERSION, "n": self.n}, f, ensure_ascii=False)
+                os.replace(path + ".tmp", path)
             except OSError:
-                continue
-            if seen:
-                self.seen[lang] = seen
-        try:
-            os.makedirs(CACHE, exist_ok=True)
-            with open(path, "w", encoding="utf-8") as f:
-                json.dump({k: sorted(v) for k, v in self.seen.items()}, f)
-        except OSError:
-            pass
+                pass
 
-    def bad(self, lang, word):
-        seen = self.seen.get(lang)
-        if not seen:
-            return False
-        w = word.lower()
-        return any((a + b) not in seen for a, b in zip(w, w[1:]))
+    def _build(self, lang, base):
+        letters = is_cyr if lang == "ru" else is_lat
+        three = Counter()
+        try:
+            enc = "UTF-8"
+            with open(base + ".aff", "rb") as f:
+                for line in f:
+                    if line.startswith(b"SET "):
+                        enc = line.split()[1].decode()
+                        break
+            with open(base + ".dic", encoding=enc, errors="ignore") as f:
+                next(f, None)
+                for line in f:
+                    w = line.split("/", 1)[0].strip().lower()
+                    if len(w) > 1 and all(letters(c) for c in w):
+                        w = "^^" + w
+                        three.update(w[i - 2:i + 1] for i in range(2, len(w)))
+        except (OSError, LookupError):
+            return
+        two = Counter()
+        for k, v in three.items():
+            two[k[:2]] += v
+        self.n[lang] = {**three, **two}
+
+    def score(self, lang, word):
+        n = self.n.get(lang)
+        if not n:
+            return None
+        w = "^^" + word.lower()
+        return sum(math.log((n.get(w[i - 2:i + 1], 0) + 0.05) / (n.get(w[i - 2:i], 0) + 1.65))
+                   for i in range(2, len(w))) / (len(w) - 2)
 
 
 class Brain:
+    # короткие слова: в словарях слишком много случайных двухбуквенных, поэтому — только эти
+    SHORT = {"ru": set("да не он мы вы ты на по за из от до то же ли бы во со ко уж их её ее но ну я им ей ум юг ок эй ах ох".split()),
+             "en": set("is it in on at to of we he me my no so do go up an as be by if or us am oh ok hi js ai pc tv".split())}
+    LETTER = {"ru": set("явискуоа"), "en": set("ai")}
+    # самые частые слова: побеждают, если набранное случайно тоже есть в словаре («ult» — где, «vs» — мы, «еру» — the)
+    TOP = {"ru": set("где мы ну им их её ее это эта эти эту всё все ещё еще как что кто так там тут вот был была было были быть "
+                     "если или для без под над при про раз уже меня тебя тебе мне его ему нам вам нас вас они она оно "
+                     "надо нет есть чем тем том той тот их".split()),
+           "en": set("the and for you are not but all can was has had his her how who why new now one two get set put run use "
+                     "yes out our its in is it on to of".split())}
+    # слова, которых нет в словарях, а пишут их каждый день
+    EXTRA = {"ru": set("скриншот скрин инет прога сервак ютуб бот боты спс пжл щас ща норм гит комп докер телега чат авикс пунто "
+                       "оракл убунту линукс клод виджет док".split()),
+             "en": set("github gitlab git npm sudo api http https url css html js json xml ssh wget curl punto avix xrdp rdp picom "
+                       "plank oracle ubuntu linux docker claude xfce bash chmod chown mkdir grep kubectl nginx systemctl "
+                       "cd ls rm mv cp apt pip usr etc tmp dev lib src bin png jpg svg pdf zip tar ip vpn dns gtk sql cpu gpu ram ssd".split())}
+    MARGIN, FLOOR = 1.1, -3.2        # насколько вариант правдоподобнее и насколько он сам похож на слово
+
     def __init__(self):
         self.spell = Speller()
-        self.pairs = Pairs()
+        self.model = Model()
+
+    def known(self, lang, word):
+        """Слово есть в словаре. Имена и названия там с большой буквы, а пишут их и строчными: «linux», «москва»."""
+        if word.lower() in self.EXTRA[lang] or word.lower() in self.TOP[lang]:
+            return True
+        return self.spell.ok(lang, word) or (len(word) >= 4 and word.islower()
+                                             and self.spell.ok(lang, word.capitalize()))
+
+    @staticmethod
+    def side(word):
+        """(язык набранного, язык варианта, таблица) или None — смесь букв, цифры, другие знаки."""
+        if not any(ch.isalpha() for ch in word):
+            return ("en", "ru", TO_RU) if word and all(ch in WORD_PUNCT for ch in word) else None
+        if all(is_lat(ch) or ch in WORD_PUNCT for ch in word):
+            return "en", "ru", TO_RU
+        if all(is_cyr(ch) for ch in word):
+            return "ru", "en", TO_EN
+        return None
+
+    @staticmethod
+    def natural(word, c):
+        """Знаки вокруг слова стоят, как в обычном тексте. «to`», «[kt,», «;er» — не так: это «ещё», «хлеб», «жук»."""
+        i = word.find(c)
+        return len(c) > 1 and word[:i] in ("", '"', "'") and not word[i + len(c):].strip(",.;:'\"")
 
     def decide(self, word, never):
-        """Вернуть исправленное слово или None.
-        Точка или запятая в конце, набранные на «ю»/«б»: сначала пробуем слово без них, знак оставляем как есть
-        («ntcn.» → «тест.», а не «тестю»)."""
-        tail = len(word)
-        while tail > 0 and word[tail - 1] in ".,;:":
-            tail -= 1
-        if 0 < tail < len(word):
-            head = self._decide(word[:tail], never)
-            if head:
-                return head + word[tail:]
-        return self._decide(word, never)
-
-    SHORT = {"ru": set("да не он мы вы ты на по за из от до то же ли бы во со ко уж их её ее но ну я".split()),
-             "en": set("is it in on at to of we he me my no so do go up an as be by if or us am oh ok hi".split())}
-
-    def _decide(self, word, never):
+        """Вернуть исправленное слово или None."""
+        s = self.side(word)
         c = core(word)
-        if len(c) < 2 or any(ch.isdigit() for ch in word) or word.lower() in never or c.lower() in never:
+        if not s or len(word) < 2 or word.lower() in never or c.lower() in never:
             return None
-        if all(is_lat(ch) or ch in WORD_PUNCT for ch in word):
-            src, dst, table = "en", "ru", TO_RU
-        elif all(is_cyr(ch) or not ch.isalpha() for ch in word):
-            src, dst, table = "ru", "en", TO_EN
-        else:
-            return None                                  # смесь букв — не трогаем
-        alt = "".join(table.get(ch, ch) for ch in word)
-        ca = core(alt)
-        if len(ca) < 2 or ca.upper() == ca and len(ca) <= 4 and c.upper() == c:
+        src, dst, table = s
+        if self.natural(word, c) and self.known(src, c) and c.lower() in self.TOP[src] | self.SHORT[src]:
+            return None
+        full = "".join(table.get(ch, ch) for ch in word)
+        if c and c.isupper() and len(full) <= 4 and full.isupper():
             return None                                  # сокращения капсом не трогаем
-        if self.spell.ok(src, c):
+        return self.to_ru(word, c, full) if dst == "ru" else self.to_en(word, full)
+
+    def to_ru(self, word, c, full):
+        """Знаки [ ] ; ' , . ` в английской раскладке — русские буквы, и по краям слова тоже: «'nj» — это, «[kt,» — хлеб.
+        Точка и запятая в конце могут быть и знаком («ntcn.» — «тест.», а не «тестю»): сначала пробуем слово без них,
+        кроме «-аю», «-ью» и подобных («hf,jnf.» — «работаю»). Прочие знаки по краям отбрасываем в последнюю очередь."""
+        i = len(word) - len(word.lstrip("".join(WORD_PUNCT)))
+        j = len(word.rstrip("".join(WORD_PUNCT)))
+        k = len(word.rstrip(",."))
+        verb = full.lower() in self.EXTRA["ru"] | self.TOP["ru"] or len(full) > 3 and full[-1] in "юЮ" and full[-2].lower() in "аеиоуюяь"
+        cuts = [(0, len(word)), (0, k)] if verb else [(0, k), (0, len(word))]
+        cuts += [(0, n) for n in range(len(word) - 1, j - 1, -1)] + [(i, k), (i, len(word)), (i, j)]
+        cuts = [(a, b) for a, b in dict.fromkeys(cuts) if b - a >= 2]
+        latin = self.natural(word, c) and self.known("en", c)       # настоящее английское слово
+        for a, b in cuts:
+            w = full[a:b]
+            if not w.isalpha():
+                continue
+            low = w.lower()
+            if low in self.TOP["ru"] or (not latin and (low in self.SHORT["ru"] if len(w) == 2 else self.known("ru", w))):
+                return word[:a] + w + word[b:]
+        if latin or len(c) < 4:
             return None
-        if len(c) == 2:                                  # двухбуквенные — только частые слова (в коде и командах много таких)
-            return alt if ca.lower() in self.SHORT[dst] and c.lower() not in self.SHORT[src] else None
-        if self.spell.ok(dst, ca):
-            return alt
-        if len(c) >= 4 and self.pairs.bad(src, c) and not self.pairs.bad(dst, ca):
-            return alt
+        for a, b in ((0, k), (0, len(word))):            # слова нет в словарях — по сочетаниям букв
+            w = full[a:b]
+            if w.isalpha() and self.likely("en", c, "ru", w):
+                return word[:a] + w + word[b:]
         return None
+
+    def to_en(self, word, full):
+        ca = core(full)
+        head = full.startswith(ca) if ca else False      # английское слово со знака не начинают: «ютуб» — не «.ne,»
+        if len(ca) < 2 or not head:
+            return None
+        low = ca.lower()
+        if low in self.TOP["en"]:
+            return full
+        if self.known("ru", word):
+            return None
+        if low in self.SHORT["en"] if len(ca) == 2 else self.known("en", ca):
+            return full
+        return full if len(ca) >= 4 and ca == full and self.likely("ru", word, "en", ca) else None
+
+    def likely(self, src, word, dst, alt):
+        a, b = self.model.score(src, word), self.model.score(dst, alt)
+        return a is not None and b is not None and b > self.FLOOR and b - a > self.MARGIN
+
+    def letter(self, ch):
+        """Одиночная буква, которая словом бывает только в другой раскладке: «z» — я, «ш» — i."""
+        s = self.side(ch)
+        if not s or len(ch) != 1:
+            return None
+        alt = s[2].get(ch, ch)
+        return alt if alt.lower() in self.LETTER[s[1]] and ch.lower() not in self.LETTER[s[0]] else None
 
 
 class Xkb:
@@ -230,15 +318,18 @@ XKB = None
 class Conf:
     def __init__(self):
         self.mtime = None
-        self.enabled = True
+        self.enabled = False            # пока пользователь не включит сам
         self.never = set()
+        self.old = False
         self.load()
+        if self.old:
+            self.clean()
 
     def load(self):
         try:
             m = os.stat(CONF).st_mtime
         except OSError:
-            self.mtime, self.enabled, self.never = None, True, set()
+            self.mtime, self.enabled, self.never = None, False, set()
             return
         if m == self.mtime:
             return
@@ -246,12 +337,25 @@ class Conf:
         try:
             with open(CONF, encoding="utf-8") as f:
                 d = json.load(f)
-            self.enabled = bool(d.get("enabled", True))
-            self.never = {str(w).lower() for w in d.get("never", [])}
+            self.enabled = bool(d.get("enabled", False))
+            self.never = {str(w).lower() for w in d.get("never") or []}
+            self.old = not d.get("never_clean")
         except (OSError, ValueError, AttributeError):
             pass
 
+    def clean(self):
+        """Один раз: прежние версии заносили слово в исключения от случайного Backspace («yt» — не, «lkz» — для).
+        Убираем те, что уверенно исправляются; убранное остаётся в «never_old», вернуть можно руками."""
+        bad = {w for w in self.never if BRAIN.decide(w, set())}
+        try:
+            self.save(drop=bad)
+        except OSError:
+            pass
+
     def add_never(self, word):
+        self.save(word=word)
+
+    def save(self, enabled=None, word=None, drop=None):
         try:
             with open(CONF, encoding="utf-8") as f:
                 d = json.load(f)
@@ -260,10 +364,16 @@ class Conf:
         if not isinstance(d, dict):
             d = {}
         lst = d.get("never") or []
-        if word.lower() not in [str(x).lower() for x in lst]:
+        if word and word.lower() not in [str(x).lower() for x in lst]:
             lst.append(word.lower())
+        if drop is not None:
+            d["never_old"] = [x for x in lst if str(x).lower() in drop]
+            lst = [x for x in lst if str(x).lower() not in drop]
+            d["never_clean"] = True
         d["never"] = lst
-        d.setdefault("enabled", True)
+        d.setdefault("enabled", self.enabled)
+        if enabled is not None:
+            d["enabled"] = enabled
         os.makedirs(os.path.dirname(CONF), exist_ok=True)
         tmp = CONF + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
@@ -275,43 +385,62 @@ class Conf:
 CONFIG = None
 M = IBus.ModifierType
 BOUNDARY_UNDO = {IBus.KEY_space}
+MODIFIERS = {IBus.KEY_Shift_L, IBus.KEY_Shift_R, IBus.KEY_Caps_Lock, IBus.KEY_ISO_Level3_Shift, IBus.KEY_ISO_Next_Group,
+             IBus.KEY_ISO_Prev_Group, IBus.KEY_Num_Lock}
 
 
 class Engine(IBus.Engine):
     __gtype_name__ = "AvixPuntoEngine"
+    undone = set()            # слова, которые уже возвращали в этом сеансе; общий для всех окон, на диск не пишется
 
     def __init__(self):
         super().__init__()
         self.buf = ""
         self.caps = 0
-        self.last = None          # (исходное, исправленное, граница, язык исходного) — для отмены Backspace-ом
+        self.held = ""            # «z » — одиночная буква с пробелом ждёт следующего слова
+        self.last = None          # (исходное, исправленное, граница) — для отмены Backspace-ом
+        self.back = None          # слово, только что возвращённое Backspace-ом
 
     # ---------- предварительный ввод
     def _show(self):
-        if not self.buf:
+        s = self.held + self.buf
+        if not s:
             self.hide_preedit_text()
             return
-        t = IBus.Text.new_from_string(self.buf)
+        t = IBus.Text.new_from_string(s)
         attrs = IBus.AttrList()
-        attrs.append(IBus.Attribute.new(IBus.AttrType.UNDERLINE, IBus.AttrUnderline.NONE, 0, len(self.buf)))
+        attrs.append(IBus.Attribute.new(IBus.AttrType.UNDERLINE, IBus.AttrUnderline.NONE, 0, len(s)))
         t.set_attributes(attrs)
-        self.update_preedit_text_with_mode(t, len(self.buf), True, IBus.PreeditFocusMode.COMMIT)
+        self.update_preedit_text_with_mode(t, len(s), True, IBus.PreeditFocusMode.COMMIT)
 
-    def _flush(self, fix=False):
-        """Отдать слово программе. fix=True — сначала проверить раскладку."""
+    def _flush(self, fix=False, sign=""):
+        """Отдать слово программе. fix=True — сначала проверить раскладку.
+        Вернуть (исходное, исправленное, язык, знак) или None; знак уже отдан вместе со словом."""
         word, self.buf = self.buf, ""
-        if not word:
+        held, self.held = self.held, ""
+        if not word and not held:
             return None
-        out = None
-        if fix:
+        out = lang = None
+        if fix and word:
             CONFIG.load()
             if CONFIG.enabled:
                 out = BRAIN.decide(word, CONFIG.never)
         self.hide_preedit_text()
-        self.commit_text(IBus.Text.new_from_string(out or word))
-        if out:
-            XKB.switch("ru" if any(is_cyr(c) for c in out) else "en")
-        return (word, out) if out else None
+        if not out:
+            self.commit_text(IBus.Text.new_from_string(held + word))
+            return None
+        lang = "ru" if any(is_cyr(c) for c in out) else "en"
+        fixed = out
+        if held:
+            one = BRAIN.letter(held[0])
+            if one and is_cyr(one) == (lang == "ru"):
+                fixed = one + held[1:] + out
+            else:
+                fixed = held + out
+        mark = SIGN[lang].get(sign, "")
+        self.commit_text(IBus.Text.new_from_string(fixed + mark))
+        XKB.switch(lang)
+        return held + word, fixed, word, mark
 
     # ---------- клавиши
     def do_process_key_event(self, keyval, keycode, state):
@@ -319,10 +448,13 @@ class Engine(IBus.Engine):
             return False
         CONFIG.load()
         if not CONFIG.enabled or not (self.caps & IBus.Capabilite.PREEDIT_TEXT):
-            if self.buf:
+            if self.buf or self.held:
                 self._flush()
             return False
+        if keyval in MODIFIERS:
+            return False                      # Shift перед большой буквой или знаком слова не кончает
         last, self.last = self.last, None
+        back, self.back = self.back, None
         if state & (M.CONTROL_MASK | M.MOD1_MASK | M.SUPER_MASK | M.MOD4_MASK | M.HYPER_MASK | M.META_MASK):
             self._flush()
             return False
@@ -331,10 +463,16 @@ class Engine(IBus.Engine):
                 self.buf = self.buf[:-1]
                 self._show()
                 return True
+            if self.held:
+                self.buf, self.held = self.held[0], ""
+                self._show()
+                return True
             if last:
                 self._undo(last)
                 return True
             return False
+        if back:
+            self._learn(back)                 # вернули и пишут дальше — исправление было не нужно
         ch = IBus.keyval_to_unicode(keyval)
         if ch and (ch.isalpha() or (ch in WORD_PUNCT and self.buf)) and not ch.isdigit():
             self.buf += ch
@@ -344,14 +482,19 @@ class Engine(IBus.Engine):
             self.buf = ch                     # «,» в начале слова — тоже может быть «б»
             self._show()
             return True
-        # граница слова: пробел, Enter, Tab, знаки, цифры, стрелки и прочее
-        done = self._flush(fix=bool(ch) or keyval in (IBus.KEY_Return, IBus.KEY_KP_Enter, IBus.KEY_Tab))
+        if keyval == IBus.KEY_space and not self.held and BRAIN.letter(self.buf):
+            self.held, self.buf = self.buf + " ", ""
+            self._show()
+            return True
+        # граница слова: пробел, Enter, Tab, знаки, цифры, стрелки и прочее. «@» — почта, имя перед ней не трогаем
+        fix = (bool(ch) and ch != "@") or keyval in (IBus.KEY_Return, IBus.KEY_KP_Enter, IBus.KEY_Tab)
+        done = self._flush(fix=fix, sign=ch or "")
         if done and keyval in BOUNDARY_UNDO:
-            self.last = (done[0], done[1], ch, None)
-        return False
+            self.last = (done[0], done[1], ch, done[2])
+        return bool(done and done[3])         # знак уже отдан исправленным
 
     def _undo(self, last):
-        orig, fixed, boundary, _ = last
+        orig, fixed, boundary, word = last
         n = len(fixed) + len(boundary or "")
         if self.caps & IBus.Capabilite.SURROUNDING_TEXT:
             self.delete_surrounding_text(-n, n)
@@ -362,8 +505,14 @@ class Engine(IBus.Engine):
                 self.forward_key_event(IBus.KEY_BackSpace, 14, M.RELEASE_MASK)
             GLib.timeout_add(80, lambda: (self.commit_text(IBus.Text.new_from_string(orig + (boundary or ""))), False)[1])
         XKB.switch("ru" if any(is_cyr(c) for c in orig) else "en")
+        self.back = word.lower()
+
+    def _learn(self, word):
+        if word not in self.undone:
+            self.undone.add(word)
+            return
         try:
-            CONFIG.add_never(core(orig) or orig)
+            CONFIG.add_never(word)
         except OSError:
             pass
 
@@ -371,17 +520,147 @@ class Engine(IBus.Engine):
         self.caps = caps
 
     def do_focus_out(self):
-        self.buf = ""            # предварительный ввод программа сама оставит (режим COMMIT)
-        self.last = None
+        self.buf = self.held = ""      # предварительный ввод программа сама оставит (режим COMMIT)
+        self.last = self.back = None
 
     def do_reset(self):
-        if self.buf:
+        if self.buf or self.held:
             self._flush()
-        self.last = None
+        self.last = self.back = None
 
     def do_disable(self):
-        if self.buf:
+        if self.buf or self.held:
             self._flush()
+
+
+class Tray:
+    """Значок в верхней панели (StatusNotifierItem): текущий язык, RU или EN. Клавиша — Punto включён, просто буквы — выключен.
+    Щелчок переключает язык, правый щелчок — меню (com.canonical.dbusmenu): Punto и настройки.
+    Рисует его панель, отдельного процесса и GTK здесь не нужно."""
+    XML = """<node><interface name="org.kde.StatusNotifierItem">
+      <property name="Category" type="s" access="read"/><property name="Id" type="s" access="read"/>
+      <property name="Title" type="s" access="read"/><property name="Status" type="s" access="read"/>
+      <property name="IconName" type="s" access="read"/><property name="IconThemePath" type="s" access="read"/>
+      <property name="ToolTip" type="(sa(iiay)ss)" access="read"/><property name="ItemIsMenu" type="b" access="read"/>
+      <property name="Menu" type="o" access="read"/>
+      <method name="Activate"><arg type="i" direction="in"/><arg type="i" direction="in"/></method>
+      <method name="SecondaryActivate"><arg type="i" direction="in"/><arg type="i" direction="in"/></method>
+      <signal name="NewIcon"/><signal name="NewToolTip"/>
+    </interface><interface name="com.canonical.dbusmenu">
+      <property name="Version" type="u" access="read"/><property name="Status" type="s" access="read"/>
+      <property name="TextDirection" type="s" access="read"/><property name="IconThemePath" type="as" access="read"/>
+      <method name="GetLayout"><arg type="i" direction="in"/><arg type="i" direction="in"/><arg type="as" direction="in"/>
+        <arg type="u" direction="out"/><arg type="(ia{sv}av)" direction="out"/></method>
+      <method name="GetGroupProperties"><arg type="ai" direction="in"/><arg type="as" direction="in"/>
+        <arg type="a(ia{sv})" direction="out"/></method>
+      <method name="GetProperty"><arg type="i" direction="in"/><arg type="s" direction="in"/>
+        <arg type="v" direction="out"/></method>
+      <method name="Event"><arg type="i" direction="in"/><arg type="s" direction="in"/><arg type="v" direction="in"/>
+        <arg type="u" direction="in"/></method>
+      <method name="EventGroup"><arg type="a(isvu)" direction="in"/><arg type="ai" direction="out"/></method>
+      <method name="AboutToShow"><arg type="i" direction="in"/><arg type="b" direction="out"/></method>
+      <method name="AboutToShowGroup"><arg type="ai" direction="in"/><arg type="ai" direction="out"/>
+        <arg type="ai" direction="out"/></method>
+      <signal name="LayoutUpdated"><arg type="u"/><arg type="i"/></signal>
+    </interface></node>"""
+    MENU = "/StatusNotifierItem/Menu"
+    WATCHER = "org.kde.StatusNotifierWatcher"
+
+    def __init__(self):
+        self.layout = avix_layout.Layout(self.redraw)
+        try:
+            self.bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+            item, menu = Gio.DBusNodeInfo.new_for_xml(self.XML).interfaces
+            self.bus.register_object("/StatusNotifierItem", item, self.call, self.prop, None)
+            self.bus.register_object(self.MENU, menu, self.menu_call, self.menu_prop, None)
+            self.revision = 1
+        except GLib.Error as e:
+            print("avix-punto: значка не будет:", e.message, file=sys.stderr)
+            self.bus = None
+            return
+        # панель может появиться позже нас или перезапуститься — тогда значок ставится заново
+        Gio.bus_watch_name_on_connection(self.bus, self.WATCHER, Gio.BusNameWatcherFlags.NONE, self.show, None)
+        os.makedirs(os.path.dirname(CONF), exist_ok=True)
+        self.watch = Gio.File.new_for_path(CONF).monitor_file(Gio.FileMonitorFlags.WATCH_MOVES, None)
+        self.watch.connect("changed", lambda *_a: self.refresh())
+
+    def show(self, *_a):
+        self.bus.call(self.WATCHER, "/StatusNotifierWatcher", self.WATCHER, "RegisterStatusNotifierItem",
+                      GLib.Variant("(s)", (self.bus.get_unique_name(),)), None, Gio.DBusCallFlags.NONE, 3000, None, None)
+
+    def redraw(self):
+        for name in ("NewIcon", "NewToolTip") if self.bus else ():
+            self.bus.emit_signal(None, "/StatusNotifierItem", "org.kde.StatusNotifierItem", name, None)
+
+    def refresh(self):
+        CONFIG.load()
+        self.redraw()
+        self.revision += 1
+        self.bus.emit_signal(None, self.MENU, "com.canonical.dbusmenu", "LayoutUpdated",
+                             GLib.Variant("(ui)", (self.revision, 0)))
+
+    def prop(self, _bus, _sender, _path, _iface, name):
+        on = CONFIG.enabled
+        tip = ("AVIX Punto включён: слова, набранные не в той раскладке, исправляются" if on else
+               "AVIX Punto выключен: раскладка сама не исправляется")
+        return {"Category": GLib.Variant("s", "ApplicationStatus"), "Id": GLib.Variant("s", NAME),
+                "Title": GLib.Variant("s", "AVIX Punto"), "Status": GLib.Variant("s", "Active"),
+                "IconName": GLib.Variant("s", avix_layout.icon(self.layout.lang, on)),
+                "IconThemePath": GLib.Variant("s", avix_layout.ICONS),
+                "ToolTip": GLib.Variant("(sa(iiay)ss)", ("", [], "Раскладка: " + self.layout.title, tip
+                                        + ".\nЩелчок — сменить язык, правый щелчок — Punto и настройки.")),
+                "ItemIsMenu": GLib.Variant("b", False), "Menu": GLib.Variant("o", self.MENU)}[name]
+
+    def toggle(self):
+        CONFIG.load()
+        try:
+            CONFIG.save(enabled=not CONFIG.enabled)
+        except OSError as e:
+            print("avix-punto:", e, file=sys.stderr)
+        self.refresh()
+
+    @staticmethod
+    def settings():
+        try:
+            subprocess.Popen(["avix-keyboard"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             start_new_session=True)
+        except OSError as e:
+            print("avix-punto:", e, file=sys.stderr)
+
+    def call(self, _bus, _sender, _path, _iface, method, _args, reply):
+        (self.layout.next if method == "Activate" else self.settings)()
+        reply.return_value(None)
+
+    # ---------- меню по правому щелчку
+    def items(self):
+        return {0: {"children-display": GLib.Variant("s", "submenu")},
+                1: {"label": GLib.Variant("s", "AVIX Punto: исправлять раскладку"), "toggle-type": GLib.Variant("s", "checkmark"),
+                    "toggle-state": GLib.Variant("i", int(CONFIG.enabled))},
+                2: {"type": GLib.Variant("s", "separator")},
+                3: {"label": GLib.Variant("s", "Раскладка клавиатуры…")}}
+
+    def menu_prop(self, _bus, _sender, _path, _iface, name):
+        return {"Version": GLib.Variant("u", 3), "Status": GLib.Variant("s", "normal"),
+                "TextDirection": GLib.Variant("s", "ltr"), "IconThemePath": GLib.Variant("as", [])}[name]
+
+    def menu_call(self, _bus, _sender, _path, _iface, method, args, reply):
+        items, a = self.items(), args.unpack()
+        if method == "GetLayout":
+            kids = [GLib.Variant("(ia{sv}av)", (n, items[n], [])) for n in (1, 2, 3)] if a[0] == 0 and a[1] != 0 else []
+            reply.return_value(GLib.Variant("(u(ia{sv}av))", (self.revision, (a[0], items.get(a[0], {}), kids))))
+        elif method == "GetGroupProperties":
+            reply.return_value(GLib.Variant("(a(ia{sv}))", ([(n, items[n]) for n in (a[0] or items) if n in items],)))
+        elif method == "GetProperty":
+            reply.return_value(GLib.Variant("(v)", (items.get(a[0], {}).get(a[1], GLib.Variant("s", "")),)))
+        elif method == "AboutToShow":
+            reply.return_value(GLib.Variant("(b)", (False,)))
+        elif method == "AboutToShowGroup":
+            reply.return_value(GLib.Variant("(aiai)", ([], [])))
+        else:                       # Event — один щелчок, EventGroup — список (так шлёт панель XFCE)
+            for e in (a[0] if method == "EventGroup" else [a]):
+                if e[1] == "clicked":
+                    {1: self.toggle, 3: self.settings}.get(e[0], lambda: None)()
+            reply.return_value(GLib.Variant("(ai)", ([],)) if method == "EventGroup" else None)
 
 
 def main():
@@ -391,7 +670,8 @@ def main():
     if not bus.is_connected():
         print("avix-punto: нет связи с IBus", file=sys.stderr)
         sys.exit(1)
-    BRAIN, XKB, CONFIG = Brain(), Xkb(), Conf()
+    BRAIN, XKB = Brain(), Xkb()
+    CONFIG = Conf()                      # после BRAIN: чистка старых исключений спрашивает его
     loop = GLib.MainLoop()
     bus.connect("disconnected", lambda *a: loop.quit())
     factory = IBus.Factory.new(bus.get_connection())
@@ -406,7 +686,9 @@ def main():
                                         language="ru", license="GPL-3.0-or-later", author="AVIX OS",
                                         icon="", layout="default"))
         bus.register_component(comp)
+    tray = Tray()      # держать ссылку, пока работает цикл
     loop.run()
+    del tray
 
 
 if __name__ == "__main__":
