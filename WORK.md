@@ -22,13 +22,14 @@
 
 | Кто | С какого времени (Минск) | Что | Файлы, службы | Ветка |
 |---|---|---|---|---|
-| insgames | 19.12.2026 08:00 | Эталон для x86: свести `feat/google-x86` с `main`, собрать Thunar `+avix1` (amd64), пересобрать jammy (xrdp с `dirs-out` и `scroll`, Plank avix5, проверить Thunar). Только сборка в отдельной папке, без установки на серверы | `extras/` (архив xrdp x86, пакеты plank и thunar amd64), `jammy/`, журнал | `feat/etalon-x86` |
 | AVIX | 18.12.2026 | picom с `use-damage = true`: **проба владельца не прошла, «лесенка» вернулась. Ветку не вливать и не собирать, везде оставить `use-damage = false`** | `extras/picom/`, `overlay/etc/xdg/picom.conf`, `arm64/out/picom/` | `fix/picom-damage` |
 
 ## Ждёт
 
 | Что | Кому | После чего |
 |---|---|---|
+| Эталон для x86 (24.04 и 22.04) собран и проверен на отдельных системах, ветка `feat/etalon-x86` (54ccd0d). На серверы не ставился, в `main` не влит | insgames | согласие владельца на установку: сначала insgames, после пробы imex |
+| Пересобрать Thunar arm64: в `extras/thunar/avix-copy.patch` исправлено скрытое имя папки, если имя заняли во время копирования (ветка `feat/etalon-x86`, тест `extras/thunar/test/test-copy.sh`) | AVIX | ветка влита в `main` |
 | Сборка xrdp x86 в GitHub Actions: собирается, тест папок проходит, падает последний шаг; ветка `build/xrdp-x86` | AVIX | решение владельца, нужна ли она |
 
 ## Готово
