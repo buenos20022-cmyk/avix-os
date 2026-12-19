@@ -22,7 +22,7 @@
 
 | Кто | С какого времени (Минск) | Что | Файлы, службы | Ветка |
 |---|---|---|---|---|
-| AVIX | 19.12.2026 08:34 | Thunar arm64: исправление скрытого имени папки (одна строка из `feat/etalon-x86`), пересборка и проверка. Установка — после согласия владельца | `extras/thunar/avix-copy.patch`, `extras/thunar/test/`, `arm64/out/thunar/` | `fix/thunar-name` |
+| AVIX | 19.12.2026 08:34 | Thunar arm64: исправление скрытого имени папки (одна строка из `feat/etalon-x86`), пересборка и проверка. **Собран `+avix2` (b91cd95), тест insgames: старый 2 ошибки, новый 0. Не установлен и в `main` не влит — ждёт владельца** | `extras/thunar/avix-copy.patch`, `extras/thunar/test/`, `arm64/out/thunar/` | `fix/thunar-name` |
 | AVIX | 18.12.2026 | picom с `use-damage = true`: **проба владельца не прошла, «лесенка» вернулась. Ветку не вливать и не собирать, везде оставить `use-damage = false`** | `extras/picom/`, `overlay/etc/xdg/picom.conf`, `arm64/out/picom/` | `fix/picom-damage` |
 
 ## Ждёт
