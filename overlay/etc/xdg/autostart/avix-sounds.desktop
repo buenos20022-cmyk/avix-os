@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=AVIX: системные звуки
+Exec=/usr/local/bin/avix-sounds --daemon --login
+NoDisplay=true
+OnlyShowIn=XFCE;
