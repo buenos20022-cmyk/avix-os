@@ -46,7 +46,7 @@ dpkg -s snapd >/dev/null 2>&1 && [ -z "$(ls /var/lib/snapd/snaps/*.snap 2>/dev/n
 install -m644 "$A/config/apt-preferences" /etc/apt/preferences.d/avix-no-snap
 # не для сервера: ядро, загрузка, сеть, установщик, железо. Нет в 22.04: PipeWire-звук RDP (вместо него PulseAudio), PyQt6 (с PyPI)
 SKIP=' linux-generic linux-headers-generic linux-firmware intel-microcode amd64-microcode casper initramfs-tools
- plymouth plymouth-theme-spinner plymouth-label grub-efi-amd64 grub-efi-amd64-bin grub-pc-bin efibootmgr
+ plymouth plymouth-theme-spinner plymouth-label grub-efi-amd64 grub-efi-amd64-bin grub-pc-bin efibootmgr os-prober
  network-manager network-manager-gnome wpasupplicant wireless-regdb iw dkms bcmwl-kernel-source mbpfan thermald
  bluez blueman lightdm lightdm-gtk-greeter calamares cryptsetup cryptsetup-initramfs gparted
  virtualbox-guest-utils virtualbox-guest-x11 qemu-guest-agent spice-vdagent systemd-zram-generator
@@ -154,7 +154,7 @@ python3 -I -c 'from PyQt6.QtWidgets import QApplication; print("PyQt6 ok")'
 
 log "Файлы AVIX"
 tar -C "$A/overlay" -cf - --exclude=.DS_Store --exclude=./etc/casper.conf --exclude=./etc/calamares \
-    --exclude=./etc/default/grub.d --exclude=./etc/lightdm --exclude=./etc/modules-load.d \
+    --exclude=./etc/default/grub.d --exclude=./etc/grub.d --exclude=./etc/lightdm --exclude=./etc/modules-load.d \
     --exclude=./etc/systemd/system/mbpfan.service.d --exclude=./etc/X11/xorg.conf.d/30-avix-touchpad.conf \
     --exclude=./etc/xdg/autostart/avix-live-setup.desktop --exclude=./usr/local/bin/avix-live-setup \
     --exclude=./usr/share/applications/avix-installer.desktop --exclude=./usr/share/applications/avix-network.desktop \

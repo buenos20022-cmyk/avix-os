@@ -1543,3 +1543,16 @@
           VPN (443) отвечал всё время, Docker/Marzban и SSH не перезапускались; диск 8,2 → 5,0 ГБ. Оставлены fail2ban (sshd) и
           OOMScoreAdjust для xray, docker, containerd, ssh. Копия /etc и список пакетов — /root/avix-removal на imex.
           Эталон на imex больше не ставим; сборка для 22.04 остаётся в ветке.
+
+## Свежий ISO для Intel и AMD (19.12.2026, insgames)
+
+Один образ amd64 подходит и Intel, и AMD. Собирается в GitHub Actions из `feat/etalon-x86`.
+
+- [x] Windows в меню загрузки: пакет `os-prober`, `GRUB_DISABLE_OS_PROBER=false`, `/etc/grub.d/31_avix_timeout` (нашлась другая
+      система — меню видно и ждёт 10 с; нет — скрыто, как раньше). На серверы это не ставится.
+- [x] Chromium: поиск по умолчанию Google вместо DuckDuckGo (рекомендованная политика `avix-search-google.json`). Проверено на
+      Chromium 156: Google стоит сразу, смена в настройках работает и сохраняется после перезапуска.
+- [x] Проверка сборки: док avix5, Thunar avix1, Chromium, os-prober, окна «Пароль» и «Пользователи».
+- [ ] Сборка ISO
+- [ ] Загрузка в виртуальной машине: BIOS, UEFI, рядом с заглушкой Windows (`boot-test.yml`, задание `dualboot`)
+- [ ] Проба на настоящем компьютере: живой режим, потом установка рядом с Windows

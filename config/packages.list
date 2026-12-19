@@ -66,6 +66,9 @@ python3-pyqt6
 systemd-zram-generator
 earlyoom
 
+# --- Windows и другие системы в меню загрузки
+os-prober
+
 # --- загрузка на старых компьютерах и серверах без UEFI
 grub-pc-bin
 

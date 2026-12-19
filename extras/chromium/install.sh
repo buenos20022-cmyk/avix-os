@@ -27,6 +27,19 @@ install -D -m 644 /dev/stdin /etc/chromium/policies/recommended/avix-no-gpu.json
   "HardwareAccelerationModeEnabled": false
 }
 J
+# поиск по умолчанию — Google вместо DuckDuckGo, который зашит в сборку Debian (владелец 19.12.2026);
+# политика рекомендованная: в настройках браузера поиск можно сменить
+install -D -m 644 /dev/stdin /etc/chromium/policies/recommended/avix-search-google.json <<'J'
+{
+  "DefaultSearchProviderEnabled": true,
+  "DefaultSearchProviderName": "Google",
+  "DefaultSearchProviderKeyword": "google.com",
+  "DefaultSearchProviderSearchURL": "https://www.google.com/search?q={searchTerms}&ie=UTF-8",
+  "DefaultSearchProviderSuggestURL": "https://www.google.com/complete/search?client=chrome&q={searchTerms}",
+  "DefaultSearchProviderIconURL": "https://www.google.com/favicon.ico",
+  "DefaultSearchProviderEncodings": ["UTF-8"]
+}
+J
 # вход в профиль браузера у сборок не от Google не работает и зависал у владельца; на сайты Google входить можно
 install -D -m 644 /dev/stdin /etc/chromium/policies/managed/avix-no-browser-signin.json <<'J'
 {
