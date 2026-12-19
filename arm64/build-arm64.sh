@@ -21,10 +21,12 @@ PARTS="${*:-xrdp picom plank thunar camera}"
 for c in $PARTS; do
     log "$c"
     case $c in
-    xrdp)   # xrdp + xorgxrdp одним архивом, как extras/xrdp/xrdp-0.10.7-avix.tar.xz (без заголовков и .a/.la)
+    xrdp)   # xrdp + xorgxrdp одним архивом, как extras/xrdp/xrdp-0.10.7-avix.tar.xz (без заголовков, .a/.la и ключей:
+            # make install создаёт их при сборке, а свои ключи сервер делает сам)
         run xrdp 'bash /src/build-xrdp.sh && cd /out && rm -rf xrdp/usr/include xorgxrdp/usr/include \
             && find . \( -name "*.la" -o -name "*.a" -o -path "*/pkgconfig/*" \) -delete \
             && mkdir -p all && cp -a xrdp/. all/ && cp -a xorgxrdp/. all/ \
+            && rm -f all/etc/xrdp/rsakeys.ini all/etc/xrdp/key.pem all/etc/xrdp/cert.pem \
             && tar -C all -cJf xrdp-0.10.7-avix-arm64.tar.xz . && rm -rf xrdp xorgxrdp all && ls -la' ;;
     picom)  run picom 'bash /src/build-picom.sh && rm -rf /src/picom' ;;
     plank)  run plank 'bash /src/build-plank.sh' ;;
