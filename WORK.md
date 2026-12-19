@@ -22,6 +22,7 @@
 
 | Кто | С какого времени (Минск) | Что | Файлы, службы | Ветка |
 |---|---|---|---|---|
+| insgames | 19.12.2026 09:10 | Установка эталона x86 на сервер insgames (согласие владельца). xrdp и sesman не перезапускаются | сервер insgames: файлы AVIX, Thunar, Plank, xrdp-chansrv, xrdpmouse_drv.so | `feat/etalon-x86` |
 | AVIX | 18.12.2026 | picom с `use-damage = true`: **проба владельца не прошла, «лесенка» вернулась. Ветку не вливать и не собирать, везде оставить `use-damage = false`** | `extras/picom/`, `overlay/etc/xdg/picom.conf`, `arm64/out/picom/` | `fix/picom-damage` |
 
 ## Ждёт
