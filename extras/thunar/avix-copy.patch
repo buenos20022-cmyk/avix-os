@@ -232,7 +232,7 @@
 +          return NULL;
 +        }
 +
-+      next = thunar_io_jobs_util_next_renamed_file (THUNAR_JOB (job), staged_file, target_file, ++n, &err);
++      next = thunar_io_jobs_util_next_renamed_file (THUNAR_JOB (job), target_file, target_file, ++n, &err);
 +      g_object_unref (final_file);
 +      if (next == NULL)
 +        {
