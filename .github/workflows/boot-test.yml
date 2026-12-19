@@ -98,13 +98,25 @@ jobs:
           sudo chroot /t grub-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=avix --no-nvram
           sudo chroot /t grub-install --target=x86_64-efi --efi-directory=/boot/efi --removable --no-nvram
           sudo chroot /t grub-mkconfig -o /boot/grub/grub.cfg
-          mkdir shots; sudo cp /t/boot/grub/grub.cfg shots/grub.cfg; sudo chmod 644 shots/grub.cfg
-          sudo test -f $W/bootmgfw.efi
-          grep -nE "^(menuentry|submenu|set timeout)" shots/grub.cfg
-          grep -q "Windows Boot Manager" shots/grub.cfg
-          grep -q "^set timeout=10" shots/grub.cfg
+          # меню с Windows строит сама AVIX в UEFI: os-prober на машине GitHub (не UEFI) загрузчик Windows не видит
+          printf '[Unit]\nConditionPathExists=!/var/log/test-grub.log\n[Service]\nType=oneshot\nExecStart=/bin/sh -c "test -d /sys/firmware/efi && update-grub >/var/log/test-grub.log 2>&1; sync; systemctl poweroff"\n[Install]\nWantedBy=multi-user.target\n' \
+            | sudo tee /t/etc/systemd/system/test-grub.service
+          sudo chroot /t systemctl enable test-grub.service
+          mkdir shots
           for m in run sys proc dev/pts dev boot/efi; do sudo umount -l /t/$m; done
           sudo umount /t /i; sudo losetup -d "$L"
+          cp /usr/share/OVMF/OVMF_VARS_4M.fd vars0.fd
+          sudo timeout 240 qemu-system-x86_64 -enable-kvm -cpu host -smp 4 -m 4096 -machine q35 \
+            -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
+            -drive if=pflash,format=raw,file=vars0.fd -drive file=disk.img,format=raw,if=virtio \
+            -vga std -display none -nic none
+          L=$(sudo losetup -fP --show "$PWD/disk.img"); sudo udevadm settle; sudo mount "${L}p4" /t
+          sudo cat /t/var/log/test-grub.log
+          sudo cp /t/boot/grub/grub.cfg shots/grub.cfg; sudo chmod 644 shots/grub.cfg
+          sudo umount /t; sudo losetup -d "$L"
+          grep -nE "^(menuentry|submenu|set timeout)" shots/grub.cfg
+          grep -q "^menuentry 'Windows Boot Manager" shots/grub.cfg
+          grep -q "^set timeout=10" shots/grub.cfg
       - name: Boot AVIX, then Windows
         run: |
           set -eux
