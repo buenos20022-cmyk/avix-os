@@ -9,9 +9,11 @@ if [ -d "$A/extras/$c" ]; then cp -a "$A/extras/$c/." "$S/"; else cp -a "$A/jamm
 [ -x "$A/jammy/adapt-$c.sh" ] && "$A/jammy/adapt-$c.sh" "$S"
 case $c in
   xrdp)  cmd="bash /src/build-xrdp.sh" ;;
-  plank) cmd="bash /src/build-plank.sh" ;;
+  plank) cmd="rm -rf /build/*plank*; bash /src/build-plank.sh" ;;   # остатки прошлой сборки уже с правками
   paxrdp) cmd="bash /src/build-paxrdp.sh" ;;
   picom) cmd="bash /src/build-picom.sh && cp -a /src/install.sh /src/overlay /out/" ;;   # без исходников picom
+  # модуль окна замены и пакет; прежнее дерево /build в chroot не мешает: исходники каждый раз новые
+  thunar) cmd="apt-get update -qq && apt-get install -y -qq gcc libc6-dev >/dev/null && rm -rf /build/thunar-* /build/pkg /build/new /build/get && bash /src/build-thunar.sh && cp -a /src/overlay /out/ && bash /src/build-thunar-deb.sh" ;;
   *)     cmd="apt-get update -qq && bash /src/build-$c.sh && cp -a /src/. /out/" ;;
 esac
 sudo systemd-nspawn -q --resolv-conf=replace-uplink -D "$R" --bind="$S:/src" --bind="$O:/out" --pipe bash -c "$cmd"

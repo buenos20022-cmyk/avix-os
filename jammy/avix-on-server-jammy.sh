@@ -124,6 +124,7 @@ install -m 755 "$OUT/picom/usr/bin/picom" /usr/local/bin/picom
 "${APT[@]}" --allow-change-held-packages "$OUT"/plank/*.deb
 bash "$A/extras/plank/install.sh"
 
+"${APT[@]}" --allow-change-held-packages "$OUT"/thunar/*.deb
 tar -C "$OUT/thunar/overlay" -cf - . | tar -C / --no-same-owner --no-overwrite-dir --keep-directory-symlink -xf -
 bash "$A/extras/thunar/install.sh"
 
