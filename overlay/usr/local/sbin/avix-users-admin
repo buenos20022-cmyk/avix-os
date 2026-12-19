@@ -1,0 +1,136 @@
+#!/usr/bin/python3 -I
+"""AVIX: учётные записи — помощник окна «Пользователи» (avix-users). Запускается через pkexec (org.avix.users).
+
+  avix-users-admin add ИМЯ apps|user [ПОЛНОЕ ИМЯ]   пароль — строкой в stdin
+  avix-users-admin role ИМЯ apps|user               «назначенный администратор» (группа avix-apps) или обычный
+  avix-users-admin password ИМЯ                     новый пароль — строкой в stdin
+  avix-users-admin remove ИМЯ                       запись удаляется, её папка уходит в /var/backups/avix-users
+
+Администраторов (группы sudo, admin) и системные записи не меняет и никого администратором не делает.
+"""
+import grp
+import os
+import pwd
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+APPS = "avix-apps"
+KEEP = "/var/backups/avix-users"
+CALLER = os.environ.get("PKEXEC_UID", "")
+os.environ.clear()
+os.environ.update(PATH="/usr/sbin:/usr/bin:/sbin:/bin", LC_ALL="C.UTF-8")
+
+
+def fail(text, code=2):
+    print(text, file=sys.stderr)
+    sys.exit(code)
+
+
+def run(*cmd, text=None):
+    r = subprocess.run(cmd, input=text, capture_output=True, text=True)
+    if r.returncode:
+        lines = (r.stderr or r.stdout).strip().splitlines()
+        fail(f"{cmd[0]}: {lines[-1] if lines else r.returncode}", 4)
+
+
+def log(text):
+    subprocess.run(["logger", "-t", "avix-users", "-p", "authpriv.notice", text])
+
+
+def account(name):
+    try:
+        u = pwd.getpwnam(name)
+    except KeyError:
+        fail(f"Учётной записи «{name}» нет.")
+    if not 1000 <= u.pw_uid < 60000:
+        fail(f"«{name}» — системная запись, её не меняют.")
+    for g in ("sudo", "admin", "root"):
+        try:
+            e = grp.getgrnam(g)
+        except KeyError:
+            continue
+        if name in e.gr_mem or u.pw_gid == e.gr_gid:
+            fail(f"«{name}» — администратор, отсюда его не меняют.")
+    return u
+
+
+def read_password(name):
+    p = sys.stdin.readline(1000).rstrip("\n")
+    if len(p) < 8:
+        fail("Пароль — не меньше 8 символов.")
+    if not all(" " <= c <= "~" for c in p):
+        fail("В пароле только латинские буквы, цифры и знаки.")
+    if len(set(p)) < 5 or name in p.lower() or p.isdigit():
+        fail("Пароль слишком простой: нужны разные буквы, цифры и знаки, без имени пользователя.")
+    return p
+
+
+def set_role(name, role):
+    run("groupadd", "-rf", APPS)
+    member = name in grp.getgrnam(APPS).gr_mem
+    if role == "apps" and not member:
+        run("gpasswd", "-a", name, APPS)
+    elif role == "user" and member:
+        run("gpasswd", "-d", name, APPS)
+
+
+def main(a):
+    if os.getuid():
+        fail("Нужны права администратора.")
+    op, name = (a + ["", ""])[:2]
+    if op == "add" and len(a) in (3, 4) and a[2] in ("apps", "user"):
+        if not re.fullmatch(r"[a-z][a-z0-9-]{1,30}", name):
+            fail("Имя для входа: от 2 латинских строчных букв, цифр и дефисов, первой буква.")
+        full = (a[3] if len(a) == 4 else "").strip()
+        if len(full) > 60 or any(c in ":,=\\" or not c.isprintable() for c in full):
+            fail("В полном имени не должно быть знаков : , = \\")
+        for get in (pwd.getpwnam, grp.getgrnam):
+            try:
+                get(name)
+            except KeyError:
+                continue
+            fail(f"Имя «{name}» уже занято.")
+        if os.path.lexists(f"/home/{name}"):
+            fail(f"Папка /home/{name} уже есть.")
+        password = read_password(name)
+        run("useradd", "-m", "-s", "/bin/bash", "-c", full, name)
+        try:
+            os.chmod(f"/home/{name}", 0o750)
+            run("chpasswd", text=f"{name}:{password}\n")
+            set_role(name, a[2])
+        except BaseException:
+            subprocess.run(["userdel", "-r", name], capture_output=True)    # создана только что: пустая
+            raise
+        log(f"создана {name}, роль {a[2]}")
+    elif op == "role" and len(a) == 3 and a[2] in ("apps", "user"):
+        account(name)
+        set_role(name, a[2])
+        log(f"{name}: роль {a[2]}")
+    elif op == "password" and len(a) == 2:
+        account(name)
+        run("chpasswd", text=f"{name}:{read_password(name)}\n")
+        log(f"{name}: новый пароль")
+    elif op == "remove" and len(a) == 2:
+        u = account(name)
+        if str(u.pw_uid) == CALLER:
+            fail("Свою запись удалить нельзя.")
+        if subprocess.run(["pgrep", "-u", str(u.pw_uid)], stdout=subprocess.DEVNULL).returncode == 0:
+            fail(f"«{name}» сейчас в системе. Пусть выйдет («Выйти» в меню), потом удаляйте.", 5)
+        kept = ""
+        run("userdel", name)
+        if u.pw_dir == f"/home/{name}" and os.path.isdir(u.pw_dir) and not os.path.islink(u.pw_dir):
+            os.makedirs(KEEP, mode=0o700, exist_ok=True)
+            os.chmod(KEEP, 0o700)
+            kept = os.path.join(KEEP, f"{name}-{time.strftime('%Y%m%d-%H%M%S')}")
+            shutil.move(u.pw_dir, kept)
+        log(f"удалена {name}, папка: {kept or 'нет'}")
+        print(kept)
+    else:
+        fail(__doc__)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
