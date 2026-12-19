@@ -22,6 +22,7 @@
 
 | Кто | С какого времени (Минск) | Что | Файлы, службы | Ветка |
 |---|---|---|---|---|
+| insgames | 19.12.2026 | Виджеты «Часы» и «Стрелочные часы»: «Выбрать город…» в контекстном меню (просьба владельца), исходники и оба сервера, в том числе AVIX на Oracle | `overlay/usr/share/avix/widgets/avix_widgets.py`, перезапуск виджетов | `feat/etalon-x86` |
 | insgames | 19.12.2026 | Свежий ISO amd64 (Intel и AMD) из `feat/etalon-x86`, Windows в меню загрузки (os-prober) | `build.sh`, `config/packages.list`, `overlay/etc/default/grub.d`, `.github/workflows`; сборка в GitHub Actions | `feat/etalon-x86` |
 | AVIX | 18.12.2026 | picom с `use-damage = true`: **проба владельца не прошла, «лесенка» вернулась. Ветку не вливать и не собирать, везде оставить `use-damage = false`** | `extras/picom/`, `overlay/etc/xdg/picom.conf`, `arm64/out/picom/` | `fix/picom-damage` |
 
