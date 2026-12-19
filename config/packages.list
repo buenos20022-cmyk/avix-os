@@ -19,6 +19,7 @@ xorg xserver-xorg-input-libinput xserver-xorg-video-all libgl1-mesa-dri libglx-m
 # --- рабочий стол Xfce
 xfce4 xfce4-terminal kitty xfce4-whiskermenu-plugin xfce4-pulseaudio-plugin xfce4-power-manager
 xfce4-power-manager-plugins xfce4-notifyd xfce4-screenshooter xfce4-taskmanager xfce4-xkb-plugin
+simplescreenrecorder
 thunar thunar-archive-plugin thunar-volman gvfs gvfs-backends gvfs-fuse tumbler
 mousepad ristretto file-roller galculator parole gstreamer1.0-plugins-good gstreamer1.0-libav
 lightdm lightdm-gtk-greeter gnome-keyring libpam-gnome-keyring seahorse
