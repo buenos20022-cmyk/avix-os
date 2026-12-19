@@ -25,6 +25,7 @@
 | AVIX | 18.12.2026 | picom с `use-damage = true`: **проба владельца не прошла, «лесенка» вернулась. Ветку не вливать и не собирать, везде оставить `use-damage = false`** | `extras/picom/`, `overlay/etc/xdg/picom.conf`, `arm64/out/picom/` | `fix/picom-damage` |
 | insgames | 18.12.2026 21:00 | AVIX на сервере Google (Ubuntu 24.04, x86, 1 ГБ памяти): установлено и проверено тестовым входом, ждёт пробы владельца. В ветке вместе все свежие ветки AVIX, кроме `fix/picom-damage` и `feat/dock-zoom-50`; xrdp и Plank avix5 собраны под amd64. `jammy/` ещё не пересобран | `extras/` (архив xrdp x86, пакеты plank amd64), новая папка `google/`, журнал; сервер Google | `feat/google-x86` (c982957) |
 | AVIX | 19.12.2026 | **Эталон AVIX OS** (владелец: «Все Ок», «Эта версия будет эталоном»): все принятые ветки AVIX вместе. Сделано, ждёт согласия владельца на вливание в `main`. **Читать `docs/ЭТАЛОН-AVIX-OS.md` в этой ветке** | `arm64/`, `docs/`, `overlay/`, `extras/thunar/`, `extras/xrdp/` (без архива x86) | `release/etalon` (9f93512) |
+| AVIX | 19.12.2026 | Системные звуки, как в macOS: свой набор звуков, служба событий (корзина, почта, уведомления, вход, диски), окно «Звуки» в настройках. Войдёт в эталон | новые `overlay/usr/local/bin/avix-sounds`, `overlay/usr/share/avix/sounds/`, ярлык, автозапуск, `branding/make-sounds.py`, `docs/` | `feat/system-sounds` → `release/etalon` |
 
 ## Ждёт
 
