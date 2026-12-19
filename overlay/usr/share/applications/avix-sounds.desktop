@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Sounds
+Name[ru]=Звуки
+Comment=System sounds: Trash, mail, notifications, login
+Comment[ru]=Системные звуки: корзина, почта, уведомления, вход
+Exec=avix-sounds
+Icon=preferences-desktop-sound
+Terminal=false
+Categories=Settings;DesktopSettings;X-XFCE-SettingsDialog;X-XFCE-PersonalSettings;
+Keywords=звук;звуки;сигнал;корзина;почта;уведомление;громкость;sound;alert;trash;mail;
+StartupNotify=true

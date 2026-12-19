@@ -1790,11 +1790,14 @@ def remind(body):
             None, Gio.DBusCallFlags.NONE, -1, None, None)
     except GLib.Error as e:
         print("avix-widgets:", e.message, file=sys.stderr)
-    if os.path.exists(BELL):
-        try:
-            Gio.Subprocess.new(["paplay", BELL], Gio.SubprocessFlags.STDERR_SILENCE)
-        except GLib.Error:
-            pass
+    # звук выбирают в «Настройки → Звуки»; без этой программы — прежний
+    for cmd in (["/usr/local/bin/avix-sounds", "play", "reminder"], ["paplay", BELL]):
+        if os.path.exists(cmd[0]) or os.path.exists(cmd[-1]):
+            try:
+                Gio.Subprocess.new(cmd, Gio.SubprocessFlags.STDERR_SILENCE)
+                break
+            except GLib.Error:
+                pass
 
 
 class Note(Widget):

@@ -1,0 +1,584 @@
+#!/usr/bin/env python3
+"""Системные звуки AVIX OS: корзина, почта, уведомления, вход, диски — как в macOS.
+
+Окно «Звуки»: общий выключатель, громкость, для каждого события свой звук или свой файл.
+Служба (одна на сеанс) ждёт событий и ничего не опрашивает:
+  корзина       папка ~/.local/share/Trash (inotify);
+  уведомления   копия вызовов Notify с шины сеанса; почта узнаётся по категории, программе или сайту;
+  предупреждение  сигнал X11 (им пищат программы) и срочные уведомления;
+  диски         GIO; громкость — pactl subscribe, только если этот звук включён.
+Выбор хранится у пользователя: ~/.config/avix/sounds.json. Звуки выключены — службы в памяти нет.
+  avix-sounds               окно
+  avix-sounds --daemon      служба (--login — ещё и звук входа)
+  avix-sounds play СОБЫТИЕ  сыграть звук события с учётом настроек
+  avix-sounds status        что выбрано
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+import gi
+from gi.repository import Gio, GLib
+
+DIR = "/usr/share/avix/sounds"
+if not os.path.isdir(DIR):                          # запуск из папки проекта
+    DIR = os.path.join(os.path.dirname(os.path.realpath(__file__)), "../../share/avix/sounds")
+CONF = os.path.join(GLib.get_user_config_dir(), "avix", "sounds.json")
+BUS_NAME = "org.avix.Sounds"
+LONGEST = 10                                        # свой файл может оказаться песней
+
+SOUNDS = (("alarm", "Будильник"), ("wave", "Волна"), ("wood", "Дерево"), ("drop", "Капля"), ("bell", "Колокольчик"),
+          ("marimba", "Маримба"), ("unplug", "Отключение"), ("mail", "Письмо"), ("plug", "Подключение"), ("bird", "Птица"),
+          ("bubble", "Пузырёк"), ("dawn", "Рассвет"), ("paper", "Смятая бумага"), ("sonar", "Сонар"), ("glass", "Стекло"),
+          ("knock", "Стук"), ("toss", "Бросок"), ("harp", "Арфа"), ("tick", "Щелчок"))
+# событие, название, подсказка, звук, включён
+EVENTS = (
+    ("login", "Вход в систему", "Когда появляется рабочий стол после входа", "dawn", True),
+    ("alert", "Предупреждение", "Программа просит внимания или действие невозможно", "wood", True),
+    ("notify", "Уведомление", "Сообщение в углу экрана", "glass", True),
+    ("mail", "Новое письмо", "Уведомление почтовой программы или сайта почты, открытого в браузере", "mail", True),
+    ("reminder", "Напоминание", "Напоминание из заметки на рабочем столе", "alarm", True),
+    ("trash", "Перемещение в корзину", "", "toss", True),
+    ("empty", "Очистка корзины", "", "paper", True),
+    ("plug", "Диск подключён", "Флешка или внешний диск", "plug", True),
+    ("unplug", "Диск отключён", "Флешка или внешний диск", "unplug", True),
+    ("volume", "Изменение громкости", "", "tick", False),
+)
+DEFAULTS = {e[0]: {"on": e[4], "sound": e[3]} for e in EVENTS}
+
+MAIL_APPS = re.compile(r"thunderbird|geary|evolution|claws-?mail|sylpheed|kmail|betterbird|mailspring|trojita", re.I)
+MAIL_SITES = re.compile(r"\b(mail\.google\.com|mail\.yandex\.[a-z.]+|e\.mail\.ru|mail\.rambler\.ru|outlook\.(live|office|office365)\.com|"
+                        r"outlook\.cloud\.microsoft|mail\.proton\.me|mail\.yahoo\.com|app\.fastmail\.com)\b", re.I)
+
+
+# ---------- настройки ----------
+def load():
+    c = {"on": True, "volume": 70, "events": {k: dict(v) for k, v in DEFAULTS.items()}}
+    try:
+        with open(CONF, encoding="utf-8") as f:
+            d = json.load(f)
+        c["on"] = bool(d.get("on", True))
+        c["volume"] = min(100, max(0, int(d.get("volume", 70))))
+        for k, v in d.get("events", {}).items():
+            if k in c["events"] and isinstance(v, dict):
+                c["events"][k] = {"on": bool(v.get("on", DEFAULTS[k]["on"])), "sound": str(v.get("sound") or DEFAULTS[k]["sound"])}
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    return c
+
+
+def save(c):
+    """Записывается только отличие от обычного: новые версии смогут менять обычные звуки."""
+    d = {"on": c["on"], "volume": c["volume"], "events": {k: v for k, v in c["events"].items() if v != DEFAULTS[k]}}
+    os.makedirs(os.path.dirname(CONF), exist_ok=True)
+    with open(CONF + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(d, f, ensure_ascii=False, indent=1)
+    os.replace(CONF + ".tmp", CONF)
+
+
+def path_of(sound):
+    return sound if sound.startswith("/") else os.path.join(DIR, sound + ".oga")
+
+
+def start(sound, volume):
+    """Начать играть; None — нечего или нечем."""
+    path = path_of(sound)
+    if not os.path.isfile(path) or volume <= 0:
+        return None
+    try:
+        return Gio.Subprocess.new(["timeout", str(LONGEST), "paplay", "--volume=%d" % (65536 * volume // 100),
+                                   "--client-name=AVIX", "--property=media.role=event", path],
+                                  Gio.SubprocessFlags.STDERR_SILENCE | Gio.SubprocessFlags.STDOUT_SILENCE)
+    except GLib.Error:
+        return None
+
+
+def session_bus():
+    try:
+        return Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    except GLib.Error:
+        return None
+
+
+def ask(bus, name, path, iface, method, args):
+    try:
+        return bus.call_sync(name, path, iface, method, args, None, Gio.DBusCallFlags.NO_AUTO_START, 1000, None).unpack()[0]
+    except (GLib.Error, AttributeError):
+        return None
+
+
+# ---------- служба ----------
+class Daemon:
+    def __init__(self, login):
+        self.loop = GLib.MainLoop()
+        self.login, self.conf = login, load()
+        self.last, self.playing, self.expunged, self.timer = {}, 0, 0.0, 0
+        self.keep, self.mounts, self.pactl, self.level = [], set(), None, None
+
+    def run(self):
+        if not self.conf["on"]:
+            return 0
+        self.bus = session_bus()
+        if not self.bus:
+            return 1
+        Gio.bus_own_name_on_connection(self.bus, BUS_NAME, Gio.BusNameOwnerFlags.DO_NOT_QUEUE,
+                                       self.begin, lambda *_a: self.loop.quit())       # служба уже есть
+        self.loop.run()
+        return 0
+
+    def begin(self, *_a):
+        os.makedirs(os.path.dirname(CONF), exist_ok=True)
+        self.watch(os.path.dirname(CONF), self.conf_changed)
+        for part in (self.watch_trash, self.watch_bell, self.watch_disks, self.watch_notifications, self.watch_volume):
+            try:
+                part()
+            except (GLib.Error, OSError) as e:          # без одного источника остальные работают
+                print("avix-sounds:", part.__name__, e, file=sys.stderr)
+        if self.login:
+            self.tries = 0
+            if self.hello():
+                GLib.timeout_add(1000, self.hello)
+
+    def watch(self, path, fn):
+        m = Gio.File.new_for_path(path).monitor_directory(Gio.FileMonitorFlags.WATCH_MOVES, None)
+        m.set_rate_limit(100)
+        m.connect("changed", fn)
+        self.keep.append(m)
+
+    def conf_changed(self, _m, f, other, _ev):
+        if CONF in (f.get_path(), other and other.get_path()):
+            self.conf = load()
+            if not self.conf["on"]:
+                self.stop_pactl()
+                self.loop.quit()
+            else:
+                self.watch_volume()
+
+    def play(self, event, gap=0.4):
+        """gap: одно и то же чаще не звучит (двадцать файлов в корзину — один звук)."""
+        now, e = time.monotonic(), self.conf["events"][event]
+        quiet, self.last[event] = now - self.last.get(event, -99) < gap, now
+        if quiet or not e["on"] or self.playing >= 4:
+            return
+        p = start(e["sound"], self.conf["volume"]) or start(DEFAULTS[event]["sound"], self.conf["volume"])
+        if p:
+            self.playing += 1
+
+            def done(proc, res):
+                proc.wait_finish(res)
+                self.playing -= 1
+            p.wait_async(None, done)
+
+    # вход: динамики RDP появляются на секунду-другую позже рабочего стола
+    def hello(self):
+        self.tries += 1
+        try:
+            name = subprocess.run(["pactl", "get-default-sink"], capture_output=True, text=True, timeout=5).stdout.strip()
+        except (OSError, subprocess.TimeoutExpired):
+            name = ""
+        if name and name not in ("auto_null", "@DEFAULT_SINK@"):
+            self.play("login")
+            return False
+        return self.tries < 20
+
+    # корзина: gio и Thunar при удалении из неё переносят файл в expunged, при возврате на место — нет
+    def watch_trash(self):
+        base = os.path.join(GLib.get_user_data_dir(), "Trash")
+        self.info = os.path.join(base, "info")
+        for d in ("files", "info", "expunged"):
+            os.makedirs(os.path.join(base, d), mode=0o700, exist_ok=True)
+        self.watch(self.info, self.info_changed)
+        self.watch(os.path.join(base, "expunged"), self.expunge)
+
+    def info_changed(self, _m, f, _o, ev):
+        E = Gio.FileMonitorEvent
+        if ev in (E.CREATED, E.MOVED_IN) and f.get_path().endswith(".trashinfo"):
+            self.play("trash", 1.0)
+        elif ev in (E.DELETED, E.MOVED_OUT):
+            self.check_empty()
+
+    def expunge(self, _m, _f, _o, ev):
+        E = Gio.FileMonitorEvent
+        if ev in (E.CREATED, E.MOVED_IN, E.RENAMED):
+            self.expunged = time.monotonic()
+            self.check_empty()
+
+    def check_empty(self):
+        if self.timer:
+            GLib.source_remove(self.timer)
+
+        def look():
+            self.timer = 0
+            if self.expunged and time.monotonic() - self.expunged < 5 and \
+                    not any(n.endswith(".trashinfo") for n in os.listdir(self.info)):
+                self.expunged = 0.0
+                self.play("empty")
+            return False
+        self.timer = GLib.timeout_add(200, look)
+
+    # уведомления: отдельное соединение с шиной в режиме наблюдателя, сами уведомления не меняются
+    def watch_notifications(self):
+        addr = Gio.dbus_address_get_for_bus_sync(Gio.BusType.SESSION, None)
+        F = Gio.DBusConnectionFlags
+        c = Gio.DBusConnection.new_for_address_sync(addr, F.AUTHENTICATION_CLIENT | F.MESSAGE_BUS_CONNECTION, None, None)
+        c.set_exit_on_close(False)
+        c.add_filter(self.message)
+        rule = "type='method_call',interface='org.freedesktop.Notifications',member='Notify'"
+        c.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus.Monitoring", "BecomeMonitor",
+                    GLib.Variant("(asu)", ([rule], 0)), None, Gio.DBusCallFlags.NONE, 5000, None)
+        self.keep.append(c)
+
+    def message(self, _c, msg, incoming):
+        """Работает в потоке GDBus: здесь только разбор, остальное — в главном цикле."""
+        if not incoming or msg.get_member() != "Notify":
+            return msg
+        body = msg.get_body()
+        if body and body.get_type_string() == "(susssasa{sv}i)":
+            GLib.idle_add(self.notified, *body.unpack()[:7])
+        return None
+
+    def notified(self, app, replaces, icon, title, text, _actions, hints):
+        if replaces or hints.get("suppress-sound") or "value" in hints or hints.get("urgency") == 0:
+            return False                                # обновление прежнего, ход работы, неважное
+        if app == "Виджеты" and icon == "appointment-soon":
+            return False                                # напоминание виджеты озвучивают сами: avix-sounds play reminder
+        who = " ".join((app, str(hints.get("desktop-entry", ""))))
+        if str(hints.get("category", "")).startswith("email") or MAIL_APPS.search(who) or \
+                MAIL_SITES.search(text[:300]) or MAIL_SITES.search(title):
+            event = "mail"
+        else:
+            event = "alert" if hints.get("urgency") == 2 else "notify"
+        if not ask(self.bus, "org.xfce.Xfconf", "/org/xfce/Xfconf", "org.xfce.Xfconf", "GetProperty",
+                   GLib.Variant("(ss)", ("xfce4-notifyd", "/do-not-disturb"))):
+            self.play(event)
+        return False
+
+    # сигнал X11: им программы отвечают на невозможное действие. Вместе с X служба и завершается
+    def watch_bell(self):
+        import ctypes as ct
+        try:
+            x = ct.CDLL("libX11.so.6")
+        except OSError:
+            return
+        p, u = ct.c_void_p, ct.c_uint
+        x.XOpenDisplay.restype, x.XOpenDisplay.argtypes = p, [ct.c_char_p]
+        x.XConnectionNumber.argtypes = x.XPending.argtypes = x.XFlush.argtypes = [p]
+        x.XNextEvent.argtypes = [p, p]
+        x.XkbQueryExtension.argtypes = [p] * 6
+        x.XkbSelectEvents.argtypes = [p, u, u, u]
+        dpy = x.XOpenDisplay(None)
+        n = [ct.c_int() for _ in range(5)]
+        n[3].value = 1
+        if not dpy or not x.XkbQueryExtension(dpy, *[ct.byref(v) for v in n]):
+            return
+        BELL = 8                                        # XkbBellNotify
+        x.XkbSelectEvents(dpy, 0x100, 1 << BELL, 1 << BELL)
+        x.XFlush(dpy)
+
+        def ready(*_a):
+            ring, buf = False, (ct.c_long * 24)()
+            while x.XPending(dpy):
+                x.XNextEvent(dpy, buf)
+                kind = ct.cast(ct.byref(buf, 5 * ct.sizeof(ct.c_long)), ct.POINTER(ct.c_int))[0]
+                ring = ring or (ct.cast(buf, ct.POINTER(ct.c_int))[0] == n[1].value and kind == BELL)
+            if ring:
+                self.play("alert")
+            return True
+        GLib.io_add_watch(x.XConnectionNumber(dpy), GLib.PRIORITY_DEFAULT, GLib.IO_IN, ready)
+        self.keep.append((x, dpy))
+
+    # диски: только настоящие — папка буфера RDP и сетевые подключения не считаются
+    def watch_disks(self):
+        m = self.disks = Gio.VolumeMonitor.get()
+
+        def key(mount):
+            return mount.get_root().get_uri()
+
+        def real(mount):
+            return bool(mount.get_drive() or (mount.get_volume() and mount.get_volume().get_identifier("unix-device")))
+
+        def added(_m, mount):
+            if real(mount):
+                self.mounts.add(key(mount))
+                self.play("plug")
+
+        def removed(_m, mount):
+            if key(mount) in self.mounts:
+                self.mounts.discard(key(mount))
+                self.play("unplug")
+        self.mounts = {key(x) for x in m.get_mounts() if real(x)}
+        m.connect("mount-added", added)
+        m.connect("mount-removed", removed)
+
+    # громкость
+    def watch_volume(self):
+        if not self.conf["events"]["volume"]["on"]:
+            return self.stop_pactl()
+        if self.pactl:
+            return None
+        self.level = self.sink_volume()
+        try:
+            self.pactl = Gio.Subprocess.new(["env", "LC_ALL=C", "pactl", "subscribe"],  # иначе ответ на языке системы
+                                            Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE)
+        except GLib.Error:
+            return None
+        lines = Gio.DataInputStream.new(self.pactl.get_stdout_pipe())
+
+        def line(src, res, proc):
+            try:
+                text = src.read_line_finish_utf8(res)[0]
+            except GLib.Error:
+                text = None
+            if text is None or proc is not self.pactl:
+                if proc is self.pactl:
+                    self.pactl = None
+                return
+            if " on sink #" in text:
+                v = self.sink_volume()
+                if v != self.level:
+                    self.level = v
+                    self.play("volume", 0.12)
+            src.read_line_async(GLib.PRIORITY_DEFAULT, None, line, proc)
+        lines.read_line_async(GLib.PRIORITY_DEFAULT, None, line, self.pactl)
+        return None
+
+    def stop_pactl(self):
+        if self.pactl:
+            p, self.pactl = self.pactl, None
+            p.force_exit()
+
+    @staticmethod
+    def sink_volume():
+        try:
+            out = subprocess.run(["pactl", "get-sink-volume", "@DEFAULT_SINK@"], capture_output=True, text=True, timeout=3).stdout
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        return re.findall(r"(\d+)\s*%", out)
+
+
+def ensure_daemon():
+    """Окно включило звуки — служба нужна сейчас, а не со следующего входа."""
+    bus = session_bus()
+    if bus and not ask(bus, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner",
+                       GLib.Variant("(s)", (BUS_NAME,))):
+        subprocess.Popen([os.path.realpath(__file__), "--daemon"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True, cwd="/")
+
+
+# ---------- окно ----------
+def window():
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gtk, Pango
+
+    c = load()
+    names, rows, state = dict(SOUNDS), {}, {"timer": 0, "proc": None, "busy": False}
+    win = Gtk.Window(title="Звуки")
+    win.set_icon_name("preferences-desktop-sound")
+    win.set_border_width(18)
+    win.set_resizable(False)
+    win.set_position(Gtk.WindowPosition.CENTER)
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+    status = Gtk.Label(xalign=0, wrap=True, max_width_chars=50)
+    status.get_style_context().add_class("dim-label")
+
+    def keep():
+        if state["timer"]:
+            GLib.source_remove(state["timer"])
+            state["timer"] = 0
+        save(c)
+        if c["on"]:
+            ensure_daemon()
+        return False
+
+    def keep_soon():
+        if state["timer"]:
+            GLib.source_remove(state["timer"])
+        state["timer"] = GLib.timeout_add(200, lambda: state.update(timer=0) or keep())
+
+    def preview(sound):
+        if state["proc"]:
+            state["proc"].force_exit()                  # новый звук вместо прежнего, а не поверх
+        status.set_text("")
+        p = state["proc"] = start(sound, c["volume"])
+        if not p:
+            status.set_text("Громкость звуков на нуле." if c["volume"] == 0 else "Файл не найден: " + path_of(sound))
+            return
+
+        def done(proc, res):
+            proc.wait_finish(res)
+            if proc is state["proc"]:
+                state["proc"] = None
+                if proc.get_if_exited() and proc.get_exit_status() not in (0, 124):
+                    status.set_text("Не удалось сыграть. Подойдут файлы WAV, OGG, FLAC и MP3." if sound.startswith("/")
+                                    else "Не удалось сыграть: нет устройства вывода звука.")
+        p.wait_async(None, done)
+
+    master = Gtk.CheckButton(active=c["on"])
+    lab = Gtk.Label()
+    lab.set_markup("<b>Системные звуки</b>")
+    master.add(lab)
+    box.pack_start(master, False, False, 0)
+
+    body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+    box.pack_start(body, False, False, 0)
+    r = Gtk.Box(spacing=12)
+    r.pack_start(Gtk.Label(label="Громкость звуков", xalign=0), True, True, 0)
+    vol = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 5)
+    vol.set_value(c["volume"])
+    vol.set_size_request(240, -1)
+    vol.set_value_pos(Gtk.PositionType.RIGHT)
+    vol.connect("format-value", lambda _s, v: "%d %%" % v)
+    r.pack_end(vol, False, False, 0)
+    body.pack_start(r, False, False, 0)
+
+    grid = Gtk.Grid(column_spacing=8, row_spacing=4)
+    body.pack_start(grid, False, False, 6)
+
+    def fill(combo, sound):
+        """Список звуков; свой файл — отдельной строкой сверху."""
+        state["busy"] = True
+        combo.remove_all()
+        if sound.startswith("/"):
+            combo.append(sound, os.path.basename(sound))
+        for k, title in sorted(SOUNDS, key=lambda s: s[1]):
+            combo.append(k, title)
+        combo.append("…", "Свой файл…")
+        combo.set_active_id(sound if sound.startswith("/") or sound in names else None)
+        state["busy"] = False
+
+    def choose_file():
+        d = Gtk.FileChooserDialog(title="Выберите звук", transient_for=win, action=Gtk.FileChooserAction.OPEN)
+        d.add_buttons("Отмена", Gtk.ResponseType.CANCEL, "Выбрать", Gtk.ResponseType.OK)
+        d.set_default_response(Gtk.ResponseType.OK)
+        d.set_default_size(760, 480)
+        f = Gtk.FileFilter()
+        f.set_name("Звуки: WAV, OGG, FLAC, MP3")
+        for ext in ("wav", "oga", "ogg", "flac", "mp3"):
+            f.add_pattern("*." + ext)
+            f.add_pattern("*." + ext.upper())
+        d.add_filter(f)
+        path = d.get_filename() if d.run() == Gtk.ResponseType.OK else None
+        d.destroy()
+        return path
+
+    def picked(combo, event):
+        sound = combo.get_active_id()
+        if state["busy"] or not sound:
+            return
+        if sound == "…":
+            sound = choose_file()
+            fill(combo, sound or c["events"][event]["sound"])
+            if not sound:
+                return
+        c["events"][event]["sound"] = sound
+        keep()
+        preview(sound)
+
+    def toggled(b, event):
+        if state["busy"]:
+            return
+        c["events"][event]["on"] = b.get_active()
+        rows[event][1].set_sensitive(b.get_active())
+        keep()
+
+    for y, (event, title, tip, _s, _on) in enumerate(EVENTS):
+        e = c["events"][event]
+        check = Gtk.CheckButton(label=title, active=e["on"], hexpand=True)
+        check.set_tooltip_text(tip or None)
+        combo = Gtk.ComboBoxText()
+        combo.set_size_request(190, -1)
+        combo.get_cells()[0].set_properties(ellipsize=Pango.EllipsizeMode.MIDDLE, width_chars=16)
+        combo.set_sensitive(e["on"])
+        fill(combo, e["sound"])
+        listen = Gtk.Button.new_from_icon_name("media-playback-start-symbolic", Gtk.IconSize.BUTTON)
+        listen.set_relief(Gtk.ReliefStyle.NONE)
+        listen.set_tooltip_text("Прослушать")
+        listen.get_accessible().set_name("Прослушать: " + title)
+        check.connect("toggled", toggled, event)
+        combo.connect("changed", picked, event)
+        listen.connect("clicked", lambda _b, event=event: preview(c["events"][event]["sound"]))
+        for x, w in enumerate((check, combo, listen)):
+            grid.attach(w, x, y, 1, 1)
+        rows[event] = (check, combo)
+
+    def volume_changed(w):
+        c["volume"] = int(w.get_value())
+        if not state["busy"]:
+            keep_soon()
+
+    def master_changed(b):
+        c["on"] = b.get_active()
+        body.set_sensitive(c["on"])
+        keep()
+
+    def usual(_b):
+        c["volume"] = 70
+        c["events"] = {k: dict(v) for k, v in DEFAULTS.items()}
+        for event, (check, combo) in rows.items():
+            fill(combo, DEFAULTS[event]["sound"])
+            state["busy"] = True
+            check.set_active(DEFAULTS[event]["on"])
+            combo.set_sensitive(DEFAULTS[event]["on"])
+            state["busy"] = False
+        vol.set_value(70)
+        status.set_text("")
+        keep()
+
+    vol.connect("value-changed", volume_changed)
+    vol.connect("button-release-event", lambda *_a: GLib.idle_add(lambda: preview(c["events"]["notify"]["sound"]) and False) and False)
+    master.connect("toggled", master_changed)
+    body.set_sensitive(c["on"])
+    body.pack_start(status, False, False, 0)
+
+    foot = Gtk.Box(spacing=8)
+    b = Gtk.Button(label="Обычные звуки")
+    b.connect("clicked", usual)
+    foot.pack_start(b, False, False, 0)
+    if GLib.find_program_in_path("pavucontrol"):
+        b = Gtk.Button(label="Громкость и устройства…")
+        b.connect("clicked", lambda _b: subprocess.Popen(["pavucontrol"], start_new_session=True))
+        foot.pack_end(b, False, False, 0)
+    box.pack_start(foot, False, False, 0)
+
+    def closing(*_a):
+        if state["timer"]:
+            keep()
+        Gtk.main_quit()
+    win.add(box)
+    win.connect("destroy", closing)
+    win.show_all()
+    if c["on"]:
+        ensure_daemon()
+    Gtk.main()
+
+
+def main():
+    a = sys.argv[1:]
+    if "--daemon" in a:
+        return Daemon("--login" in a).run()
+    if len(a) == 2 and a[0] == "play" and a[1] in DEFAULTS:
+        c = load()
+        e = c["events"][a[1]]
+        p = c["on"] and e["on"] and (start(e["sound"], c["volume"]) or start(DEFAULTS[a[1]]["sound"], c["volume"]))
+        if p:
+            p.wait(None)
+        return 0
+    if a == ["status"]:
+        c = load()
+        print("Системные звуки:", "включены" if c["on"] else "выключены", "· громкость %d %%" % c["volume"])
+        for k, title, *_r in EVENTS:
+            e = c["events"][k]
+            print("  %-9s %-24s %s" % (k, title, dict(SOUNDS).get(e["sound"], e["sound"]) if e["on"] else "—"))
+        return 0
+    if a:
+        print(__doc__)
+        return 2
+    window()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
