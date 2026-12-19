@@ -14,6 +14,7 @@
 не перерисовывается зря. Через 3 минуты без дела Викс засыпает.
 """
 import glob
+import grp
 import gzip
 import codecs
 import fcntl
@@ -341,6 +342,20 @@ def apt_search(q, limit=25, skip=()):
     state = dpkg_state(r[0] for r in rows)
     return [{"src": "apt", "id": n, "name": n, "summary": s, "installed": "system" if state.get(n) else None}
             for n, s in rows]
+
+
+# Администратор ли этот пользователь (группа sudo): остальным программы Ubuntu без чужого пароля не поставить
+def is_admin():
+    names = set()
+    for g in os.getgroups():
+        try:
+            names.add(grp.getgrgid(g).gr_name)
+        except KeyError:
+            pass
+    return bool(names & {"sudo", "admin"})
+
+
+ADMIN = os.getuid() == 0 or is_admin()
 
 
 # Программы Ubuntu (не библиотеки и не дополнения) — из каталога AppStream, который apt кладёт в /var/lib/app-info:
@@ -727,6 +742,7 @@ class Manager(Gtk.ApplicationWindow):
         box.pack_start(line, False, False, 0)
         # Flathub (песочница) — по умолчанию скрыт (решение владельца 17.12.2026): обычный выбор — пакеты Ubuntu
         self.sandbox = Gtk.CheckButton(label="Показать программы-песочницы Flathub (свежие версии, ставятся только вам)")
+        self.sandbox.set_active(not ADMIN)       # без прав администратора доступен только Flathub — показываем сразу
         self.sandbox.connect("toggled", lambda *_a: self.on_search(self.entry))
         # разделы: «Игры», «Офис»… — показывают программы раздела, вместе с поиском сужают его
         self.cat, self.cat_label = None, "Все"
@@ -811,17 +827,17 @@ class Manager(Gtk.ApplicationWindow):
         if number != self.query_no:         # уже ищут другое
             return
         apps, apt = ([], []) if isinstance(apt, Exception) else apt
-        if apps:
-            self.results.add(self.header("Ubuntu — для всех пользователей, спрошу пароль администратора"))
-            for item in apps:
-                self.results.add(self.row(item))
         hidden = 0 if self.sandbox.get_active() else len(hub)
         if hidden:
             hub = []
-        if hub:
-            self.results.add(self.header("Flathub — свежие версии, в песочнице; ставлю только вам, без пароля"))
-            for item in hub:
-                self.results.add(self.row(item))
+        groups = [("Ubuntu — для всех пользователей, " + ("спрошу пароль администратора" if ADMIN else
+                                                          "нужен пароль администратора"), apps),
+                  ("Flathub — свежие версии, в песочнице; ставлю только вам, без пароля", hub)]
+        for title, items in groups if ADMIN else reversed(groups):     # обычному пользователю сверху то, что он поставит сам
+            if items:
+                self.results.add(self.header(title))
+                for item in items:
+                    self.results.add(self.row(item))
         if apt:          # библиотеки, дополнения, программы без ярлыка — ниже всех
             self.results.add(self.header("Другие пакеты Ubuntu — дополнения, библиотеки, программы для терминала"))
             for item in apt:
