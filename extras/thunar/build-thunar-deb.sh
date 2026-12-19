@@ -21,7 +21,7 @@ cd /build && mkdir -p get && (cd get && apt-get download thunar=$V)
 dpkg-deb -R get/thunar_*.deb pkg
 dpkg-deb -x thunar_${V}_*.deb new
 install -m 755 new/usr/bin/thunar pkg/usr/bin/thunar
-sed -i "s/^Version: .*/Version: $V+avix1/" pkg/DEBIAN/control
+sed -i "s/^Version: .*/Version: $V+avix2/" pkg/DEBIAN/control
 (cd pkg && sed -i "s#^[0-9a-f]* *usr/bin/thunar\$#$(md5sum usr/bin/thunar | cut -d' ' -f1)  usr/bin/thunar#" DEBIAN/md5sums && md5sum -c --quiet DEBIAN/md5sums)
 dpkg-deb --root-owner-group -b pkg /out
 ls -la /out
