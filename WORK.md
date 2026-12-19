@@ -22,10 +22,6 @@
 
 | Кто | С какого времени (Минск) | Что | Файлы, службы | Ветка |
 |---|---|---|---|---|
-| insgames | 19.12.2026 | Виджеты «Часы» и «Стрелочные часы»: «Выбрать город…» в контекстном меню (просьба владельца), исходники и оба сервера, в том числе AVIX на Oracle | `overlay/usr/share/avix/widgets/avix_widgets.py`, перезапуск виджетов | `feat/etalon-x86` |
-| insgames | 19.12.2026 | Свежий ISO amd64 (Intel и AMD) из `feat/etalon-x86`, Windows в меню загрузки (os-prober) | `build.sh`, `config/packages.list`, `overlay/etc/default/grub.d`, `.github/workflows`; сборка в GitHub Actions | `feat/etalon-x86` |
-| insgames | 19.12.2026 | Просьбы владельца: «Добавить ярлык на рабочий стол» в меню значка дока (Plank avix6, x86 и arm64), кнопка «О системе» слева на панели вместо второго меню «Приложения», программа Video Compressor. Исходники и оба сервера, в том числе AVIX на Oracle | `extras/plank/`, `arm64/out/plank/`, `extras/video-compressor/`, `overlay/usr/local/bin/avix-about`, `avix-panel-about`, `avix-desktop-shortcut`, `xfce4-panel.xml`, `whiskermenu-1.rc`; перезапуск дока и панели | `feat/etalon-x86` |
-| insgames | 19.12.2026 | Просьба владельца: новые файлы и ярлыки на рабочем столе встают слева сверху на место, не занятое виджетами, без прыжков. Свой пакет xfdesktop4 (x86 и arm64), перенос к щелчку мыши убирается. Исходники и оба сервера, в том числе AVIX на Oracle | `extras/xfdesktop/`, `arm64/out/xfdesktop/`, `arm64/build-arm64.sh`, `arm64/avix-in-container.sh`, `widgets/desktop_place.py`, `avix_widgets.py` | `feat/etalon-x86` |
 | AVIX | 18.12.2026 | picom с `use-damage = true`: **проба владельца не прошла, «лесенка» вернулась. Ветку не вливать и не собирать, везде оставить `use-damage = false`** | `extras/picom/`, `overlay/etc/xdg/picom.conf`, `arm64/out/picom/` | `fix/picom-damage` |
 
 ## Ждёт
@@ -39,6 +35,9 @@
 
 | Когда | Кто | Что | Коммит |
 |---|---|---|---|
+| 19.12.2026 | insgames | Свежий ISO amd64 с Windows в меню загрузки: проверен в виртуальной машине (BIOS, UEFI, рядом с заглушкой Windows), выпуск `iso-20261219-2` на GitHub. Установщик и настоящий компьютер не проверены | f093dac |
+| 19.12.2026 | insgames | Новые значки на столе встают слева сверху мимо виджетов: свой xfdesktop4 `+avix1` (x86 и arm64), перенос к щелчку мыши убран. Стоит на insgames и в AVIX на Oracle, владелец проверил: хорошо | f093dac |
+| 19.12.2026 | insgames | Ярлык на стол из меню дока (Plank avix6, x86 и arm64), «О системе» слева на панели, Video Compressor (пока только insgames и ISO), «Выбрать город…» в часах. Стоит на insgames и в AVIX на Oracle | ef59ef4 |
 | 19.12.2026 | insgames | Окно «Пользователи» в «Настройках»: роли, создание, сброс пароля, удаление с сохранением папки. Стоит на insgames, ветка `feat/etalon-x86` | ab82385 |
 | 19.12.2026 | insgames | Роль «Назначенный администратор» (группа `avix-apps`): ставит и удаляет программы своим паролем, без прав на сервер. Стоит на insgames, ветка `feat/etalon-x86` | 953b768 |
 | 19.12.2026 | insgames | Окно «Пароль» в «Настройках» (свой пароль без терминала); менеджер обычным пользователям сразу показывает Flathub. Стоит на insgames, ветка `feat/etalon-x86` | b1f2431 |
@@ -46,6 +45,3 @@
 | 19.12.2026 | AVIX | Thunar arm64 `+avix2`: копия не остаётся скрытой, если имя папки заняли (правка и тест insgames). Тест: `+avix1` 2 ошибки, `+avix2` 0. `extras/thunar/build-thunar-deb.sh` теперь тоже даёт `+avix2`; x86 `+avix1` в `feat/etalon-x86` уже с правкой. Установлен в AVIX и запущен | 5de4301 |
 | 19.12.2026 | insgames | AVIX на сервере Google: проба владельца не прошла (медленный диск и урезанный процессор, VDSina с 1 ядром и 1 ГБ заметно быстрее). Оболочка с сервера удалена. Ветка `feat/google-x86` остаётся как источник сборок x86 (xrdp, Plank avix5) для эталона; папку `google/` в `main` не брать | c982957 |
 | 19.12.2026 | AVIX | **Эталон AVIX OS** в `main`: все ветки AVIX и системные звуки. Читать `docs/ЭТАЛОН-AVIX-OS.md`. Всё принято владельцем, включая звуки | b15c859 |
-| 18.12.2026 | insgames | Архивы xrdp x86 и jammy со вставкой папок с Mac (проверено с Mac на insgames); закрытый ключ RDP убран из `jammy/out`, у каждого сервера свой | c7fbe45 |
-| 18.12.2026 | AVIX | Вставка папок с Mac в AVIX (arm64), «Отправить в Мои документы», файлы видны только готовыми | 22be1fc |
-| 18.12.2026 | insgames | Предел AVIX 3,5 ядра, `machine.slice` CPUWeight=50 | 562f938 |
