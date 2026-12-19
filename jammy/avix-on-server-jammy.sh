@@ -163,6 +163,7 @@ tar -C "$A/overlay" -cf - --exclude=.DS_Store --exclude=./etc/casper.conf --excl
     --exclude=./etc/sysctl.d/90-avix-memory.conf --exclude=./etc/systemd/zram-generator.conf \
     --exclude=./usr/share/plymouth . | tar -C / --no-same-owner --no-overwrite-dir --keep-directory-symlink -xf -
 install -d /etc/X11/xorg.conf.d
+install -D -m 644 "$A/config/packages.list" /usr/share/avix/base-packages   # состав AVIX: назначенный администратор его не удаляет
 
 log "Настройка (разделы chroot-configure.sh, безопасные для работающего сервера)"
 locale-gen ru_RU.UTF-8 en_US.UTF-8 >/dev/null

@@ -47,6 +47,7 @@ tar -C "$HERE/overlay" -cf - --exclude=.DS_Store --exclude=./etc/casper.conf --e
     --exclude=./usr/share/applications/avix-installer.desktop --exclude=./usr/share/applications/avix-network.desktop \
     --exclude=./usr/share/plymouth . | tar -C / --no-same-owner --no-overwrite-dir --keep-directory-symlink -xf -
 install -d /etc/X11/xorg.conf.d
+install -D -m 644 "$HERE/config/packages.list" /usr/share/avix/base-packages   # состав AVIX: назначенный администратор его не удаляет
 
 log "Настройка (нужные разделы chroot-configure.sh)"
 CFG="$(mktemp)"

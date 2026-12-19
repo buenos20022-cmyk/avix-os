@@ -1,0 +1,3 @@
+#!/bin/bash
+# «Назначенный администратор» AVIX: программы Ubuntu ставит и удаляет, подтверждая своим паролем (org.avix.apt-apps).
+exec /usr/local/sbin/avix-apt --apps "$@"

@@ -1517,6 +1517,12 @@
     - [x] Менеджер: пользователю не из группы sudo сразу показан Flathub и стоит выше Ubuntu. Проверено от обычной записи:
           `flatpak install --user` ставит и запускает, установка для всех отклоняется.
     - [x] Поставлено на insgames. [ ] Проба владельца.
+- **«Назначенный администратор» (владелец 19.12.2026: ставит и удаляет приложения, но не меняет настройки сервера).**
+    - [x] Группа `avix-apps`: `sudo usermod -aG avix-apps ИМЯ` (снять: `sudo gpasswd -d ИМЯ avix-apps`), действует после нового входа.
+          Свой пароль: `org.avix.apt-apps` + правило `60-avix-apps.rules` (polkit 124; в 22.04 правил JS нет — там спросит администратора).
+    - [x] `avix-apt --apps`: ставит только программы из каталога AppStream; отказ, если установка удаляет другие пакеты; не удаляет части
+          системы и состав AVIX (`/usr/share/avix/base-packages` = config/packages.list); систему не обновляет. Записи — /var/log/avix-apt.log с uid.
+    - [x] Проверено на insgames: 26 попыток и конфликт пакетов; polkit; настоящая установка и удаление xpad. [ ] Ввод пароля в окне — проба.
 - **Chromium во всех сборках x86 (владелец 19.12.2026: «вообще я бы chromium включил во все сборки»).**
     - [x] `extras/chromium/install.sh`: deb из PPA xtradeb, из источника разрешён только Chromium, ключ лежит рядом. Его вызывают
           `build.sh` (шаг extras, ISO), `scripts/avix-on-server.sh` и `jammy/avix-on-server-jammy.sh`. arm64 — как было, `arm64/browser-chromium.sh`.

@@ -345,17 +345,21 @@ def apt_search(q, limit=25, skip=()):
 
 
 # Администратор ли этот пользователь (группа sudo): остальным программы Ubuntu без чужого пароля не поставить
-def is_admin():
+def my_groups():
     names = set()
     for g in os.getgroups():
         try:
             names.add(grp.getgrgid(g).gr_name)
         except KeyError:
             pass
-    return bool(names & {"sudo", "admin"})
+    return names
 
 
-ADMIN = os.getuid() == 0 or is_admin()
+ADMIN = os.getuid() == 0 or bool(my_groups() & {"sudo", "admin"})
+# «Назначенный администратор» (группа avix-apps): программы Ubuntu ставит и удаляет своим паролем, систему не меняет
+APPS = not ADMIN and "avix-apps" in my_groups()
+HELPER = APT_HELPER + "-apps" if APPS else APT_HELPER
+WHOSE = "ваш пароль" if APPS else "пароль администратора"
 
 
 # Программы Ubuntu (не библиотеки и не дополнения) — из каталога AppStream, который apt кладёт в /var/lib/app-info:
@@ -742,7 +746,7 @@ class Manager(Gtk.ApplicationWindow):
         box.pack_start(line, False, False, 0)
         # Flathub (песочница) — по умолчанию скрыт (решение владельца 17.12.2026): обычный выбор — пакеты Ubuntu
         self.sandbox = Gtk.CheckButton(label="Показать программы-песочницы Flathub (свежие версии, ставятся только вам)")
-        self.sandbox.set_active(not ADMIN)       # без прав администратора доступен только Flathub — показываем сразу
+        self.sandbox.set_active(not ADMIN and not APPS)       # без прав администратора доступен только Flathub — показываем сразу
         self.sandbox.connect("toggled", lambda *_a: self.on_search(self.entry))
         # разделы: «Игры», «Офис»… — показывают программы раздела, вместе с поиском сужают его
         self.cat, self.cat_label = None, "Все"
@@ -830,14 +834,16 @@ class Manager(Gtk.ApplicationWindow):
         hidden = 0 if self.sandbox.get_active() else len(hub)
         if hidden:
             hub = []
-        groups = [("Ubuntu — для всех пользователей, " + ("спрошу пароль администратора" if ADMIN else
+        groups = [("Ubuntu — для всех пользователей, " + ("спрошу " + WHOSE if ADMIN or APPS else
                                                           "нужен пароль администратора"), apps),
                   ("Flathub — свежие версии, в песочнице; ставлю только вам, без пароля", hub)]
-        for title, items in groups if ADMIN else reversed(groups):     # обычному пользователю сверху то, что он поставит сам
+        for title, items in groups if ADMIN or APPS else reversed(groups):     # обычному пользователю сверху то, что он поставит сам
             if items:
                 self.results.add(self.header(title))
                 for item in items:
                     self.results.add(self.row(item))
+        if APPS:         # назначенному администратору — только программы
+            apt = []
         if apt:          # библиотеки, дополнения, программы без ярлыка — ниже всех
             self.results.add(self.header("Другие пакеты Ubuntu — дополнения, библиотеки, программы для терминала"))
             for item in apt:
@@ -856,13 +862,13 @@ class Manager(Gtk.ApplicationWindow):
             self.say(f"По «{q}»{where} ничего нет. Попробуйте другое слово или по-английски: «photo», «music».", "curious", 5)
         elif hidden or not self.sandbox.get_active():
             more = f" Ещё {hidden} — в песочнице Flathub: отметьте галочку, чтобы увидеть." if hidden else ""
-            self.say(f"Нашёл: {len(apt)}. Ставлю для всех пользователей, спрошу пароль администратора.{more}",
+            self.say(f"Нашёл: {len(apt)}. Ставлю для всех пользователей, спрошу {WHOSE}.{more}",
                      "idea", 6)
         elif not self.hub.ready:
             self.say(f"Нашёл в Ubuntu: {len(apt)}. Каталог Flathub ещё готовится.", "idea", 4)
         else:
             self.say(f"Нашёл: Ubuntu {len(apt)}, Flathub {len(hub)}. Программы Ubuntu ставлю для всех "
-                     "(спрошу пароль администратора), Flathub — только вам.", "idea", 4)
+                     f"(спрошу {WHOSE}), Flathub — только вам.", "idea", 4)
 
     @staticmethod
     def header(text):
@@ -1093,7 +1099,7 @@ class Manager(Gtk.ApplicationWindow):
 
     # --- пакеты Ubuntu: через pkexec и помощник avix-apt (окно пароля администратора с объяснением)
     def apt_job(self, r, args, doing, done_text, pose_do, after):
-        bar = self.progress(r, "Жду пароль администратора…")
+        bar = self.progress(r, f"Жду {WHOSE}…")
         self.vix.working(True, pose_do)
         verb = {"install": "Устанавливаю", "remove": "Удаляю", "upgrade": "Обновляю"}[args[0]]
 
@@ -1104,7 +1110,7 @@ class Manager(Gtk.ApplicationWindow):
                 bar.set_fraction(min(max(frac, 0), 1))
 
         def work():
-            p = subprocess.Popen(["pkexec", APT_HELPER] + args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            p = subprocess.Popen(["pkexec", HELPER] + args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                  stdin=subprocess.DEVNULL, text=True, errors="replace")
             tail, loaded = [], False
             for text in p.stdout:
@@ -1139,7 +1145,7 @@ class Manager(Gtk.ApplicationWindow):
                 x.destroy()
             code = res if isinstance(res, Exception) else res[0]
             if code in (126, 127):     # окно пароля закрыли или пароль не подошёл
-                self.say("Без пароля администратора ничего не менял.", "card", 6)
+                self.say("Без пароля ничего не менял.", "card", 6)
             elif isinstance(res, Exception) or code:
                 why = str(res) if isinstance(res, Exception) else last_line(res[1])
                 self.say(f"Не получилось. {why}", "error", 8)
@@ -1151,7 +1157,7 @@ class Manager(Gtk.ApplicationWindow):
 
     def install_apt(self, r):
         item = r.item
-        self.say(f"Ставлю {item['name']} для всех пользователей компьютера. Система спросит пароль администратора: "
+        self.say(f"Ставлю {item['name']} для всех пользователей компьютера. Система спросит {WHOSE}: "
                  "без него программы в систему не ставятся.", "card")
 
         def after():
@@ -1164,14 +1170,14 @@ class Manager(Gtk.ApplicationWindow):
 
     def remove_apt(self, r):
         item = r.item
-        if not self.ask(f"Удалить {item['name']}?", "Программа уйдёт у всех пользователей компьютера. Система спросит "
-                        "пароль администратора. Настройки в домашних папках останутся."):
+        if not self.ask(f"Удалить {item['name']}?", f"Программа уйдёт у всех пользователей компьютера. Система спросит "
+                        f"{WHOSE}. Настройки в домашних папках останутся."):
             return
 
         def after():
             item["installed"] = None
             item["app"] = None
-        self.say(f"Удаляю {item['name']}. Нужен пароль администратора.", "card")
+        self.say(f"Удаляю {item['name']}. Нужен {WHOSE}.", "card")
         self.apt_job(r, ["remove", item["id"]], f"Удаляю {item['name']}…",
                      f"Убрал {item['name']}. Вернуть можно здесь же.", "remove", after)
 
@@ -1337,7 +1343,7 @@ class Manager(Gtk.ApplicationWindow):
         group("Ваши программы Flatpak — обновлю сам", user)
         group("Flatpak для всех пользователей", system, "sudo flatpak update -y")
         group(f"Программы Ubuntu (список от {apt_date})", apt)
-        if apt:      # обновить все — сами, с окном пароля администратора
+        if apt and not APPS:      # обновить все — сами, с окном пароля администратора
             r = Gtk.ListBoxRow(activatable=False, selectable=False)
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, margin=6, spacing=6)
             r.buttons = Gtk.Box(spacing=6)
