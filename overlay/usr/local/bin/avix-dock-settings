@@ -15,7 +15,7 @@ import subprocess
 SCHEMA = "net.launchpad.plank.dock.settings:/net/launchpad/plank/docks/dock1/"
 CONF = os.path.expanduser("~/.config/avix/dock.json")
 DEFAULTS = {"autohide": False, "menubar_desktop": False, "menubar_fullscreen": True,
-            "bounce": True, "indicators": True}
+            "bounce": True, "indicators": True, "zoom": None}
 BASE_THEME = "/usr/share/plank/themes/AVIX/dock.theme"
 USER_THEME = os.path.expanduser("~/.local/share/plank/themes/AVIX-user/dock.theme")
 
@@ -105,7 +105,7 @@ def xfwm_set(prop, value):
 def main():
     import gi
     gi.require_version("Gtk", "3.0")
-    from gi.repository import Gtk
+    from gi.repository import GLib, Gtk
 
     c = load_conf()
 
@@ -144,7 +144,21 @@ def main():
         s.set_value(value)
         s.set_size_request(220, -1)
         s.set_draw_value(False)
-        s.connect("value-changed", lambda w: on_change(int(w.get_value())))
+        state = {"timer": 0, "last": int(value)}
+
+        def apply():        # пока ползунок тянут — не чаще 20 раз в секунду и только новые значения
+            state["timer"] = 0
+            v = int(s.get_value())
+            if v != state["last"]:
+                state["last"] = v
+                on_change(v)
+            return False
+
+        def changed(_w):
+            if not state["timer"]:
+                state["timer"] = GLib.timeout_add(50, apply)
+        s.connect("value-changed", changed)
+        s.connect("destroy", lambda _w: state["timer"] and (GLib.source_remove(state["timer"]), apply()))
         return s
 
     def num(text, default):
@@ -153,19 +167,39 @@ def main():
         except ValueError:
             return default
 
+    def scale(lo, hi, step, value, left, right, on_change):
+        """Ползунок с подписями краёв, как в macOS. Док меняется сразу, пока ползунок тянут."""
+        s = slider(lo, hi, step, value, on_change)
+        s.add_mark(lo, Gtk.PositionType.BOTTOM, "<small>%s</small>" % left)
+        s.add_mark(hi, Gtk.PositionType.BOTTOM, "<small>%s</small>" % right)
+        return s
+
     # ---------- Док ----------
     section("Док")
-    row("Размер", slider(32, 72, 4, num("icon-size", 48), lambda v: put("icon-size", str(v))))
+    row("Размер", scale(24, 72, 1, num("icon-size", 48), "малый", "большой", lambda v: put("icon-size", str(v // 2 * 2))))  # Plank держит чётный размер
 
-    zoom_box = Gtk.Box(spacing=8)
-    zoom_on = Gtk.CheckButton(label="Увеличение", active=get("zoom-enabled") == "true")
-    zoom = slider(110, 200, 10, num("zoom-percent", 160), lambda v: put("zoom-percent", str(v)))
-    zoom.set_sensitive(zoom_on.get_active())
+    # Увеличение, как в macOS: галочка включает, ползунок — насколько растут значки. На «мин.» и без галочки
+    # значки не растут совсем, и Plank не анимирует док под мышью. Ползунок двигается и без галочки.
+    percent = num("zoom-percent", 160)
+    if get("zoom-enabled") == "true":
+        c["zoom"] = True
+    elif percent > 100 or c["zoom"] is None:    # выключено галочкой или облегчённым режимом
+        c["zoom"] = False
+
+    zoom_on = Gtk.CheckButton(label="Увеличение", active=c["zoom"])
+
+    def apply_zoom():
+        v = int(zoom.get_value())
+        put("zoom-percent", str(v))
+        put("zoom-enabled", "true" if zoom_on.get_active() and v > 100 else "false")
+
+    zoom = scale(100, 200, 5, percent, "мин.", "макс.", lambda _v: apply_zoom())
 
     def zoom_toggled(b):
-        put("zoom-enabled", "true" if b.get_active() else "false")
-        zoom.set_sensitive(b.get_active())
+        conf_set("zoom", b.get_active())
+        apply_zoom()
     zoom_on.connect("toggled", zoom_toggled)
+    zoom_box = Gtk.Box(spacing=12)
     zoom_box.pack_start(zoom_on, True, True, 0)
     zoom_box.pack_end(zoom, False, False, 0)
     box.pack_start(zoom_box, False, False, 0)

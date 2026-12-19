@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+<title>AVIX Punto</title><defs>
+<linearGradient id="side" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1f7bf2"/><stop offset="1" stop-color="#0636a8"/></linearGradient>
+<linearGradient id="rim" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#b4e4ff"/><stop offset=".45" stop-color="#4fa4ff"/><stop offset="1" stop-color="#2a72ee"/></linearGradient>
+<linearGradient id="face" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1a429f"/><stop offset="1" stop-color="#071b5c"/></linearGradient>
+<linearGradient id="txt" x1="0" y1="0" x2="0" y2="96" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#d9e8ff"/></linearGradient>
+<linearGradient id="arr" x1="300" y1="40" x2="440" y2="190" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#1468f5"/><stop offset=".6" stop-color="#16b4ff"/><stop offset="1" stop-color="#4fe6ff"/></linearGradient>
+</defs>
+<path d="M270 38H350C402 38 434 70 434 118H470C483 118 488 130 480 139L420 201C414 207 406 207 400 201L340 139C332 130 337 118 350 118H384C384 98 372 88 350 88H270Z" fill="url(#arr)" stroke="#06206f" stroke-width="8" stroke-linejoin="round"/><g transform="rotate(180 256 256)"><path d="M270 38H350C402 38 434 70 434 118H470C483 118 488 130 480 139L420 201C414 207 406 207 400 201L340 139C332 130 337 118 350 118H384C384 98 372 88 350 88H270Z" fill="url(#arr)" stroke="#06206f" stroke-width="8" stroke-linejoin="round"/></g>
+<g transform="translate(12 12)"><rect width="284" height="284" rx="62" fill="url(#side)" stroke="#06206f" stroke-width="8"/>
+<rect x="4" y="4" width="276" height="250" rx="58" fill="url(#rim)"/><rect x="28" y="24" width="228" height="202" rx="40" fill="url(#face)"/><g transform="translate(58.0 77)" fill="none" stroke="url(#txt)" stroke-width="27"><path d="M13.5 0V96M13.5 13.5H41a21 21 0 0 1 0 42H13.5"/><path d="M27 60H53L76 96H45Z" fill="url(#txt)" stroke="none"/><path d="M104.500 0V57a25 25 0 0 0 50 0V0"/></g></g>
+<g transform="translate(216 216)"><rect width="284" height="284" rx="62" fill="url(#side)" stroke="#06206f" stroke-width="8"/>
+<rect x="4" y="4" width="276" height="250" rx="58" fill="url(#rim)"/><rect x="28" y="24" width="228" height="202" rx="40" fill="url(#face)"/><g transform="translate(58.0 77)" fill="url(#txt)"><path d="M0 0H68V25H27V36H62V60H27V71H68V96H0Z"/><path d="M88 0H115L141 49V0H168V96H141L115 47V96H88Z"/></g></g>
+</svg>

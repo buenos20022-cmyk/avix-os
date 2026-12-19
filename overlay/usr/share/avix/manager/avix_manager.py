@@ -682,7 +682,10 @@ class Manager(Gtk.ApplicationWindow):
     def search_page(self):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.entry = Gtk.SearchEntry(placeholder_text="Название или для чего: «редактор фото», «vlc», «торрент»")
-        self.entry.connect("search-changed", self.on_search)     # ищет сам, пока печатают (с 2 букв)
+        self.entry.connect("search-changed", self.on_typed)      # ищет сам, пока печатают (с 2 букв)
+        # AVIX Punto держит набираемое слово у себя до пробела или Enter: в поле его ещё нет и search-changed молчит
+        self.draft, self.draft_timer, self.asked = "", 0, None
+        self.entry.connect("preedit-changed", self.on_draft)
         self.entry.connect("activate", self.on_search)           # Enter — искать сейчас же
         line = Gtk.Box(spacing=6)
         line.pack_start(self.entry, True, True, 0)
@@ -719,8 +722,29 @@ class Manager(Gtk.ApplicationWindow):
         self.cat, self.cat_label = cat, label
         self.on_search(self.entry)
 
+    def on_draft(self, _entry, draft):
+        self.draft = draft
+        if self.draft_timer:
+            GLib.source_remove(self.draft_timer)
+        self.draft_timer = GLib.timeout_add(200, self.draft_search)
+
+    def draft_search(self):
+        self.draft_timer = 0
+        self.on_typed()
+        return False
+
+    def on_typed(self, *_a):
+        if self.typed() != self.asked:      # иначе слово просто передано полю — ответ уже на экране
+            self.on_search(self.entry)
+
+    def typed(self):
+        """Текст поля вместе со словом, которое ещё набирают."""
+        text, at = self.entry.get_text(), self.entry.get_position()
+        return (text[:at] + self.draft + text[at:]).strip()
+
     def on_search(self, entry):
-        q = entry.get_text().strip()
+        q = self.typed()
+        self.asked = q
         cat = self.cat
         self.query_no += 1
         number = self.query_no

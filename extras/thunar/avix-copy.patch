@@ -1,0 +1,393 @@
+--- a/thunar/thunar-gio-extensions.c
++++ b/thunar/thunar-gio-extensions.c
+@@ -708,6 +708,88 @@
+ 
+ 
+ 
++/* AVIX: files from the connected computer (RDP clipboard, drives) come through FUSE. GLib copies them in
++ * blocks of 1 MB, so on a slow link the progress bar stands still for many seconds. */
++static gboolean
++thunar_g_file_is_on_fuse (GFile *file)
++{
++  GFileInfo   *info;
++  const gchar *type;
++  gboolean     result = FALSE;
++
++  info = g_file_query_filesystem_info (file, G_FILE_ATTRIBUTE_FILESYSTEM_TYPE, NULL, NULL);
++  if (info != NULL)
++    {
++      type = g_file_info_get_attribute_string (info, G_FILE_ATTRIBUTE_FILESYSTEM_TYPE);
++      result = type != NULL && g_str_has_prefix (type, "fuse");
++      g_object_unref (info);
++    }
++  return result;
++}
++
++
++
++static gboolean
++thunar_g_file_copy_stepwise (GFile                *source,
++                             GFile                *destination,
++                             GFileCopyFlags        flags,
++                             GCancellable         *cancellable,
++                             GFileProgressCallback progress_callback,
++                             gpointer              progress_callback_data,
++                             GError              **error)
++{
++  GFileInputStream  *in;
++  GFileOutputStream *out;
++  GFileInfo         *info;
++  goffset            total = 0;
++  goffset            done = 0;
++  gssize             n = -1;
++  gboolean           success = FALSE;
++  gchar             *buffer;
++
++  in = g_file_read (source, cancellable, error);
++  if (in == NULL)
++    return FALSE;
++
++  info = g_file_input_stream_query_info (in, G_FILE_ATTRIBUTE_STANDARD_SIZE, cancellable, NULL);
++  if (info != NULL)
++    {
++      total = g_file_info_get_size (info);
++      g_object_unref (info);
++    }
++
++  out = g_file_create (destination, G_FILE_CREATE_NONE, cancellable, error);
++  if (out != NULL)
++    {
++      buffer = g_malloc (64 * 1024);
++      while ((n = g_input_stream_read (G_INPUT_STREAM (in), buffer, 64 * 1024, cancellable, error)) > 0)
++        {
++          if (!g_output_stream_write_all (G_OUTPUT_STREAM (out), buffer, n, NULL, cancellable, error))
++            break;
++          done += n;
++          if (progress_callback != NULL)
++            progress_callback (done, MAX (done, total), progress_callback_data);
++        }
++      g_free (buffer);
++
++      if (n == 0)
++        success = g_output_stream_close (G_OUTPUT_STREAM (out), cancellable, error);
++      else
++        g_output_stream_close (G_OUTPUT_STREAM (out), NULL, NULL);
++      g_object_unref (out);
++
++      /* like g_file_copy(): permissions and dates, failure is not an error */
++      if (success)
++        g_file_copy_attributes (source, destination, flags, cancellable, NULL);
++    }
++
++  g_input_stream_close (G_INPUT_STREAM (in), NULL, NULL);
++  g_object_unref (in);
++  return success;
++}
++
++
++
+ /**
+  * thunar_g_file_copy:
+  * @source                 : input #GFile
+@@ -816,7 +898,10 @@
+     g_file_delete (partial, NULL, error);
+ 
+   /* copy file to .partial */
+-  success = g_file_copy (source, partial, flags, cancellable, progress_callback, progress_callback_data, error);
++  if (thunar_g_file_is_on_fuse (source))
++    success = thunar_g_file_copy_stepwise (source, partial, flags, cancellable, progress_callback, progress_callback_data, error);
++  else
++    success = g_file_copy (source, partial, flags, cancellable, progress_callback, progress_callback_data, error);
+ 
+   if (success)
+     {
+--- a/thunar/thunar-transfer-job.c
++++ b/thunar/thunar-transfer-job.c
+@@ -19,10 +19,16 @@
+  * Boston, MA 02110-1301, USA.
+  */
+ 
++#ifndef _GNU_SOURCE
++#define _GNU_SOURCE /* renameat2 */
++#endif
+ #ifdef HAVE_CONFIG_H
+ #include <config.h>
+ #endif
+ 
++#include <errno.h>
++#include <fcntl.h>
++#include <stdio.h>
+ #include <gio/gio.h>
+ 
+ #include <thunar/thunar-application.h>
+@@ -39,7 +45,7 @@
+ 
+ 
+ /* seconds before we show the transfer rate + remaining time */
+-#define MINIMUM_TRANSFER_TIME (2 * G_USEC_PER_SEC) /* 2 seconds */
++#define MINIMUM_TRANSFER_TIME (1 * G_USEC_PER_SEC) /* AVIX: 1 second, was 2 */
+ 
+ 
+ 
+@@ -106,6 +112,7 @@
+   gboolean                file_size_binary;
+   ThunarParallelCopyMode  parallel_copy_mode;
+   ThunarUsePartialMode    transfer_use_partial;
++  gboolean                staging; /* AVIX: copying into a temporary folder */
+   ThunarVerifyFileMode    transfer_verify_file;
+ };
+ 
+@@ -657,7 +664,8 @@
+     }
+   else
+     {
+-      if (add_to_operation && thunar_job_get_log_mode (THUNAR_JOB (job)) == THUNAR_OPERATION_LOG_OPERATIONS)
++      /* AVIX: no operation while a folder is copied under a temporary name, see ttj_stage_directory() */
++      if (add_to_operation && operation != NULL && thunar_job_get_log_mode (THUNAR_JOB (job)) == THUNAR_OPERATION_LOG_OPERATIONS)
+         {
+           if (copy_flags & G_FILE_COPY_OVERWRITE)
+             thunar_job_operation_overwrite (operation, target_file);
+@@ -800,6 +808,128 @@
+ 
+ 
+ 
++/* AVIX: a folder is copied as the hidden ".<name>.avix-copy-XXXXXXXX" next to its destination and renamed
++ * when it is complete, so the desktop and folder windows never show a half copied folder.
++ * Returns NULL if the usual way is to be used: not a folder, or the folder exists already (merge, ask). */
++static GFile *
++ttj_stage_directory (ThunarTransferJob  *job,
++                     ThunarTransferNode *node,
++                     GFile             **target_file)
++{
++  GFile *parent;
++  GFile *staged;
++  GFile *duplicate;
++  gchar *base_name;
++  gchar *name;
++
++  if (g_file_query_file_type (node->source_file, G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, NULL) != G_FILE_TYPE_DIRECTORY
++      || !g_file_is_native (*target_file))
++    return NULL;
++
++  /* a copy next to the original: "name (copy 1)" */
++  if (g_file_equal (node->source_file, *target_file))
++    {
++      duplicate = thunar_io_jobs_util_next_duplicate_file (THUNAR_JOB (job), node->source_file,
++                                                           THUNAR_NEXT_FILE_NAME_MODE_COPY, NULL);
++      if (duplicate == NULL)
++        return NULL;
++      g_object_unref (*target_file);
++      *target_file = duplicate;
++    }
++
++  if (g_file_query_file_type (*target_file, G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, NULL) != G_FILE_TYPE_UNKNOWN)
++    return NULL;
++
++  parent = g_file_get_parent (*target_file);
++  base_name = g_file_get_basename (*target_file);
++  /* 255 bytes is the limit; the name is only for people who look at hidden files */
++  if (strlen (base_name) > 200)
++    name = g_strdup_printf (".avix-copy-%08x", g_random_int ());
++  else
++    name = g_strdup_printf (".%s.avix-copy-%08x", base_name, g_random_int ());
++  staged = g_file_get_child (parent, name);
++  g_free (name);
++  g_free (base_name);
++  g_object_unref (parent);
++  return staged;
++}
++
++
++
++static GFile *
++ttj_unstage_directory (ThunarTransferJob *job,
++                       GFile             *staged_file,
++                       GFile             *target_file,
++                       GError           **error)
++{
++  GFile  *final_file = g_object_ref (target_file);
++  GFile  *next;
++  GError *err = NULL;
++  guint   n = 0;
++
++  /* never overwrites: if the name was taken meanwhile, use "name (copy 1)" */
++  while (TRUE)
++    {
++      if (renameat2 (AT_FDCWD, g_file_peek_path (staged_file),
++                     AT_FDCWD, g_file_peek_path (final_file), RENAME_NOREPLACE) == 0)
++        return final_file;
++
++      if (errno == EINVAL || errno == ENOSYS) /* file system without RENAME_NOREPLACE */
++        {
++          if (g_file_query_file_type (final_file, G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, NULL) != G_FILE_TYPE_UNKNOWN)
++            errno = EEXIST;
++          else if (rename (g_file_peek_path (staged_file), g_file_peek_path (final_file)) == 0)
++            return final_file;
++        }
++
++      if (errno != EEXIST || n >= 1000)
++        {
++          g_set_error_literal (error, G_IO_ERROR, g_io_error_from_errno (errno), g_strerror (errno));
++          g_object_unref (final_file);
++          return NULL;
++        }
++
++      next = thunar_io_jobs_util_next_renamed_file (THUNAR_JOB (job), staged_file, target_file, ++n, &err);
++      g_object_unref (final_file);
++      if (next == NULL)
++        {
++          g_propagate_error (error, err);
++          return NULL;
++        }
++      final_file = next;
++    }
++}
++
++
++
++/* delete our own unfinished copy; never follows symlinks */
++static void
++ttj_delete_staged (GFile *file)
++{
++  GFileEnumerator *children;
++  GFileInfo       *info;
++
++  if (g_file_query_file_type (file, G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, NULL) == G_FILE_TYPE_DIRECTORY)
++    {
++      children = g_file_enumerate_children (file, G_FILE_ATTRIBUTE_STANDARD_NAME,
++                                            G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, NULL, NULL);
++      if (children != NULL)
++        {
++          while ((info = g_file_enumerator_next_file (children, NULL, NULL)) != NULL)
++            {
++              GFile *child = g_file_get_child (file, g_file_info_get_name (info));
++              ttj_delete_staged (child);
++              g_object_unref (child);
++              g_object_unref (info);
++            }
++          g_object_unref (children);
++        }
++    }
++  g_file_delete (file, NULL, NULL);
++}
++
++
++
+ static void
+ thunar_transfer_job_copy_node (ThunarTransferJob  *job,
+                                ThunarJobOperation *operation,
+@@ -821,6 +951,10 @@
+   const gchar          *fs_type;
+   gboolean              should_use_copy_name;
+   gboolean              use_fat_name_scheme;
++  GFile                *staged_file = NULL;
++  gboolean              parent_staging = job->staging;
++  /* moving between disks deletes the source files one by one: never hide the only copy */
++  gboolean              operation_allows_staging = (job->type == THUNAR_TRANSFER_JOB_COPY);
+ 
+   _thunar_return_if_fail (THUNAR_IS_TRANSFER_JOB (job));
+   _thunar_return_if_fail (node != NULL && G_IS_FILE (node->source_file));
+@@ -946,13 +1080,19 @@
+       /* update progress information */
+       exo_job_info_message (EXO_JOB (job), "%s", g_file_info_get_display_name (info));
+ 
++      /* AVIX: a new folder appears only when it has been copied completely */
++      staged_file = NULL;
++      if (target_file_list_return != NULL && operation_allows_staging)
++        staged_file = ttj_stage_directory (job, node, &target_file);
++
+ retry_copy:
+       thunar_transfer_job_check_pause (job);
++      job->staging = (staged_file != NULL || parent_staging);
+ 
+       /* copy the item specified by this node (not recursively) */
+-      real_target_file = thunar_transfer_job_copy_file (job, operation,
++      real_target_file = thunar_transfer_job_copy_file (job, staged_file != NULL ? NULL : operation,
+                                                         node->source_file,
+-                                                        target_file,
++                                                        staged_file != NULL ? staged_file : target_file,
+                                                         node->replace_confirmed,
+                                                         node->rename_confirmed,
+                                                         &err);
+@@ -962,24 +1102,47 @@
+           if (G_LIKELY (node->source_file != real_target_file))
+             {
+               /* notify the thumbnail cache of the copy operation */
+-              thunar_thumbnail_cache_copy_file (thumbnail_cache,
+-                                                node->source_file,
+-                                                real_target_file);
++              if (!job->staging)
++                thunar_thumbnail_cache_copy_file (thumbnail_cache,
++                                                  node->source_file,
++                                                  real_target_file);
+ 
+               /* check if we have children to copy */
+               if (node->children != NULL)
+                 {
+                   /* copy all children of this node */
+-                  thunar_transfer_job_copy_node (job, operation, node->children, NULL, real_target_file, NULL, &err);
++                  thunar_transfer_job_copy_node (job, staged_file != NULL ? NULL : operation, node->children, NULL, real_target_file, NULL, &err);
+ 
+                   /* free resources allocted for the children */
+                   thunar_transfer_node_free (node->children);
+                   node->children = NULL;
+                 }
+ 
++              /* AVIX: everything is there, give the folder its real name */
++              if (staged_file != NULL && err == NULL
++                  && !exo_job_set_error_if_cancelled (EXO_JOB (job), &err))
++                {
++                  GFile *final_file = ttj_unstage_directory (job, staged_file, target_file, &err);
++                  if (final_file != NULL)
++                    {
++                      g_object_unref (real_target_file);
++                      real_target_file = final_file;
++                      g_clear_object (&staged_file);
++                      if (operation != NULL && thunar_job_get_log_mode (THUNAR_JOB (job)) == THUNAR_OPERATION_LOG_OPERATIONS)
++                        thunar_job_operation_add (operation, node->source_file, real_target_file);
++                    }
++                }
++
+               /* check if the child copy failed */
+               if (G_UNLIKELY (err != NULL))
+                 {
++                  /* AVIX: cancelled, the source is untouched: do not leave an incomplete folder behind */
++                  if (staged_file != NULL)
++                    {
++                      ttj_delete_staged (staged_file);
++                      g_clear_object (&staged_file);
++                    }
++                  g_object_unref (info);
+                   /* outa here, freeing the target paths */
+                   g_object_unref (real_target_file);
+                   g_object_unref (target_file);
+@@ -1043,6 +1206,9 @@
+             }
+         }
+ 
++      g_clear_object (&staged_file);
++      job->staging = parent_staging;
++
+       /* release the guessed target file */
+       g_clear_object (&target_file);
+ 
+@@ -1852,7 +2018,18 @@
+           /* insert long dash */
+           g_string_append (status, " \xE2\x80\x94 ");
+ 
+-          if (remaining_time > 60 * 60)
++          /* AVIX: Thunar 4.18 has no Russian translation for these lines */
++          if (g_str_has_prefix (g_get_language_names ()[0], "ru"))
++            {
++              if (remaining_time >= 60 * 60)
++                g_string_append_printf (status, "осталось около %lu ч %lu мин", remaining_time / 3600, remaining_time / 60 % 60);
++              else if (remaining_time >= 60)
++                g_string_append_printf (status, "осталось около %lu мин %lu с", remaining_time / 60, remaining_time % 60);
++              else
++                g_string_append_printf (status, "осталось около %lu с", remaining_time);
++              g_string_append_printf (status, " (%s/с)", transfer_rate_str);
++            }
++          else if (remaining_time > 60 * 60)
+             {
+               remaining_time = (gulong) (remaining_time / (60 * 60));
+               g_string_append_printf (status, ngettext ("%lu hour remaining (%s/sec)",

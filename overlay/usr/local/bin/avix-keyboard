@@ -63,12 +63,21 @@ def punto_conf():
 
 
 def punto_on():
-    return bool(punto_conf().get("enabled", True))
+    return bool(punto_conf().get("enabled", False))
 
 
-def punto_set(on):
+def punto_never():
+    words = punto_conf().get("never")
+    return [str(w) for w in words] if isinstance(words, list) else []
+
+
+def punto_set(on=None, never=None):
     d = punto_conf()
-    d["enabled"] = bool(on)
+    if on is not None:
+        d["enabled"] = bool(on)
+    if never is not None:
+        d["never"] = list(never)
+    d.setdefault("enabled", False)
     d.setdefault("never", [])
     os.makedirs(os.path.dirname(PUNTO), exist_ok=True)
     tmp = PUNTO + ".tmp"
@@ -80,10 +89,13 @@ def punto_set(on):
 def window():
     import gi
     gi.require_version("Gtk", "3.0")
-    from gi.repository import Gtk
+    gi.require_version("Gdk", "3.0")
+    from gi.repository import Gdk, GdkPixbuf, GLib, Gtk
+    sys.path.insert(0, "/usr/share/avix/punto")
+    import avix_layout
 
     win = Gtk.Window(title="Раскладка клавиатуры")
-    win.set_icon_name("preferences-desktop-keyboard")
+    win.set_icon_name("avix-punto")
     win.set_border_width(18)
     win.set_resizable(False)
     win.set_position(Gtk.WindowPosition.CENTER)
@@ -108,21 +120,84 @@ def window():
             box.pack_start(lab, False, False, 0)
     box.pack_start(Gtk.Separator(), False, False, 6)
     row = Gtk.Box(spacing=12)
+    side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, valign=Gtk.Align.CENTER)
+    pic, lang = Gtk.Image(), Gtk.Label(width_chars=11)
+    side.pack_start(pic, False, False, 0)
+    side.pack_start(lang, False, False, 0)
+    row.pack_start(side, False, False, 0)
     lab = Gtk.Label(xalign=0)
     lab.set_markup("<b>Автопереключение раскладки</b>\n"
                    "Слово, набранное не в той раскладке, исправляется само:\n"
                    "«ghbdtn» → «привет», «руддщ» → «hello».")
     sw = Gtk.Switch(valign=Gtk.Align.CENTER)
     sw.set_active(punto_on())
-    sw.connect("notify::active", lambda s, _p: punto_set(s.get_active()))
+
+    def show_lang():
+        """Тот же значок, что в верхней панели: язык и включён ли Punto."""
+        c = win.get_style_context().get_color(Gtk.StateFlags.NORMAL)
+        light = c.red + c.green + c.blue < 1.5           # тёмный текст — значит, фон светлый
+        k = win.get_scale_factor()
+        pix = GdkPixbuf.Pixbuf.new_from_file_at_size(
+            os.path.join(avix_layout.ICONS, avix_layout.icon(layout.lang, sw.get_active(), light) + ".svg"), 44 * k, 44 * k)
+        pic.set_from_surface(Gdk.cairo_surface_create_from_pixbuf(pix, k, None))
+        lang.set_text(layout.title)
+
+    layout = avix_layout.Layout(show_lang)
+    sw.connect("notify::active", lambda s, _p: (punto_set(s.get_active()), show_lang()))
+    win.connect("style-updated", lambda _w: show_lang())
+    show_lang()
+
+    def reread():                                        # Punto могли переключить из меню значка
+        if sw.get_active() != punto_on():
+            sw.set_active(punto_on())
+        return True
+    GLib.timeout_add_seconds(1, reread)
     row.pack_start(lab, True, True, 0)
     row.pack_end(sw, False, False, 0)
     box.pack_start(row, False, False, 0)
     note = Gtk.Label(xalign=0)
-    note.set_markup("<small>Backspace сразу после исправления вернёт как было и запомнит это слово.\n"
-                    "По RDP в режиме Unicode исправляет Punto Switcher на вашем компьютере.</small>")
+    note.set_markup("<small>Backspace сразу после исправления вернёт как было. Вернёте то же слово второй раз —\n"
+                    "оно попадёт в исключения, и Punto перестанет его трогать.\n"
+                    "<b>Не включайте вместе с Punto Switcher</b> на компьютере, с которого подключаетесь:\n"
+                    "две программы будут исправлять друг друга.</small>")
     note.get_style_context().add_class("dim-label")
     box.pack_start(note, False, False, 0)
+
+    # исключения: видно, что Punto не исправляет, и можно убрать лишнее
+    more = Gtk.MenuButton(halign=Gtk.Align.START)
+    pop = Gtk.Popover(position=Gtk.PositionType.TOP)
+    inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=10)
+    flow = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, column_spacing=4, row_spacing=4,
+                       min_children_per_line=3, max_children_per_line=3, valign=Gtk.Align.START)
+    scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True,
+                                max_content_height=240)
+    scroll.add(flow)
+    inner.pack_start(Gtk.Label(label="Эти слова Punto не исправляет. Щёлкните, чтобы убрать:", xalign=0),
+                     False, False, 0)
+    inner.pack_start(scroll, False, False, 0)
+    clear = Gtk.Button(label="Очистить список", halign=Gtk.Align.START)
+    inner.pack_start(clear, False, False, 0)
+    inner.show_all()
+    pop.add(inner)
+    more.set_popover(pop)
+
+    def fill():
+        words = punto_never()
+        for c in flow.get_children():
+            c.destroy()
+        for w in sorted(words):
+            b = Gtk.Button(label=f"{w}  ×", tooltip_text="Убрать из исключений")
+            b.connect("clicked", lambda _b, w=w: (punto_set(never=[x for x in punto_never() if x != w]), fill()))
+            flow.add(b)
+        more.set_label(f"Исключения: {len(words)}…" if words else "Исключений нет")
+        more.set_sensitive(bool(words))
+        if not words:
+            pop.popdown()
+        flow.show_all()
+    clear.connect("clicked", lambda _b: (punto_set(never=[]), fill()))
+    more.connect("toggled", lambda b: b.get_active() and fill())
+    fill()
+    box.pack_start(more, False, False, 0)
     win.add(box)
     win.connect("destroy", Gtk.main_quit)
     win.show_all()
