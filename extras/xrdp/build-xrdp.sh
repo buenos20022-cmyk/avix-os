@@ -13,6 +13,7 @@ tar xf xrdp-0.10.7.tar.gz && tar xf xorgxrdp-0.10.5.tar.gz
 patch -d xrdp-0.10.7 -p0 --forward < avix-gfx-32bpp.patch || patch -d xrdp-0.10.7 -p1 --forward < avix-gfx-32bpp.patch
 patch -d xrdp-0.10.7 -p1 --forward < avix-clipboard.patch
 patch -d xrdp-0.10.7 -p1 --forward < avix-clipboard-dirs.patch
+patch -d xrdp-0.10.7 -p1 --forward < avix-clipboard-dirs-out.patch
 patch -d xrdp-0.10.7 -p1 --forward < avix-camera.patch
 patch -d xrdp-0.10.7 -p1 --forward < avix-audio.patch
 patch -d xrdp-0.10.7 -p1 --forward < avix-unicode.patch

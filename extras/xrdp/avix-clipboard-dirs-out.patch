@@ -1,0 +1,542 @@
+AVIX: folders copied here and pasted on the RDP client, with everything in them. Files over 2 GB, paths over
+255 bytes, real file times. A folder with too many files is refused as a whole. Apply after avix-clipboard-dirs.patch.
+
+--- a/sesman/chansrv/clipboard_file.c
++++ b/sesman/chansrv/clipboard_file.c
+@@ -27,6 +27,11 @@
+ #endif
+ 
+ #include <ctype.h>
++#include <dirent.h>
++#include <fcntl.h>
++#include <stdio.h>
++#include <sys/stat.h>
++#include <unistd.h>
+ #include <sys/time.h>
+ #include <X11/Xlib.h>
+ #include <X11/Xatom.h>
+@@ -53,13 +58,20 @@
+ 
+ struct cb_file_info
+ {
+-    char *pathname;
+-    char *filename;
++    char *path; /* file on this side */
++    char *name; /* name for the client: "file", or "dir\\file" in a folder */
+     int flags;
+-    int size;
++    long long size;
+     tui64 time;
+ };
+ 
++/* A folder with more than this is refused as a whole: the client would wait
++ * too long for the list */
++#define CB_MAX_FILES 20000
++#define CB_MAX_DEPTH 64
++/* CLIPRDR_FILEDESCRIPTOR has a fixed-size name, in UTF-16 words, with '\0' */
++#define CB_MAX_NAME 260
++
+ static struct list *g_files_list = 0;
+ 
+ /* used when server is asking for file info from the client */
+@@ -124,57 +136,26 @@
+ }
+ 
+ /**
+- * Allocates a alloc_cb_file_info struct
++ * Allocates a cb_file_info struct
+  *
+  * The memory for the struct is allocated in such a way that a single
+  * free() call can be used to de-allocate it
+- *
+- * Filename elements are copied into the struct
+  */
+ static struct cb_file_info *
+-alloc_cb_file_info(const char *full_name)
++alloc_cb_file_info(const char *path, const char *name)
+ {
+-    struct cb_file_info *result = NULL;
+-
+-    /* Find the last path separator in the string */
+-    const char *psep = strrchr(full_name, '/');
+-
+-    /* Separate the name into a path and an unqualified name */
+-    const char *path_ptr = "/";
+-    unsigned int path_len = 1;
+-    const char *name_ptr;
+-
+-    if (psep == NULL)
+-    {
+-        name_ptr = full_name;
+-    }
+-    else if (psep == full_name)
+-    {
+-        name_ptr = full_name + 1;
+-    }
+-    else
+-    {
+-        path_ptr = full_name;
+-        path_len = psep - full_name;
+-        name_ptr = psep + 1;
+-    }
+-
+-    /* Allocate a block big enough for the struct, and
+-     * for both the strings */
+-    unsigned int name_len = strlen(name_ptr);
+-    unsigned int alloc_size = sizeof(struct cb_file_info) +
+-                              (path_len + 1) + (name_len + 1);
++    size_t path_size = strlen(path) + 1;
++    size_t name_size = strlen(name) + 1;
++    struct cb_file_info *result;
+ 
+-    result = (struct cb_file_info *)malloc(alloc_size);
++    result = (struct cb_file_info *)
++             malloc(sizeof(struct cb_file_info) + path_size + name_size);
+     if (result != NULL)
+     {
+-        /* Get a pointer to the first byte past the struct */
+-        result->pathname = (char *)(result + 1);
+-        result->filename = result->pathname + path_len + 1;
+-        memcpy(result->pathname, path_ptr, path_len);
+-        result->pathname[path_len] = '\0';
+-        memcpy(result->filename, name_ptr, name_len);
+-        result->filename[name_len] = '\0';
++        result->path = (char *)(result + 1);
++        result->name = result->path + path_size;
++        memcpy(result->path, path, path_size);
++        memcpy(result->name, name, name_size);
+     }
+ 
+     return result;
+@@ -212,12 +193,184 @@
+ }
+ 
+ /*****************************************************************************/
++/* Join two parts of a path. The result must be free'd by the caller */
++static char *
++join_path(const char *dir, char sep, const char *name)
++{
++    size_t dir_len = strlen(dir);
++    size_t size = dir_len + 1 + strlen(name) + 1;
++    char *result;
++
++    if (dir_len > 0 && dir[dir_len - 1] == sep)
++    {
++        --dir_len; /* "/" + "file" */
++    }
++    result = (char *)malloc(size);
++    if (result != NULL)
++    {
++        snprintf(result, size, "%.*s%c%s", (int)dir_len, dir, sep, name);
++    }
++    return result;
++}
++
++/*****************************************************************************/
++/* Where a link found in a folder points to, if that is a plain file we can
++ * send. Links to folders are not followed: they may lead in circles.
++ *
++ * @return 0 and *st filled in, or 1 */
++static int
++clipboard_stat_link(const char *path, struct stat *st)
++{
++    char target[1024];
++    char *dir;
++    char *full = NULL;
++    int rv = 1;
++    ssize_t len = readlink(path, target, sizeof(target) - 1);
++
++    if (len <= 0 || len >= (ssize_t)sizeof(target) - 1)
++    {
++        return 1;
++    }
++    target[len] = '\0';
++    if (target[0] == '/')
++    {
++        full = strdup(target);
++    }
++    else if ((dir = strdup(path)) != NULL)
++    {
++        *(strrchr(dir, '/') + 1) = '\0';
++        full = join_path(dir, '/', target);
++        free(dir);
++    }
++    /* Our own FUSE filesystem can't be touched: we would wait for ourselves.
++     * lstat(), as one link could lead to another one which goes there */
++    if (full != NULL && !xfuse_path_in_xfuse_fs(full) &&
++            lstat(full, st) == 0 && S_ISREG(st->st_mode))
++    {
++        rv = 0;
++    }
++    free(full);
++    return rv;
++}
++
++/*****************************************************************************/
++/* Add a file, or a folder with everything in it, to g_files_list. What can't
++ * be sent is logged and left out.
++ *
++ * @param path file on this side
++ * @param name its name for the client
++ * @param depth 0 for what the user has selected
++ * @return 0, or 1 if the whole list has to be refused */
++static int
++clipboard_add_path(const char *path, const char *name, int depth)
++{
++    struct cb_file_info *cfi;
++    struct stat st;
++    struct dirent **entries;
++    int count;
++    int i;
++    int rv = 0;
++
++    /*
++     * Before we look at the file, see if it's in the FUSE filesystem. If it is,
++     * we can't call normal file checking functions, as these will result in
++     * a deadlock */
++    if (xfuse_path_in_xfuse_fs(path))
++    {
++        LOG(LOG_LEVEL_ERROR, "clipboard_add_path: Can't add client-side file "
++            "%s to clipboard", path);
++        return 0;
++    }
++    if ((depth == 0 ? stat(path, &st) : lstat(path, &st)) != 0 ||
++            (S_ISLNK(st.st_mode) && clipboard_stat_link(path, &st) != 0))
++    {
++        LOG(LOG_LEVEL_WARNING, "clipboard_add_path: [%s] does not exist, or "
++            "is a link that can't be followed", path);
++        return 0;
++    }
++    if (!S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode))
++    {
++        LOG(LOG_LEVEL_WARNING, "clipboard_add_path: [%s] is not a file or "
++            "a directory", path);
++        return 0;
++    }
++    if (utf8_as_utf16_word_count(name, strlen(name) + 1) > CB_MAX_NAME)
++    {
++        LOG(LOG_LEVEL_WARNING, "clipboard_add_path: name is too long for the "
++            "client [%s]", name);
++        return 0;
++    }
++    if (g_files_list->count >= CB_MAX_FILES)
++    {
++        LOG(LOG_LEVEL_ERROR, "clipboard_add_path: more than %d files, "
++            "nothing is copied", CB_MAX_FILES);
++        return 1;
++    }
++    if ((cfi = alloc_cb_file_info(path, name)) == NULL)
++    {
++        LOG(LOG_LEVEL_ERROR, "clipboard_add_path: Out of memory");
++        return 1;
++    }
++    cfi->size = S_ISDIR(st.st_mode) ? 0 : (long long)st.st_size;
++    cfi->flags = S_ISDIR(st.st_mode) ? CB_FILE_ATTRIBUTE_DIRECTORY :
++                 CB_FILE_ATTRIBUTE_ARCHIVE;
++    cfi->time = ((tui64)st.st_mtime + CB_EPOCH_DIFF) * 10000000LL;
++    list_add_item(g_files_list, (tintptr)cfi);
++
++    if (!S_ISDIR(st.st_mode))
++    {
++        return 0;
++    }
++    if (depth >= CB_MAX_DEPTH)
++    {
++        LOG(LOG_LEVEL_WARNING, "clipboard_add_path: too deep [%s]", path);
++        return 0;
++    }
++
++    /* Sorted, so that the same folder always gives the same list: the client
++     * asks for the data by index, and may ask for the list again */
++    count = scandir(path, &entries, NULL, alphasort);
++    if (count < 0)
++    {
++        LOG(LOG_LEVEL_WARNING, "clipboard_add_path: can't read directory "
++            "[%s]: %s", path, g_get_strerror());
++        return 0;
++    }
++    for (i = 0; i < count; ++i)
++    {
++        const char *entry = entries[i]->d_name;
++
++        if (rv == 0 && strcmp(entry, ".") != 0 && strcmp(entry, "..") != 0)
++        {
++            if (strchr(entry, '\\') != NULL)
++            {
++                LOG(LOG_LEVEL_WARNING, "clipboard_add_path: the client can't "
++                    "have a file named [%s]", entry);
++            }
++            else
++            {
++                char *sub_path = join_path(path, '/', entry);
++                char *sub_name = join_path(name, '\\', entry);
++                rv = (sub_path == NULL || sub_name == NULL) ? 1 :
++                     clipboard_add_path(sub_path, sub_name, depth + 1);
++                free(sub_path);
++                free(sub_name);
++            }
++        }
++        free(entries[i]);
++    }
++    free(entries);
++    return rv;
++}
++
++/*****************************************************************************/
++/* @return 0, or 1 if the whole list has to be refused */
+ static int
+ clipboard_get_file(const char *file, int bytes)
+ {
+     char *full_fn;
+-    struct cb_file_info *cfi;
+-    int result = 1;
++    char *p;
++    int result;
+ 
+     /* x-special/gnome-copied-files */
+     if ((g_strncmp(file, "copy", 4) == 0) && (bytes == 4))
+@@ -246,39 +399,15 @@
+         return 1;
+     }
+ 
+-    /*
+-     * Before we look at the file, see if it's in the FUSE filesystem. If it is,
+-     * we can't call normal file checking functions, as these will result in
+-     * a deadlock */
+-    if (xfuse_path_in_xfuse_fs(full_fn))
+-    {
+-        LOG(LOG_LEVEL_ERROR, "clipboard_get_file: Can't add client-side file "
+-            "%s to clipboard", full_fn);
+-    }
+-    else if (g_directory_exist(full_fn))
+-    {
+-        LOG(LOG_LEVEL_ERROR, "clipboard_get_file: file [%s] is a directory, "
+-            "not supported", full_fn);
+-    }
+-    else if (!g_file_exist(full_fn))
+-    {
+-        LOG(LOG_LEVEL_ERROR, "clipboard_get_file: file [%s] does not exist",
+-            full_fn);
+-    }
+-    else if ((cfi = alloc_cb_file_info(full_fn)) == NULL)
+-    {
+-        LOG(LOG_LEVEL_ERROR, "clipboard_get_file: Out of memory");
+-    }
+-    else
+-    {
+-        list_add_item(g_files_list, (tintptr)cfi);
+-        cfi->size = g_file_get_size(full_fn);
+-        cfi->flags = CB_FILE_ATTRIBUTE_ARCHIVE;
+-        cfi->time = (g_time1() + CB_EPOCH_DIFF) * 10000000LL;
+-        LOG_DEVEL(LOG_LEVEL_DEBUG, "ok filename [%s] pathname [%s] size [%d]",
+-                  cfi->filename, cfi->pathname, cfi->size);
+-        result = 0;
+-    }
++    /* "file:///home/user/dir/" -> "/home/user/dir" */
++    p = full_fn + strlen(full_fn);
++    while (p > full_fn + 1 && *(p - 1) == '/')
++    {
++        *(--p) = '\0';
++    }
++    p = strrchr(full_fn, '/');
++    result = clipboard_add_path(full_fn, (p == NULL || p[1] == '\0') ?
++                                full_fn : p + 1, 0);
+ 
+     free(full_fn);
+     return result;
+@@ -288,7 +417,8 @@
+ /*
+  * Calls clipboard_get_file() for each filename in a list.
+  *
+- * List items are separated by line terminators. Blank items are ignored */
++ * List items are separated by line terminators. Blank items are ignored.
++ * @return 0, or 1 if the whole list has to be refused */
+ static int
+ clipboard_get_files(const char *files, int bytes)
+ {
+@@ -305,7 +435,10 @@
+             if (p > start)
+             {
+                 /* Get file. Errors are logged */
+-                (void)clipboard_get_file(start, p - start);
++                if (clipboard_get_file(start, p - start) != 0)
++                {
++                    return 1;
++                }
+             }
+ 
+             /* Move the start of filename pointer to either 'end', or
+@@ -314,11 +447,7 @@
+             start = p + 1;
+         }
+     }
+-    if (end > start)
+-    {
+-        (void)clipboard_get_file(start, end - start);
+-    }
+-    if (g_files_list->count < 1)
++    if (end > start && clipboard_get_file(start, end - start) != 0)
+     {
+         return 1;
+     }
+@@ -352,7 +481,21 @@
+         g_files_list->auto_free = 1;
+     }
+     list_clear(g_files_list);
+-    clipboard_get_files(data, data_size);
++    if (clipboard_get_files(data, data_size) != 0)
++    {
++        /* Part of a folder would look like all of it */
++        list_clear(g_files_list);
++        make_stream(s);
++        init_stream(s, 64);
++        out_uint16_le(s, CB_FORMAT_DATA_RESPONSE);
++        out_uint16_le(s, CB_RESPONSE_FAIL);
++        out_uint32_le(s, 0);
++        s_mark_end(s);
++        rv = send_channel_data(g_cliprdr_chan_id, s->data,
++                               (int)(s->end - s->data));
++        free_stream(s);
++        return rv;
++    }
+     cItems = g_files_list->count;
+     bytes_after_header = cItems * 592 + 4;
+     make_stream(s);
+@@ -379,21 +522,13 @@
+         ui32 = cfi->time >> 32;
+         out_uint32_le(s, ui32);
+         /* file size */
+-        out_uint32_le(s, 0);
+-        out_uint32_le(s, cfi->size);
+-        /* Name is fixed-size 260 UTF-16 words */
+-        utf8_count = strlen(cfi->filename) + 1;  // Include terminator
+-        utf16_count = utf8_as_utf16_word_count(cfi->filename, utf8_count);
+-        if (utf16_count > 260)
+-        {
+-            LOG(LOG_LEVEL_ERROR,
+-                "clipboard_send_data_response_for_file:"
+-                " filename overflow (%u words)", utf16_count);
+-            utf8_count = 0;
+-            utf16_count = 0;
+-        }
+-        out_utf8_as_utf16_le(s, cfi->filename, utf8_count);
+-        out_uint8s(s, (260 - utf16_count) * 2);
++        out_uint32_le(s, (tui32)(cfi->size >> 32));
++        out_uint32_le(s, (tui32)cfi->size);
++        /* Name is fixed-size. The length has been checked */
++        utf8_count = strlen(cfi->name) + 1;  // Include terminator
++        utf16_count = utf8_as_utf16_word_count(cfi->name, utf8_count);
++        out_utf8_as_utf16_le(s, cfi->name, utf8_count);
++        out_uint8s(s, (CB_MAX_NAME - utf16_count) * 2);
+     }
+     out_uint32_le(s, 0);
+     s_mark_end(s);
+@@ -411,7 +546,7 @@
+     struct stream *s;
+     int size;
+     int rv;
+-    int file_size;
++    long long file_size;
+     struct cb_file_info *cfi;
+ 
+     if (g_files_list == 0)
+@@ -430,12 +565,12 @@
+     if (cfi->size < 0)
+     {
+         LOG(LOG_LEVEL_ERROR, "clipboard_send_file_size: error cfi->size is negative"
+-            "value [%d]", cfi->size);
++            "value [%lld]", cfi->size);
+         clipboard_send_filecontents_response_fail(streamId);
+         return 1;
+     }
+     file_size = cfi->size;
+-    LOG_DEVEL(LOG_LEVEL_DEBUG, "clipboard_send_file_size: streamId %d file_size %d",
++    LOG_DEVEL(LOG_LEVEL_DEBUG, "clipboard_send_file_size: streamId %d file_size %lld",
+               streamId, file_size);
+     make_stream(s);
+     init_stream(s, 8192);
+@@ -443,8 +578,8 @@
+     out_uint16_le(s, CB_RESPONSE_OK); /* 1 status */
+     out_uint32_le(s, 12);
+     out_uint32_le(s, streamId);
+-    out_uint32_le(s, file_size);
+-    out_uint32_le(s, 0);
++    out_uint32_le(s, (tui32)file_size);
++    out_uint32_le(s, (tui32)(file_size >> 32));
+     out_uint32_le(s, 0);
+     s_mark_end(s);
+     size = (int)(s->end - s->data);
+@@ -493,13 +628,13 @@
+ /* send a chunk of the file from server to client */
+ static int
+ clipboard_send_file_data(int streamId, int lindex,
+-                         int nPositionLow, int cbRequested)
++                         long long offset, int cbRequested)
+ {
+     struct stream *s;
+     int size;
+     int rv;
+     int fd;
+-    char full_fn[256];
++    const char *full_fn;
+     struct cb_file_info *cfi;
+ 
+     if (g_files_list == 0)
+@@ -516,9 +651,15 @@
+         return 1;
+     }
+     LOG_DEVEL(LOG_LEVEL_DEBUG, "clipboard_send_file_data: streamId %d lindex %d "
+-              "nPositionLow %d cbRequested %d", streamId, lindex,
+-              nPositionLow, cbRequested);
+-    g_snprintf(full_fn, 255, "%s/%s", cfi->pathname, cfi->filename);
++              "offset %lld cbRequested %d", streamId, lindex,
++              offset, cbRequested);
++    if ((cfi->flags & CB_FILE_ATTRIBUTE_DIRECTORY) != 0 ||
++            offset < 0 || cbRequested < 0)
++    {
++        clipboard_send_filecontents_response_fail(streamId);
++        return 1;
++    }
++    full_fn = cfi->path;
+     fd = g_file_open_ro(full_fn);
+     if (fd == -1)
+     {
+@@ -527,7 +668,7 @@
+         clipboard_send_filecontents_response_fail(streamId);
+         return 1;
+     }
+-    if (g_file_seek(fd, nPositionLow) < 0)
++    if (lseek(fd, (off_t)offset, SEEK_SET) < 0)
+     {
+         LOG(LOG_LEVEL_ERROR, "clipboard_send_file_data: seek error in file [%s]: %s",
+             full_fn, g_get_strerror());
+@@ -615,7 +756,8 @@
+     int streamId;
+     int lindex;
+     int dwFlags;
+-    int nPositionLow;
++    tui32 nPositionLow;
++    tui32 nPositionHigh;
+     int cbRequested;
+     //int clipDataId;
+ 
+@@ -629,7 +771,7 @@
+     in_uint32_le(s, lindex);
+     in_uint32_le(s, dwFlags);
+     in_uint32_le(s, nPositionLow);
+-    in_uint8s(s, 4); /* nPositionHigh */
++    in_uint32_le(s, nPositionHigh);
+     in_uint32_le(s, cbRequested);
+     //if (s_check_rem(s, 4))
+     //{
+@@ -641,7 +783,9 @@
+     }
+     if (dwFlags & CB_FILECONTENTS_RANGE)
+     {
+-        clipboard_send_file_data(streamId, lindex, nPositionLow, cbRequested);
++        clipboard_send_file_data(streamId, lindex,
++                                 ((long long)nPositionHigh << 32) | nPositionLow,
++                                 cbRequested);
+     }
+     return 0;
+ }
