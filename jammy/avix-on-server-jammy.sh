@@ -191,7 +191,7 @@ for H in $(awk -F: '$3>=1000 && $3<60000 {print $6}' /etc/passwd); do
 done
 
 log "earlyoom: не трогать службы сервера"
-sed -i 's/^EARLYOOM_ARGS=.*/EARLYOOM_ARGS="-r 3600 -m 5 -s 10 --avoid ^(xray|dockerd|containerd|containerd-shim.*|sshd|systemd|python|uvicorn)$ --prefer ^(chromium|Xorg|xfce4-.*|plank|picom|thunar|python3|avix-.*)$"/' /etc/default/earlyoom
+sed -i 's/^EARLYOOM_ARGS=.*/EARLYOOM_ARGS="-r 3600 -m 5 -s 10 --avoid ^(xray|dockerd|containerd|containerd-shim.*|sshd|systemd|python|uvicorn)$ --prefer ^(Xorg|xfce4-.*|plank|picom|thunar|python3|avix-.*)$"/' /etc/default/earlyoom
 grep '^EARLYOOM_ARGS' /etc/default/earlyoom
 
 log "Chromium"
