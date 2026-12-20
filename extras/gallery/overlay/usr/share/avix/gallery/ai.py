@@ -258,24 +258,25 @@ def words(text):
     return re.findall(r"\w+", text.lower().replace("ё", "е"))
 
 
-ENDINGS = ["ями", "ами", "ью", "его", "ему", "ому", "ыми", "ими", "ого", "ье", "ья", "ьи",
-           "ая", "яя", "ое", "ее", "ые", "ие", "ый", "ий", "ой", "ей", "ую", "юю", "ым", "им", "ом", "ем",
-           "ах", "ях", "ам", "ям", "ов", "ев", "ок", "ек",
-           "а", "я", "ы", "и", "о", "е", "у", "ю", "й", "ь"]
-ADJECTIVE = {"ая", "яя", "ое", "ее", "ые", "ие", "ый", "ий", "ой", "ей", "ую", "юю", "ым", "им", "ом", "ем",
-             "ых", "их", "ого", "его", "ому", "ему"}
+ENDINGS = """ями ами его ему ому ыми ими ого ью ья ье ьи ьев ая яя ое ее ые ие ый ий ой ей ую юю ым им ом ем ых их
+ ах ях ам ям ов ев а я ы и о е у ю й ь""".split()
+ADJECTIVE = ("ая", "яя", "ое", "ее", "ые", "ый", "ой", "ого", "ому", "ую", "ым", "ых", "ыми")
+SPECIAL = {"цветок": "цвет", "цветка": "цвет"}
 
 
-def stem(word):
-    """Основа слова и признак прилагательного: кошка -> (кошк, False), синего -> (син, True)."""
-    for end in ENDINGS:
-        if len(word) > len(end) + 1 and word.endswith(end):
-            return word[:-len(end)], end in ADJECTIVE
-    return word, False
+def stems(word):
+    """Возможные основы слова: без окончания и без беглой гласной (кошек, кошка -> кошк; день, дни -> дн)."""
+    found = {word, SPECIAL.get(word, word)}
+    found |= {word[:-len(end)] for end in ENDINGS if word.endswith(end) and len(word) - len(end) >= 2}
+    found |= {s[:-1] for s in found if s[-1] in "иь" and len(s) > 3}
+    if len(word) > 3:
+        found |= {s[:-2] + s[-1] for s in found if len(s) > 2 and s[-2] in "ео" and s[-1] not in "аеиоуыэюяьй"}
+    return found
 
 
 def matches(word, text):
-    """Есть ли слово в описании в любой форме: собака, собаки, собакой. Разные части речи с общими буквами
-    (горы/город, голубь/голубое) не путаются, а голубой/голубая/голубое остаются одним словом."""
-    stem_w, adj_w = stem(word.lower().replace("ё", "е"))
-    return any(stem(w) == (stem_w, adj_w) for w in words(text))
+    """Есть ли слово в описании в любой форме: собака, собаки, собакой. «Горы» не находят «город», «голубь» — «голубое»."""
+    word = word.lower().replace("ё", "е")
+    mine = stems(word)
+    return any(mine & stems(w) and not (word.endswith("ь") and w.endswith(ADJECTIVE) or w.endswith("ь") and word.endswith(ADJECTIVE))
+               for w in words(text))
