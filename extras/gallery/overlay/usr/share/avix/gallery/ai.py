@@ -258,8 +258,24 @@ def words(text):
     return re.findall(r"\w+", text.lower().replace("ё", "е"))
 
 
+ENDINGS = ["ями", "ами", "ью", "его", "ему", "ому", "ыми", "ими", "ого", "ье", "ья", "ьи",
+           "ая", "яя", "ое", "ее", "ые", "ие", "ый", "ий", "ой", "ей", "ую", "юю", "ым", "им", "ом", "ем",
+           "ах", "ях", "ам", "ям", "ов", "ев", "ок", "ек",
+           "а", "я", "ы", "и", "о", "е", "у", "ю", "й", "ь"]
+ADJECTIVE = {"ая", "яя", "ое", "ее", "ые", "ие", "ый", "ий", "ой", "ей", "ую", "юю", "ым", "им", "ом", "ем",
+             "ых", "их", "ого", "его", "ому", "ему"}
+
+
+def stem(word):
+    """Основа слова и признак прилагательного: кошка -> (кошк, False), синего -> (син, True)."""
+    for end in ENDINGS:
+        if len(word) > len(end) + 1 and word.endswith(end):
+            return word[:-len(end)], end in ADJECTIVE
+    return word, False
+
+
 def matches(word, text):
-    """Есть ли слово в описании в любой форме: собака, собаки, собакой."""
-    cut = 0 if len(word) <= 3 else 1 if len(word) <= 5 else 2
-    stem = word[:len(word) - cut]
-    return any(w.startswith(stem) and len(w) <= len(word) + 2 for w in words(text))
+    """Есть ли слово в описании в любой форме: собака, собаки, собакой. Разные части речи с общими буквами
+    (горы/город, голубь/голубое) не путаются, а голубой/голубая/голубое остаются одним словом."""
+    stem_w, adj_w = stem(word.lower().replace("ё", "е"))
+    return any(stem(w) == (stem_w, adj_w) for w in words(text))
