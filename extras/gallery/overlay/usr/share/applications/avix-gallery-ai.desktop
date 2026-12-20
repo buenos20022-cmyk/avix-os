@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
-Name=Photo search
-Name[ru]=Поиск по фото
+Name=Keys and photo search
+Name[ru]=Ключи и поиск по фото
 Comment=OpenRouter and OpenAI keys, folders whose photos are described for search
 Comment[ru]=Ключи OpenRouter и OpenAI, папки, снимки из которых описываются для поиска
 Exec=avix-gallery --settings

@@ -767,7 +767,7 @@ class ContentSettings(Gtk.ApplicationWindow):
     Открываются из «Галереи» и из настроек AVIX (app.py --settings)."""
 
     def __init__(self, app, lib):
-        super().__init__(application=app, title="Поиск по фото", icon_name=PRG, resizable=False,
+        super().__init__(application=app, title="Ключи и поиск по фото", icon_name=PRG, resizable=False,
                          window_position=Gtk.WindowPosition.CENTER)
         self.lib, self.items = lib, lib.items()
         self.keys = {i: ai.Key(v) for i, v in ai.SERVICES.items()}
@@ -834,7 +834,7 @@ class ContentSettings(Gtk.ApplicationWindow):
         n = sum(not i.content and any(core.inside(i.folder, f) for f in self.folders()) for i in self.items)
         text = "Отметьте хотя бы одну папку." if not self.folders() else "Здесь всё уже описано." if not n else (
             f"Осталось описать: {n}, это запросов: {-(-n // ai.BATCH)}. {limit}"
-            + ("Начнётся само, когда открыта «Галерея»." if self.auto.get_active() else "Начать: лупа рядом со строкой поиска."))
+            + ("Начнётся само, когда открыта «Галерея»." if self.auto.get_active() else "Начать: в «Галерее» меню ⋮, «Описать снимки для поиска»."))
         self.count.set_text(text)
         self.save.set_sensitive(bool(self.folders() and (self.entries[service.id].get_text().strip() or self.keys[service.id].read())))
 
@@ -957,7 +957,10 @@ class Window(Gtk.ApplicationWindow):
         self.unhide = Gtk.MenuItem(label="Вернуть скрытые папки")
         self.unhide.connect("activate", lambda m: self._hide(None))
         menu.append(self.unhide)
-        content = Gtk.MenuItem(label="Поиск по содержимому: настройки…")
+        self.content_item = Gtk.MenuItem(label="Описать снимки для поиска")
+        self.content_item.connect("activate", lambda m: self.content_start())
+        menu.append(self.content_item)
+        content = Gtk.MenuItem(label="Ключи и поиск по фото…")
         content.connect("activate", lambda m: self.content_settings())
         menu.append(content)
         default = Gtk.MenuItem(label="Только Изображения, Видео и Документы")
@@ -967,8 +970,8 @@ class Window(Gtk.ApplicationWindow):
         self.unhide.set_sensitive(bool(self.lib.setting("hidden", [])))
         more = Gtk.MenuButton(popup=menu, image=Gtk.Image.new_from_icon_name("open-menu-symbolic", Gtk.IconSize.BUTTON))
         more.set_can_focus(False)
-        self.content_button = button("system-search-symbolic", "Описать снимки, чтобы искать их по содержимому", self.content_search)
-        tools = bar(self.search, self.content_button, scales, Gtk.Label(label="Порядок:"), self.sort, self.order)
+        self.find_button = button("system-search-symbolic", "Найти (Ctrl+F)", self.find)
+        tools = bar(self.search, self.find_button, scales, Gtk.Label(label="Порядок:"), self.sort, self.order)
         tools.pack_end(more, False, False, 0)
         self.scan_button = button("view-refresh-symbolic", None, self.rescan, "Сканировать")
         tools.pack_end(self.scan_button, False, False, 0)
@@ -1109,8 +1112,13 @@ class Window(Gtk.ApplicationWindow):
         self.reload()
         self.content_auto()
 
-    def content_search(self):
-        """Лупа: без вопросов описывает оставшееся. Настройки открываются, только если их ещё нет."""
+    def find(self):
+        """Лупа: обычный поиск по тому, что набрано. Ничего не отправляет и о ключах не спрашивает."""
+        self.search.grab_focus()
+        self.rebuild(False)
+
+    def content_start(self):
+        """Меню: описать оставшееся."""
         if self.describing:
             return
         if not (self.key_text() and self.lib.setting("ai_folders")):
@@ -1134,7 +1142,7 @@ class Window(Gtk.ApplicationWindow):
     def _describe(self, items, quiet=False):
         self.describing = stop = threading.Event()
         service, key = self.service(), self.key_text()
-        self.content_button.set_sensitive(False)
+        self.content_item.set_sensitive(False)
         self.content_text.set_text(f"Связываюсь с {self.service().name}…")
         self.content_text.set_tooltip_text(None)
         self.content_stop.show()
@@ -1142,7 +1150,7 @@ class Window(Gtk.ApplicationWindow):
 
         def finish():
             self.describing = None
-            self.content_button.set_sensitive(True)
+            self.content_item.set_sensitive(True)
             self.content_bar.hide()
             self.reload()
 
@@ -1157,13 +1165,13 @@ class Window(Gtk.ApplicationWindow):
 
         def failed(e):
             finish()
-            self.paused = "занято" if isinstance(e, ai.Busy) else True  # True — до лупы, настроек или нового открытия
+            self.paused = "занято" if isinstance(e, ai.Busy) else True  # True — до меню, настроек или нового открытия
             if quiet and self.paused == "занято":
                 GLib.timeout_add_seconds(900, self._again)
             text = str(e) if isinstance(e, ai.AiError) else f"Неожиданная ошибка: {type(e).__name__}"
             if quiet:
                 self.content_text.set_text(f"Снимки не описаны. {text}")
-                self.content_text.set_tooltip_text(f"{text}\nПовторить: лупа рядом со строкой поиска")
+                self.content_text.set_tooltip_text(f"{text}\nПовторить: меню ⋮, «Описать снимки для поиска»")
                 self.content_stop.hide()
                 self.content_bar.show()
             else:
@@ -1364,7 +1372,7 @@ class Window(Gtk.ApplicationWindow):
         size = next(n for n, b in self.scales.items() if b.get_active())
         self.grid.show_time = size == "day" and sort in ("taken", "mtime")
         self.grid.time_of = "mtime" if sort == "mtime" else "taken"
-        self.grid.empty = ("Ничего не найдено" + ("" if any(i.content for i in self.items) else ". Искать по содержимому: лупа рядом со строкой")
+        self.grid.empty = ("Ничего не найдено" + ("" if any(i.content for i in self.items) else ". Искать по тому, что на снимке: настройки AVIX, «Ключи и поиск по фото»")
                            if words else "Отметьте сердечком то, что хотите видеть здесь"
                            if self.view == "fav" else "Ищу фото и видео…" if self.scanning else "Здесь пока пусто")
         self.grid.set_groups(core.arrange(items, sort, self.newest, size), keep)
