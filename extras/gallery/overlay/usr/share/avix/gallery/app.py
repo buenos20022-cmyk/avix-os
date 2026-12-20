@@ -781,7 +781,7 @@ class ContentSettings(Gtk.ApplicationWindow):
         box.add(about)
         box.add(Gtk.Label(label="Чем описывать. Ключи хранятся оба, вводить их при переключении не нужно:", xalign=0))
         grid = Gtk.Grid(row_spacing=6, column_spacing=10, margin_start=12)
-        self.radios, self.entries, first = {}, {}, None
+        self.radios, self.entries, self.models, first = {}, {}, {}, None
         for n, (i, service) in enumerate(ai.SERVICES.items()):
             radio = Gtk.RadioButton(label=service.name, group=first, active=i == ai.service(lib.setting("ai_service")).id)
             first = first or radio
@@ -792,6 +792,13 @@ class ContentSettings(Gtk.ApplicationWindow):
             grid.attach(radio, 0, n * 2, 1, 1)
             grid.attach(entry, 1, n * 2, 1, 1)
             grid.attach(small_label(service.about), 1, n * 2 + 1, 1, 1)
+            model, saved = Gtk.ComboBoxText(tooltip_text="Модель, которая описывает снимки. Цена примерная"), lib.setting("ai_model_" + i, "")
+            model.get_cells()[0].set_properties(ellipsize=Pango.EllipsizeMode.END, width_chars=26)
+            for id in dict.fromkeys(("", saved)):
+                model.append(id, id.removesuffix(":free").split("/")[-1] or "Авто: подберёт сама")
+            model.set_active_id(saved)
+            grid.attach(model, 2, n * 2, 1, 1)
+            self.models[i] = model
             self.radios[i], self.entries[i] = radio, entry
         box.add(grid)
         box.add(Gtk.Label(label="Какие папки описывать:", xalign=0))
@@ -820,6 +827,15 @@ class ContentSettings(Gtk.ApplicationWindow):
         self.connect("key-press-event", lambda w, e: e.keyval == Gdk.KEY_Escape and (self.close() or True))
         self._count()
         self.show_all()
+        run_async(lambda: ai.catalog(self.keys["openai"].read()), self._catalog, lambda e: None)  # без сети останется «Авто»
+
+    def _catalog(self, found):
+        for i, model in self.models.items():
+            had, chosen = {row[1] for row in model.get_model()}, model.get_active_id()
+            for id, text in found[i]:
+                if id not in had:
+                    model.append(id, text)
+            model.set_active_id(chosen)
 
     def folders(self):
         return [f for f, check in self.checks if check.get_active()]
@@ -840,6 +856,7 @@ class ContentSettings(Gtk.ApplicationWindow):
 
     def _save(self):
         texts = {i: e.get_text().strip() for i, e in self.entries.items()}
+        models = {i: m.get_active_id() or "" for i, m in self.models.items()}
         chosen, folders, auto = self.service(), self.folders(), self.auto.get_active()
         self.save.set_sensitive(False)
         self.count.set_text("Проверяю ключ…")
@@ -852,6 +869,8 @@ class ContentSettings(Gtk.ApplicationWindow):
             if not texts[chosen.id]:
                 ai.check(chosen, self.keys[chosen.id].read())
             self.lib.set_setting("ai_service", chosen.id)
+            for i, model in models.items():
+                self.lib.set_setting("ai_model_" + i, model)
             self.lib.set_setting("ai_folders", folders)
             self.lib.set_setting("ai_auto", auto)
 
@@ -1142,6 +1161,7 @@ class Window(Gtk.ApplicationWindow):
     def _describe(self, items, quiet=False):
         self.describing = stop = threading.Event()
         service, key = self.service(), self.key_text()
+        model = self.lib.setting("ai_model_" + service.id, "")
         self.content_item.set_sensitive(False)
         self.content_text.set_text(f"Связываюсь с {self.service().name}…")
         self.content_text.set_tooltip_text(None)
@@ -1156,7 +1176,7 @@ class Window(Gtk.ApplicationWindow):
 
         def progress(done, seen, total):
             self.tried.update((i.path, i.mtime) for i in items[:seen])  # не вышло — не слать то же самое по кругу
-            GLib.idle_add(lambda: self.content_text.set_text(f"Описываю снимки: {seen} из {total}") and False)
+            GLib.idle_add(lambda: self.content_text.set_text(f"Описываю снимки: {seen} из {total}, {service.used.removesuffix(':free').split('/')[-1]}") and False)
 
         def done(result):
             finish()
@@ -1179,7 +1199,7 @@ class Window(Gtk.ApplicationWindow):
 
         def work():
             core.calm()
-            return ai.run(self.lib, service, key, items, progress, stop)
+            return ai.run(self.lib, service, key, items, progress, stop, model)
         run_async(work, done, failed)
 
     def _again(self):

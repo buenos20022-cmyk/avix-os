@@ -10,6 +10,8 @@ OPENAI = "sk-proj-proba-0123456789"
 MODELS = [{"id": "x/text:free", "architecture": {"input_modalities": ["text"]}},
           {"id": "z/eyes:free", "architecture": {"input_modalities": ["text", "image"]}},
           {"id": "google/gemma-9:free", "architecture": {"input_modalities": ["image", "text"]}},
+          *({"id": i, "architecture": {"input_modalities": ["image"]}, "pricing": {"prompt": p, "completion": p}} for i, p in
+            (("openai/gpt-9", "0.001"), ("openai/gpt-6-luna", "0.0001"), ("openai/gpt-9-pro", "0.1"), ("openai/gpt-6-luna:batch", "0.01"))),
           {"id": "paid/eyes", "architecture": {"input_modalities": ["image"]}}]
 
 
@@ -26,7 +28,7 @@ class Fake(http.server.BaseHTTPRequestHandler):
             return self.reply(401, {"error": {"message": "No auth", "code": 401}})
         if self.path == "/models" and "sk-proj" in (self.headers.get("Authorization") or ""):
             ok = self.headers["Authorization"] == f"Bearer {OPENAI}"
-            return self.reply(200 if ok else 401, {"data": [{"id": "gpt-4.1-nano"}, {"id": "gpt-6-luna"}]} if ok else {"error": {"message": "Incorrect API key"}})
+            return self.reply(200 if ok else 401, {"data": [{"id": "gpt-5.4-nano"}, {"id": "gpt-6-luna"}, {"id": "gpt-9"}]} if ok else {"error": {"message": "Incorrect API key"}})
         self.reply(200, {"data": MODELS} if self.path == "/models" else {"data": {}})
 
     def do_POST(self):
@@ -163,6 +165,26 @@ class Case(unittest.TestCase):
         self.assertEqual(len(self.web.seen), 1)
         with self.assertRaisesRegex(ai.AiError, "OpenAI не принял ключ"):
             self.go("sk-proj-chuzhoi-000", service=self.oa)
+
+    def test_chosen_model(self):
+        items = self.lib.items()
+        ai.run(self.lib, self.or_, KEY, items[:3], lambda *a: None, self.stop, "z/eyes:free")
+        self.assertEqual((self.web.seen[0]["models"], self.or_.used), (["z/eyes:free"], "z/eyes:free"))
+        self.web.seen.clear()
+        bad = (404, {"error": {"message": "The model `gpt-x` does not exist", "code": "model_not_found"}})
+        self.web.script = [bad]
+        with self.assertRaisesRegex(ai.AiError, "другую в настройках"):
+            ai.run(self.lib, self.oa, OPENAI, items[:3], lambda *a: None, self.stop, "gpt-x")
+        self.assertEqual(len(self.web.seen), 1)  # ту же модель повторять незачем
+        self.web.script = [bad]
+        ai.run(self.lib, self.oa, OPENAI, items[:3], lambda *a: None, self.stop)
+        self.assertEqual([b["model"] for b in self.web.seen[1:]], ["gpt-6-luna", "gpt-5.4-nano"])  # «Авто» берёт следующую
+
+    def test_catalog(self):
+        found = ai.catalog()
+        self.assertEqual(found["openrouter"], [("google/gemma-9:free", "gemma-9"), ("z/eyes:free", "eyes")])
+        self.assertEqual([m for m, _ in found["openai"]], ["gpt-6-luna"])  # без ключа только проверенные
+        self.assertEqual([m for m, _ in ai.catalog(OPENAI)["openai"]], ["gpt-6-luna", "gpt-9"])  # с ключом — доступные ему
 
     def test_keys_are_separate(self):
         """Ключи хранятся рядом, и чужому сервису ключ не уходит даже по ошибке."""

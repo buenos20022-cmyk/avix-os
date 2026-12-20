@@ -38,20 +38,25 @@ class Busy(AiError):
     """Временный отказ: можно повторить."""
 
 
+class Unfit(Busy):
+    """Модель не годится: другую попробовать можно, эту же — незачем."""
+
+
 class Service:
     """Куда отправлять миниатюры. У каждого сервиса свой сохранённый ключ, переключение их не трогает."""
 
     def __init__(self, id, name, api, sign, pause, about):
         self.id, self.name, self.api, self.sign, self.pause, self.about = id, name, api, sign, pause, about
+        self.used = ""  # какая модель ответила последней
 
 
 SERVICES = {s.id: s for s in (
     Service("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", r"sk-or-[\x21-\x7e]{5,300}", 3.2,  # не больше 20 запросов в минуту
             "бесплатные модели"),
     Service("openai", "OpenAI", "https://api.openai.com/v1", r"sk-(?!or-)[\x21-\x7e]{5,300}", 1,
-            "платно, деньги спишутся с баланса OpenAI API"))}
+            "платно, с баланса OpenAI API. Все модели появятся после сохранения ключа"))}
 # Недорогие модели OpenAI, которые видят картинки: берётся первая, доступная этому ключу
-OPENAI = ("gpt-6-luna", "gpt-5-nano", "gpt-4.1-nano", "gpt-4o-mini")
+OPENAI = ("gpt-6-luna", "gpt-5.4-nano", "gpt-4o-mini")
 
 
 def service(name):
@@ -101,6 +106,8 @@ def _explain(service, code, text):
         return Busy(f"{name} перегружен или запросы идут слишком часто. Попробуйте позже")
     if code == 404 and "policy" in text:
         return AiError("Настройки приватности аккаунта OpenRouter запрещают бесплатные модели")
+    if code in (400, 404) and "model" in text.lower():
+        return Unfit(f"Выбранная модель {name} не подходит. Возьмите другую в настройках ({text[:150].strip()})")
     if code >= 500 or code == 408:
         return Busy(f"{name} сейчас не работает (ошибка {code})")
     return AiError(f"{name} ответил ошибкой {code}" + (f": {text[:200]}" if text else ""))
@@ -139,8 +146,31 @@ def check(service, key):
     _call(service, "/key" if service.id == "openrouter" else "/models", _valid(service, key), timeout=20)
 
 
-def models(service, key):
-    """Какие модели просить в первой и второй попытке."""
+def catalog(key=""):
+    """Что можно выбрать в настройках: {сервис: [(модель, подпись)]}. Список и цены — открытый каталог OpenRouter."""
+    free, paid = [], []
+    for m in _call(SERVICES["openrouter"], "/models", timeout=30).get("data", []):
+        id, price = m["id"], m.get("pricing") or {}
+        if "image" not in (m.get("architecture") or {}).get("input_modalities", []):
+            continue
+        if id.endswith(":free"):
+            free.append((id, id[:-5].split("/")[-1]))
+        elif re.fullmatch(r"openai/gpt-[\w.-]+", id) and not re.search(r"-(pro|codex|audio|image|search|chat|realtime|\d{4}-\d\d-\d\d)\b", id):
+            # цена 1000 миниатюр по замеру: запрос на 10 штук — 2800 токенов туда и 430 обратно
+            cost = 100 * (2800 * float(price.get("prompt") or 0) + 430 * float(price.get("completion") or 0))
+            if cost > 0:
+                paid.append((cost, id.split("/")[1]))
+    # В каталоге бывают модели, которые сама OpenAI уже отключила, а другие поставщики ещё держат (gpt-5-nano).
+    # Поэтому с ключом показываем только то, что доступно ему, а без ключа — короткий проверенный список
+    has = {m.get("id") for m in _call(SERVICES["openai"], "/models", key, timeout=30).get("data", [])} if key else OPENAI
+    paid = [p for p in paid if p[1] in has]
+    return {"openrouter": sorted(free), "openai": [(m, f"{m}, ≈ ${c:.2f} за 1000 снимков") for c, m in sorted(paid)[:12]]}
+
+
+def models(service, key, chosen=""):
+    """Какие модели просить в первой и второй попытке. chosen — выбранная в настройках, пусто — подобрать самой."""
+    if chosen:
+        return [[chosen], [chosen]]
     if service.id == "openai":
         has = {m.get("id") for m in _call(service, "/models", key, timeout=30).get("data", [])}
         found = [m for m in OPENAI if m in has]
@@ -177,6 +207,7 @@ def describe(service, key, names, thumbs):
     options = {"models": names, "temperature": 0.2, "max_tokens": 6000} if service.id == "openrouter" else {
         "model": names[0], "max_completion_tokens": 8000, "store": False}
     data = _call(service, "/chat/completions", key, {**options, "messages": [{"role": "user", "content": content}]})
+    service.used = str(data.get("model") or names[0])
     try:
         text = data["choices"][0]["message"]["content"] or ""
         answer = json.loads(text[text.index("{"):text.rindex("}") + 1])
@@ -187,10 +218,10 @@ def describe(service, key, names, thumbs):
             for r in result]
 
 
-def run(library, service, key, items, progress, stop: threading.Event):
+def run(library, service, key, items, progress, stop: threading.Event, chosen=""):
     """Описывает снимки пачками. Возвращает (описано, не вышло). Каждая готовая пачка сразу сохраняется."""
     check(service, key)
-    names, done, missed, last = models(service, key), 0, 0, 0
+    names, done, missed, last = models(service, key, chosen), 0, 0, 0
     for start in range(0, len(items), BATCH):
         batch, thumbs = [], []
         for item in items[start:start + BATCH]:
@@ -208,8 +239,8 @@ def run(library, service, key, items, progress, stop: threading.Event):
             try:
                 texts = describe(service, key, names[attempt % 2], thumbs)
                 break
-            except Busy:
-                if attempt == TRIES - 1:
+            except Busy as e:
+                if attempt == TRIES - 1 or isinstance(e, Unfit) and names[0] == names[1]:
                     raise
         for item, text in zip(batch, texts if batch else ()):
             if text:
