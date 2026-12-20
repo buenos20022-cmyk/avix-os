@@ -15,6 +15,8 @@ from pathlib import Path
 
 from PIL import Image, ImageEnhance, ImageOps
 
+import heif
+
 PHOTO_EXT = {"jpg", "jpeg", "jpe", "png", "gif", "webp", "bmp", "tif", "tiff", "svg", "avif", "heic", "heif"}
 VIDEO_EXT = {"mp4", "m4v", "mov", "mkv", "webm", "avi", "3gp", "3g2", "mpg", "mpeg", "wmv", "flv", "mts", "m2ts", "ogv"}
 # Эти форматы можно переписать на месте. Остальные сохраняются только копией.
@@ -23,6 +25,7 @@ PHOTO_WRITE = {"jpg": "JPEG", "jpeg": "JPEG", "jpe": "JPEG", "png": "PNG", "webp
 VIDEO_WRITE = {"mp4", "m4v", "mov", "mkv"}
 SKIP_DIRS = {"node_modules", "__pycache__", "site-packages", "snap", "lost+found"}
 TYPE_NAMES = {"jpg": "JPEG", "jpe": "JPEG", "tif": "TIFF", "heif": "HEIC", "mpg": "MPEG"}
+HEIC = ("heic", "heif")
 THUMB = 360
 HEIC_HELP = "Для фото HEIC нужны пакеты heif-gdk-pixbuf и libheif-plugin-libde265"
 
@@ -32,6 +35,20 @@ def calm():
     try:
         os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 15)
     except OSError:
+        pass
+
+
+def behind():
+    """Вся программа уступает процессор рабочему столу и удалённому экрану.
+
+    Ядро делит время между группами (у каждого сеанса своя), поэтому обычного nice мало: нужна своя группа.
+    """
+    try:
+        if os.isatty(0):
+            return  # из терминала: иначе перестал бы работать Ctrl+C
+        os.setsid()
+        Path("/proc/self/autogroup").write_text("10")
+    except (OSError, AttributeError):
         pass
 
 
@@ -51,6 +68,7 @@ class Item:
     duration: float = 0
     camera: str = ""
     fav: bool = False
+    content: str = ""  # что на снимке, см. ai.py
 
     @property
     def name(self):
@@ -155,23 +173,32 @@ def date_from_name(name):
         return None
 
 
+def exif_meta(exif, info):
+    sub = exif.get_ifd(0x8769)
+    for raw in (sub.get(36867), sub.get(36868), exif.get(306)):
+        try:
+            info["taken"] = datetime.strptime(str(raw).strip("\0 ")[:19], "%Y:%m:%d %H:%M:%S").timestamp()
+            break
+        except (ValueError, OverflowError):
+            continue
+    info["camera"] = " ".join(str(exif.get(t, "")).strip("\0 ") for t in (271, 272)).strip()
+
+
 def photo_meta(path):
     info = {}
     try:
+        if ext_of(path) in HEIC:
+            info["width"], info["height"], raw = heif.read(path)
+            exif = Image.Exif()
+            exif.load(raw)
+            exif_meta(exif, info)
+            return info
         with Image.open(path) as im:
             info["width"], info["height"] = im.size
             exif = im.getexif()
             if exif.get(274, 1) in (5, 6, 7, 8):
                 info["width"], info["height"] = im.size[::-1]
-            sub = exif.get_ifd(0x8769)
-            for raw in (sub.get(36867), sub.get(36868), exif.get(306)):
-                try:
-                    info["taken"] = datetime.strptime(str(raw).strip("\0 ")[:19], "%Y:%m:%d %H:%M:%S").timestamp()
-                    break
-                except (ValueError, OverflowError):
-                    continue
-            camera = " ".join(str(exif.get(t, "")).strip("\0 ") for t in (271, 272)).strip()
-            info["camera"] = camera
+            exif_meta(exif, info)
     except Exception:  # битый файл или формат не для Pillow: останутся дата и размер
         pass
     return info
@@ -227,6 +254,7 @@ class Library:
             CREATE TABLE IF NOT EXISTS fav(path TEXT PRIMARY KEY);
             CREATE TABLE IF NOT EXISTS taken(path TEXT PRIMARY KEY, taken REAL);
             CREATE TABLE IF NOT EXISTS original(path TEXT PRIMARY KEY, backup TEXT, mtime REAL);
+            CREATE TABLE IF NOT EXISTS content(path TEXT PRIMARY KEY, mtime REAL, text TEXT);
             CREATE TABLE IF NOT EXISTS setting(name TEXT PRIMARY KEY, value TEXT);
         """)
 
@@ -256,10 +284,11 @@ class Library:
     def items(self):
         """То, что нашли в прошлый раз: окно открывается сразу, не дожидаясь поиска."""
         with self.lock:
-            rows = self.db.execute("""SELECT m.path, kind, size, mtime, COALESCE(t.taken, m.taken), width, height,
-                duration, camera, f.path IS NOT NULL FROM media m
-                LEFT JOIN taken t ON t.path=m.path LEFT JOIN fav f ON f.path=m.path""").fetchall()
-        return [Item(*r[:9], bool(r[9])) for r in rows]
+            rows = self.db.execute("""SELECT m.path, kind, size, m.mtime, COALESCE(t.taken, m.taken), width, height,
+                duration, camera, f.path IS NOT NULL, COALESCE(c.text, '') FROM media m
+                LEFT JOIN taken t ON t.path=m.path LEFT JOIN fav f ON f.path=m.path
+                LEFT JOIN content c ON c.path=m.path AND c.mtime=m.mtime""").fetchall()
+        return [Item(*r[:9], bool(r[9]), r[10]) for r in rows]
 
     def add(self, path, size=None, mtime=None):
         """Читает сведения о файле и заносит его в индекс."""
@@ -283,11 +312,15 @@ class Library:
         if stop():
             return False
         with self.lock:
-            known = {p: (s, m) for p, s, m in self.db.execute("SELECT path, size, mtime FROM media")}
+            # HEIC без размеров записан прежней версией, которая их не читала: прочесть ещё раз
+            known = {p: (s, m) if w or ext_of(p) not in HEIC else None
+                     for p, s, m, w in self.db.execute("SELECT path, size, mtime, width FROM media")}
         gone = [(p,) for p in known if p not in found]
         if gone:
             with self.lock, self.db:
                 self.db.executemany("DELETE FROM media WHERE path=?", gone)
+                # папку могли убрать на время: описание пропадает только вместе с файлом
+                self.db.executemany("DELETE FROM content WHERE path=?", [g for g in gone if not os.path.exists(g[0])])
         new = sorted((p for p in found if known.get(p) != found[p]), key=lambda p: -found[p][1])
         for i, path in enumerate(new):
             if stop():
@@ -305,11 +338,21 @@ class Library:
 
     def forget(self, path):
         self._write("DELETE FROM media WHERE path=?", (path,))
+        self._write("DELETE FROM content WHERE path=?", (path,))
+
+    def set_content(self, path, mtime, text):
+        self._write("INSERT OR REPLACE INTO content VALUES(?,?,?)", (path, mtime, text))
+
+    def clear_content(self):
+        self._write("DELETE FROM content")
 
     # ---------- Миниатюры ----------
 
     def thumb_path(self, path, mtime):
         return self.thumbs / (hashlib.md5(f"{path}\0{mtime}".encode("utf-8", "surrogateescape")).hexdigest() + ".png")
+
+    def has_thumb(self, path, mtime):
+        return self.thumb_path(path, mtime).exists()
 
     def thumb(self, path, mtime, duration=0):
         """Путь к готовой миниатюре. Создаёт её при первом обращении."""
@@ -319,7 +362,8 @@ class Library:
         if kind_of(path) == "video":
             im = video_frame(path, min(1.0, duration / 4), THUMB)
         else:
-            im = load_image(path, THUMB)
+            # Полный HEIC разбирается около секунды, готовая миниатюра из файла — мгновенно
+            im = ext_of(path) in HEIC and heic_thumb(path) or load_image(path, THUMB)
         im.thumbnail((THUMB, THUMB), Image.LANCZOS)
         temp = target.with_suffix(f".{uuid.uuid4().hex}.tmp")
         im.save(temp, "PNG" if im.mode == "RGBA" else "JPEG", quality=88)
@@ -497,7 +541,7 @@ def can_replace(path):
 def load_image(path, limit=None):
     """Картинка RGB или RGBA в правильной ориентации. limit — до какого размера можно уменьшить при чтении."""
     ext = ext_of(path)
-    if ext in ("svg", "heic", "heif"):
+    if ext == "svg" or ext in HEIC:
         return load_by_gdk(path, ext, limit)
     try:
         with Image.open(path) as im:
@@ -512,6 +556,14 @@ def load_image(path, limit=None):
         if ext == "avif":
             return video_frame(path, 0)
         raise GalleryError("Файл повреждён или формат не поддерживается") from e
+
+
+def heic_thumb(path):
+    try:
+        im = heif.thumbnail(path)
+    except (OSError, ValueError):
+        return None
+    return im if im and max(im.size) >= 240 else None
 
 
 def normal_mode(im):
@@ -636,6 +688,14 @@ def video_frame(path, at, limit=None):
         if out:
             return Image.open(io.BytesIO(out)).convert("RGB")
     raise GalleryError("Видео повреждено или формат не поддерживается")
+
+
+def plain_video(path, target):
+    """Копия без перекодирования: только изображение и звук. Для файлов, на которых застревает проигрыватель."""
+    out = subprocess.run(["nice", "ffmpeg", "-v", "error", "-nostdin", "-y", "-i", path, "-map", "0:v:0", "-map", "0:a:0?",
+                          "-c", "copy", "-f", "mov", target], capture_output=True, timeout=120)
+    if out.returncode:
+        raise GalleryError("Видео повреждено или формат не поддерживается")
 
 
 def video_filter(edit, width, height):
