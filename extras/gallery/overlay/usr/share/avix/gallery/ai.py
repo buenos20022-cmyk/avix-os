@@ -1,4 +1,4 @@
-"""Описания снимков через OpenRouter: по ним работает поиск по содержимому.
+"""Описания снимков через OpenRouter или OpenAI: по ним работает поиск по содержимому.
 
 Отправляются только уменьшенные миниатюры, без имён файлов, мест и дат съёмки. Ответы остаются в индексе
 галереи, поэтому сам поиск идёт на компьютере. Ключ лежит отдельным файлом, в индекс и сообщения не попадает.
@@ -16,12 +16,13 @@ from pathlib import Path
 
 from PIL import Image
 
-API = "https://openrouter.ai/api/v1"
 BATCH = 10  # снимков в одном запросе: у бесплатных моделей ограничено число запросов, а не картинок
-PAUSE = 3.2  # не больше 20 запросов в минуту
 TIMEOUT = 120
-# Какие бесплатные модели пробовать первыми. Если их уберут, подойдёт любая бесплатная, которая видит картинки
+TRIES = 6  # бесплатные модели часто заняты: повторяем, каждый раз выжидая дольше, всего до трёх минут
+# Если «авто» занят, каждая вторая попытка идёт к конкретным бесплатным моделям, лучше к этим
 BETTER = ("google/gemma", "nvidia/nemotron")
+# Основной вариант: OpenRouter сам выбирает свободную бесплатную модель. Не openrouter/auto: тот берёт деньги
+FREE = "openrouter/free"
 PROMPT = """Ниже {n} снимков с номерами. Для каждого перечисли по-русски, что на нём видно: предметы, люди, животные,
 место, действие, время года, главные цвета, вид снимка (фото, документ, чек, снимок экрана, рисунок). От 8 до 20 слов
 или коротких сочетаний через запятую, в именительном падеже. Для главных предметов добавь обычные синонимы и общее слово
@@ -37,15 +38,36 @@ class Busy(AiError):
     """Временный отказ: можно повторить."""
 
 
-def _valid(key):
-    if not re.fullmatch(r"[\x21-\x7e]{10,300}", key):
-        raise AiError("Это не похоже на ключ OpenRouter. Он начинается с sk-or-")
+class Service:
+    """Куда отправлять миниатюры. У каждого сервиса свой сохранённый ключ, переключение их не трогает."""
+
+    def __init__(self, id, name, api, sign, pause, about):
+        self.id, self.name, self.api, self.sign, self.pause, self.about = id, name, api, sign, pause, about
+
+
+SERVICES = {s.id: s for s in (
+    Service("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", r"sk-or-[\x21-\x7e]{5,300}", 3.2,  # не больше 20 запросов в минуту
+            "бесплатные модели"),
+    Service("openai", "OpenAI", "https://api.openai.com/v1", r"sk-(?!or-)[\x21-\x7e]{5,300}", 1,
+            "платно, деньги спишутся с баланса OpenAI API"))}
+# Недорогие модели OpenAI, которые видят картинки: берётся первая, доступная этому ключу
+OPENAI = ("gpt-6-luna", "gpt-5-nano", "gpt-4.1-nano", "gpt-4o-mini")
+
+
+def service(name):
+    return SERVICES.get(name) or SERVICES["openrouter"]
+
+
+def _valid(service, key):
+    if not re.fullmatch(service.sign, key):
+        raise AiError(f"Это не похоже на ключ {service.name}. Он начинается с {'sk-or-' if service.id == 'openrouter' else 'sk-'}")
     return key
 
 
 class Key:
-    def __init__(self, folder=None):
-        self.file = Path(folder or Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "avix-gallery") / "openrouter.key"
+    def __init__(self, service, folder=None):
+        self.service = service
+        self.file = Path(folder or Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "avix-gallery") / f"{service.id}.key"
 
     def read(self):
         try:
@@ -54,7 +76,7 @@ class Key:
             return ""
 
     def save(self, text):
-        text = _valid(text.strip())
+        text = _valid(self.service, text.strip())
         self.file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         temp = self.file.with_suffix(".tmp")
         temp.unlink(missing_ok=True)
@@ -66,62 +88,73 @@ class Key:
         self.file.unlink(missing_ok=True)
 
 
-def _explain(code, text):
+def _explain(service, code, text):
+    name = service.name
     if code == 401:
-        return AiError("OpenRouter не принял ключ. Проверьте его или создайте новый")
-    if code == 402:
-        return AiError("OpenRouter просит пополнить счёт, бесплатный запрос не прошёл")
+        return AiError(f"{name} не принял ключ. Проверьте его или создайте новый")
+    if code == 402 or "insufficient_quota" in text:
+        return AiError("OpenRouter просит пополнить счёт, бесплатный запрос не прошёл" if service.id == "openrouter"
+                       else "На балансе OpenAI API нет денег. Пополните его или переключитесь на OpenRouter")
     if code == 429:
-        if "per-day" in text or "per day" in text:
+        if service.id == "openrouter" and ("per-day" in text or "per day" in text):
             return AiError("Бесплатные запросы OpenRouter на сегодня закончились. Продолжите завтра: готовое сохранено")
-        return Busy("OpenRouter перегружен или запросы идут слишком часто. Попробуйте позже")
+        return Busy(f"{name} перегружен или запросы идут слишком часто. Попробуйте позже")
     if code == 404 and "policy" in text:
         return AiError("Настройки приватности аккаунта OpenRouter запрещают бесплатные модели")
     if code >= 500 or code == 408:
-        return Busy(f"OpenRouter сейчас не работает (ошибка {code})")
-    return AiError(f"OpenRouter ответил ошибкой {code}" + (f": {text[:200]}" if text else ""))
+        return Busy(f"{name} сейчас не работает (ошибка {code})")
+    return AiError(f"{name} ответил ошибкой {code}" + (f": {text[:200]}" if text else ""))
 
 
-def _call(path, key=None, body=None, timeout=TIMEOUT):
-    request = urllib.request.Request(API + path, data=body and json.dumps(body).encode(), headers={
+def _call(service, path, key=None, body=None, timeout=TIMEOUT):
+    request = urllib.request.Request(service.api + path, data=body and json.dumps(body).encode(), headers={
         "Content-Type": "application/json", "User-Agent": "Mozilla/5.0", **({"Authorization": f"Bearer {key}"} if key else {})})
     try:
         with urllib.request.urlopen(request, timeout=timeout) as r:
             data = json.loads(r.read())
     except urllib.error.HTTPError as e:
-        raise _explain(e.code, _message(e.read())) from None
+        raise _explain(service, e.code, _message(e.read())) from None
     except ValueError:
-        raise Busy("OpenRouter прислал непонятный ответ") from None
+        raise Busy(f"{service.name} прислал непонятный ответ") from None
     except OSError:
-        raise Busy("OpenRouter не отвечает. Проверьте интернет и попробуйте позже") from None
+        raise Busy(f"{service.name} не отвечает. Проверьте интернет и попробуйте позже") from None
     if not isinstance(data, dict):
-        raise Busy("OpenRouter прислал непонятный ответ")
+        raise Busy(f"{service.name} прислал непонятный ответ")
     if error := data.get("error"):  # бывает и при коде 200
         code = error.get("code") if isinstance(error, dict) else 0
-        raise _explain(code if isinstance(code, int) else 500, _message(json.dumps(data)))
+        raise _explain(service, code if isinstance(code, int) else 500, _message(json.dumps(data)))
     return data
 
 
 def _message(raw):
     try:
         error = json.loads(raw)["error"]
-        return f"{error.get('message') or ''} {(error.get('metadata') or {}).get('raw') or ''}".strip()
+        return f"{error.get('message') or ''} {error.get('code') or ''} {(error.get('metadata') or {}).get('raw') or ''}".strip()
     except (ValueError, KeyError, TypeError, AttributeError):
         return ""
 
 
-def check(key):
-    """Отвечает ли OpenRouter на этот ключ. Запросы к моделям не тратит."""
-    _call("/key", _valid(key), timeout=20)
+def check(service, key):
+    """Отвечает ли сервис на этот ключ. Запросов к моделям и денег не тратит."""
+    _call(service, "/key" if service.id == "openrouter" else "/models", _valid(service, key), timeout=20)
 
 
-def models():
+def models(service, key):
+    """Какие модели просить в первой и второй попытке."""
+    if service.id == "openai":
+        has = {m.get("id") for m in _call(service, "/models", key, timeout=30).get("data", [])}
+        found = [m for m in OPENAI if m in has]
+        if not found:
+            raise AiError("Этому ключу OpenAI недоступны подходящие модели: " + ", ".join(OPENAI))
+        return [found[:1], found[:2][-1:]]
+    return [[FREE], _free_models()]
+
+
+def _free_models():
     """До трёх бесплатных моделей, которые видят картинки. OpenRouter сам берёт следующую, если первая занята."""
-    found = [m["id"] for m in _call("/models", timeout=30).get("data", []) if m["id"].endswith(":free")
+    found = [m["id"] for m in _call(SERVICES["openrouter"], "/models", timeout=30).get("data", []) if m["id"].endswith(":free")
              and "image" in (m.get("architecture") or {}).get("input_modalities", [])]
-    if not found:
-        raise AiError("У OpenRouter сейчас нет бесплатных моделей, которые видят картинки")
-    return sorted(found, key=lambda m: next((n for n, b in enumerate(BETTER) if m.startswith(b)), len(BETTER)))[:3]
+    return sorted(found, key=lambda m: next((n for n, b in enumerate(BETTER) if m.startswith(b)), len(BETTER)))[:3] or [FREE]
 
 
 def picture(path):
@@ -136,13 +169,14 @@ def picture(path):
     return "data:image/jpeg;base64," + base64.b64encode(out.getvalue()).decode()
 
 
-def describe(key, names, thumbs):
+def describe(service, key, names, thumbs):
     """Описания миниатюр по порядку. Где модель промолчала — пустая строка."""
     content = [{"type": "text", "text": PROMPT.format(n=len(thumbs))}]
     for n, path in enumerate(thumbs, 1):
         content += [{"type": "text", "text": f"Снимок {n}"}, {"type": "image_url", "image_url": {"url": picture(path)}}]
-    data = _call("/chat/completions", key, {"models": names, "temperature": 0.2, "max_tokens": 6000,
-                                            "messages": [{"role": "user", "content": content}]})
+    options = {"models": names, "temperature": 0.2, "max_tokens": 6000} if service.id == "openrouter" else {
+        "model": names[0], "max_completion_tokens": 8000, "store": False}
+    data = _call(service, "/chat/completions", key, {**options, "messages": [{"role": "user", "content": content}]})
     try:
         text = data["choices"][0]["message"]["content"] or ""
         answer = json.loads(text[text.index("{"):text.rindex("}") + 1])
@@ -153,10 +187,10 @@ def describe(key, names, thumbs):
             for r in result]
 
 
-def run(library, key, items, progress, stop: threading.Event):
+def run(library, service, key, items, progress, stop: threading.Event):
     """Описывает снимки пачками. Возвращает (описано, не вышло). Каждая готовая пачка сразу сохраняется."""
-    check(key)
-    names, done, missed, last = models(), 0, 0, 0
+    check(service, key)
+    names, done, missed, last = models(service, key), 0, 0, 0
     for start in range(0, len(items), BATCH):
         batch, thumbs = [], []
         for item in items[start:start + BATCH]:
@@ -167,15 +201,15 @@ def run(library, key, items, progress, stop: threading.Event):
                 batch.append(item)
             except Exception:  # битый файл не должен остановить остальные
                 missed += 1
-        for attempt in range(3 if batch else 0):
-            if stop.wait(max(0, last + PAUSE * (1 + 5 * attempt) - time.monotonic())):
+        for attempt in range(TRIES if batch else 0):
+            if stop.wait(max(0, last + service.pause * (1 + 3 * attempt) - time.monotonic())):
                 return done, missed
             last = time.monotonic()
             try:
-                texts = describe(key, names, thumbs)
+                texts = describe(service, key, names[attempt % 2], thumbs)
                 break
             except Busy:
-                if attempt == 2:
+                if attempt == TRIES - 1:
                     raise
         for item, text in zip(batch, texts if batch else ()):
             if text:

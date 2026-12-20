@@ -6,6 +6,7 @@ import ai, core
 from PIL import Image
 
 KEY = "sk-or-v1-proba-0123456789"
+OPENAI = "sk-proj-proba-0123456789"
 MODELS = [{"id": "x/text:free", "architecture": {"input_modalities": ["text"]}},
           {"id": "z/eyes:free", "architecture": {"input_modalities": ["text", "image"]}},
           {"id": "google/gemma-9:free", "architecture": {"input_modalities": ["image", "text"]}},
@@ -23,6 +24,9 @@ class Fake(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/key" and self.headers.get("Authorization") != f"Bearer {KEY}":
             return self.reply(401, {"error": {"message": "No auth", "code": 401}})
+        if self.path == "/models" and "sk-proj" in (self.headers.get("Authorization") or ""):
+            ok = self.headers["Authorization"] == f"Bearer {OPENAI}"
+            return self.reply(200 if ok else 401, {"data": [{"id": "gpt-4.1-nano"}, {"id": "gpt-6-luna"}]} if ok else {"error": {"message": "Incorrect API key"}})
         self.reply(200, {"data": MODELS} if self.path == "/models" else {"data": {}})
 
     def do_POST(self):
@@ -50,14 +54,16 @@ class Case(unittest.TestCase):
         self.web = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Fake)
         self.web.seen, self.web.script = [], []
         threading.Thread(target=self.web.serve_forever, daemon=True).start()
-        ai.API, ai.PAUSE = f"http://127.0.0.1:{self.web.server_port}", 0
+        self.or_, self.oa = ai.SERVICES["openrouter"], ai.SERVICES["openai"]
+        for s in (self.or_, self.oa):
+            s.api, s.pause = f"http://127.0.0.1:{self.web.server_port}", 0
         self.stop = threading.Event()
 
     def tearDown(self):
         self.web.shutdown(); self.web.server_close(); self.lib.db.close(); self.tmp.cleanup()
 
-    def go(self, key=KEY, progress=lambda *a: None):
-        return ai.run(self.lib, key, [i for i in self.lib.items() if not i.content], progress, self.stop)
+    def go(self, key=KEY, progress=lambda *a: None, service=None):
+        return ai.run(self.lib, service or self.or_, key, [i for i in self.lib.items() if not i.content], progress, self.stop)
 
     def described(self):
         return sum(bool(i.content) for i in self.lib.items())
@@ -68,7 +74,7 @@ class Case(unittest.TestCase):
         self.assertEqual(steps, [(10, 10, 13), (13, 13, 13)])
         found = [i for i in self.lib.items() if ai.matches("собаки", i.content)]
         self.assertEqual(len(found), 7)
-        self.assertEqual(self.web.seen[0]["models"], ["google/gemma-9:free", "z/eyes:free"])
+        self.assertEqual(self.web.seen[0]["models"], ["openrouter/free"])
         sent = json.dumps(self.web.seen, ensure_ascii=False)
         for secret in ("паспорт", self.tmp.name, KEY):
             self.assertNotIn(secret, sent)
@@ -85,12 +91,14 @@ class Case(unittest.TestCase):
         busy = {"error": {"message": "Provider returned error", "code": 429, "metadata": {"raw": "temporarily rate-limited"}}}
         self.web.script = [(429, busy), (200, {"error": {"code": 502, "message": "bad"}})]
         self.assertEqual(self.go(), (13, 0))
+        free = ["openrouter/free"]
+        self.assertEqual([b["models"] for b in self.web.seen], [free, ["google/gemma-9:free", "z/eyes:free"], free, free])
         self.lib.clear_content()
         self.web.seen.clear()
-        self.web.script = [(503, b"<html>")] * 3
+        self.web.script = [(503, b"<html>")] * ai.TRIES
         with self.assertRaisesRegex(ai.AiError, "не работает"):
             self.go()
-        self.assertEqual(len(self.web.seen), 3)
+        self.assertEqual(len(self.web.seen), ai.TRIES)
 
     def test_bad_key_sends_nothing(self):
         with self.assertRaisesRegex(ai.AiError, "не принял ключ") as e:
@@ -101,14 +109,14 @@ class Case(unittest.TestCase):
     def test_silent_server_and_nonsense(self):
         for text in ("не знаю", "[1]", '{"1": 5}'):
             self.web.seen.clear()
-            self.web.script = [(200, {"choices": [{"message": {"content": text}}]})] * 3
+            self.web.script = [(200, {"choices": [{"message": {"content": text}}]})] * ai.TRIES
             try:
                 self.go()
             except ai.AiError:
                 pass
             self.lib.clear_content()
         self.web.script = []
-        ai.API = "http://127.0.0.1:1"
+        self.or_.api = "http://127.0.0.1:1"
         with self.assertRaisesRegex(ai.AiError, "не отвечает"):
             self.go()
 
@@ -133,7 +141,7 @@ class Case(unittest.TestCase):
         self.assertEqual(self.described(), 11)  # снимок изменился — старое описание не годится
 
     def test_key_file(self):
-        k = ai.Key(Path(self.tmp.name) / "conf/g")
+        k = ai.Key(self.or_, Path(self.tmp.name) / "conf/g")
         self.assertEqual(k.read(), "")
         k.save(f"  {KEY}\n"); k.save(KEY)
         self.assertEqual((k.read(), stat.S_IMODE(os.stat(k.file).st_mode)), (KEY, 0o600))
@@ -142,6 +150,29 @@ class Case(unittest.TestCase):
                 k.save(bad)
         k.remove(); k.remove()
         self.assertEqual(k.read(), "")
+
+    def test_openai(self):
+        self.assertEqual(self.go(OPENAI, service=self.oa), (13, 0))
+        body = self.web.seen[0]
+        self.assertEqual((body["model"], "models" in body, "temperature" in body, body["store"]), ("gpt-6-luna", False, False, False))
+        self.lib.clear_content()
+        self.web.seen.clear()
+        self.web.script = [(429, {"error": {"message": "You exceeded your quota", "code": "insufficient_quota"}})]
+        with self.assertRaisesRegex(ai.AiError, "нет денег"):
+            self.go(OPENAI, service=self.oa)
+        self.assertEqual(len(self.web.seen), 1)
+        with self.assertRaisesRegex(ai.AiError, "OpenAI не принял ключ"):
+            self.go("sk-proj-chuzhoi-000", service=self.oa)
+
+    def test_keys_are_separate(self):
+        """Ключи хранятся рядом, и чужому сервису ключ не уходит даже по ошибке."""
+        folder = Path(self.tmp.name) / "conf"
+        a, b = ai.Key(self.or_, folder), ai.Key(self.oa, folder)
+        a.save(KEY); b.save(OPENAI)
+        self.assertEqual((a.read(), b.read()), (KEY, OPENAI))
+        for service, key in ((self.or_, OPENAI), (self.oa, KEY)):
+            with self.assertRaisesRegex(ai.AiError, "не похоже на ключ"):
+                ai.check(service, key)
 
     def test_words(self):
         for word, text, yes in (("собаки", "собака", 1), ("кот", "кот, трава", 1), ("кот", "котлета", 0), ("море", "моря", 1),

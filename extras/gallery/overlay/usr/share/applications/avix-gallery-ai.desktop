@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Photo search
+Name[ru]=Поиск по фото
+Comment=OpenRouter and OpenAI keys, folders whose photos are described for search
+Comment[ru]=Ключи OpenRouter и OpenAI, папки, снимки из которых описываются для поиска
+Exec=avix-gallery --settings
+Icon=avix-gallery
+Terminal=false
+StartupNotify=true
+Categories=Settings;X-XFCE-SettingsDialog;X-XFCE-PersonalSettings;
+Keywords=openrouter;openai;ключ;нейросеть;поиск;фото;галерея;key;ai;photo;search;
