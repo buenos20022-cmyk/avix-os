@@ -1,0 +1,3 @@
+#!/bin/sh
+# Галерея AVIX: фото и видео пользователя. Можно передать файл: avix-gallery снимок.jpg
+exec /usr/bin/python3 -I /usr/share/avix/gallery/app.py "$@"
