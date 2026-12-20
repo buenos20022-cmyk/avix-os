@@ -112,6 +112,9 @@ X=/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml
     # они есть в доке. Файлы, сохранённые на рабочий стол, по-прежнему видны.
     echo '  <property name="desktop-icons" type="empty">'
     echo '    <property name="style" type="int" value="2"/>'
+    echo '    <property name="icon-size" type="uint" value="40"/>'
+    echo '    <property name="use-custom-font-size" type="bool" value="true"/>'
+    echo '    <property name="font-size" type="double" value="8.5"/>'
     echo '    <property name="file-icons" type="empty">'
     for k in show-home show-filesystem show-trash show-removable; do
         echo "      <property name=\"$k\" type=\"bool\" value=\"false\"/>"

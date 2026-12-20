@@ -43,8 +43,8 @@ if [ ! -e "$MARK" ]; then
     set_dock position "'bottom'"
     set_dock alignment "'center'"
     set_dock hide-mode "'none'"   # док всегда виден; во весь экран прячет наблюдатель (dock_watch)
-    set_dock icon-size 48
-    set_dock zoom-enabled true
+    set_dock icon-size 36
+    set_dock zoom-enabled false
     set_dock zoom-percent 160
     set_dock show-dock-item false
     set_dock lock-items false
