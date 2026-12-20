@@ -1,0 +1,1312 @@
+#!/usr/bin/python3
+"""Галерея AVIX: все фото и видео папки пользователя в одном окне (GTK 3)."""
+import os
+import sys
+import threading
+import time
+from collections import Counter
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango  # noqa: E402
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))  # запуск с python3 -I свою папку не добавляет
+import core  # noqa: E402
+from player import Player  # noqa: E402
+from widgets import Canvas, CropCanvas, Grid, Timeline, run_async, surface_of  # noqa: E402
+
+APP_ID = "ru.avix.Gallery"
+PRG = "avix-gallery"  # совпадает с именем ярлыка и StartupWMClass, иначе док не узнает окно
+CSS = b"""
+.dark { background: #1c1c1f; color: #f1f1f3; }
+.dark label { color: #f1f1f3; }
+.dark button { background: #2d2d32; color: #f1f1f3; border: 1px solid #3c3c42; box-shadow: none; text-shadow: none; }
+.dark button:hover { background: #3a3a41; }
+.dark button:checked, .dark button.main { background: #1a73e8; border-color: #1a73e8; }
+.dark button:disabled, .dark button:disabled label { color: #85858c; }
+.dark button.main:disabled { background: #2d2d32; border-color: #3c3c42; }
+.dark progressbar text { color: #f1f1f3; font-size: 100%; }
+.dark .dim { color: #a2a2aa; }
+.dark entry, .dark combobox button { background: #2d2d32; color: #f1f1f3; }
+.side row { padding: 5px 10px; }
+.side .head { font-weight: bold; font-size: 85%; opacity: 0.6; }
+"""
+RATIOS = (("Свободно", None), ("Как в исходном", 0), ("1:1 квадрат", 1), ("4:3", 4 / 3), ("3:4", 3 / 4), ("3:2", 3 / 2),
+          ("2:3", 2 / 3), ("16:9", 16 / 9), ("9:16", 9 / 16))
+VIEWS = (("all", "Вся медиатека", "view-grid-symbolic"), ("photo", "Фото", "image-x-generic-symbolic"),
+         ("video", "Видео", "video-x-generic-symbolic"), ("fav", "Избранное", "emblem-favorite-symbolic"),
+         ("shots", "Снимки экрана", "video-display-symbolic"))
+
+
+def inside_home(path, home):
+    return path != home and core.inside(path, home)
+
+
+def button(icon=None, tip=None, handler=None, text=None, toggle=False):
+    b = (Gtk.ToggleButton if toggle else Gtk.Button)()
+    box = Gtk.Box(spacing=6, halign=Gtk.Align.CENTER)
+    if icon:
+        box.add(Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.BUTTON))
+    if text:
+        box.add(Gtk.Label(label=text))
+    b.add(box)
+    b.set_tooltip_text(tip)
+    b.set_can_focus(False)
+    if handler:
+        b.connect("toggled" if toggle else "clicked", lambda w: handler())
+    return b
+
+
+def bar(*widgets, dark=False, spacing=6):
+    box = Gtk.Box(spacing=spacing, border_width=6)
+    for w in widgets:
+        box.pack_start(w, False, False, 0)
+    if dark:
+        box.get_style_context().add_class("dark")
+    return box
+
+
+def scale(low, high, value, handler, width=-1):
+    s = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, low, high, (high - low) / 100)
+    s.set_draw_value(False)
+    s.set_value(value)
+    s.set_size_request(width, -1)
+    s.connect("value-changed", lambda w: handler(w.get_value()))
+    return s
+
+
+def small_label(text="", dim=True):
+    lab = Gtk.Label(label=text, xalign=0)
+    if dim:
+        lab.get_style_context().add_class("dim")
+    return lab
+
+
+class Clip:
+    """Видео на экране: проигрыватель и таймер, который забирает кадры."""
+
+    def __init__(self, item, frame, tick, failed):
+        self.failed = failed
+        self.player = Player(item.path)
+        self.frame, self.tick = frame, tick
+        self.timer = GLib.timeout_add(12, self._poll)
+        self.count = 0
+
+    def _poll(self):
+        surface = self.player.poll()
+        if surface:
+            self.frame(surface)
+        if self.player.error:
+            self.timer = None
+            self.failed("Не удалось воспроизвести видео: " + self.player.error)
+            return False
+        self.count += 1
+        if surface or self.count % 10 == 0:
+            self.tick()
+        return True
+
+    def close(self):
+        if self.timer:
+            GLib.source_remove(self.timer)
+            self.timer = None
+        self.player.close()
+
+
+class Viewer(Gtk.Box):
+    def __init__(self, win):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL)
+        self.win, self.item, self.clip, self.animation, self.ticket = win, None, None, None, 0
+        self.get_style_context().add_class("dark")
+        self.title, self.sub = Gtk.Label(ellipsize=Pango.EllipsizeMode.MIDDLE), small_label()
+        self.sub.set_xalign(0.5)
+        center = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER)
+        center.add(self.title)
+        center.add(self.sub)
+        self.fav = button("emblem-favorite-symbolic", "В избранное", self._fav, toggle=True)
+        self.info = button("dialog-information-symbolic", "Сведения (I)", self._info, toggle=True)
+        self.revert = button(tip="Вернуть файл, каким он был до правок", text="Вернуть исходный",
+                             handler=lambda: win.revert(self.item))
+        self.wall = button("preferences-desktop-wallpaper-symbolic", "Сделать обоями", lambda: win.wallpaper(self.item))
+        self.top = bar(button("go-previous-symbolic", "Назад к медиатеке (Esc)", win.back, "Медиатека"), dark=True)
+        self.top.set_center_widget(center)
+        for b in (button("user-trash-symbolic", "В корзину (Delete)", lambda: win.trash([self.item])),
+                  button("folder-symbolic", "Показать в папке", lambda: win.show_in_folder(self.item)),
+                  button("view-fullscreen-symbolic", "Во весь экран (F)", win.toggle_fullscreen),
+                  self.info, self.wall, self.fav, button("document-edit-symbolic", "Изменить (E)", lambda: win.edit(self.item), "Изменить"),
+                  self.revert):
+            self.top.pack_end(b, False, False, 0)
+        self.canvas = Canvas()
+        self.canvas.connect("clicked", lambda c: self.play_pause())
+        self.canvas.connect("zoomed", lambda c: self._zoom_text())
+        overlay = Gtk.Overlay()
+        overlay.add(self.canvas)
+        self.prev = button("go-previous-symbolic", "Предыдущее (←)", lambda: self.step(-1))
+        self.next = button("go-next-symbolic", "Следующее (→)", lambda: self.step(1))
+        for b, side in ((self.prev, Gtk.Align.START), (self.next, Gtk.Align.END)):
+            b.set_halign(side)
+            b.set_valign(Gtk.Align.CENTER)
+            b.set_property("margin", 12)
+            b.set_size_request(40, 60)
+            overlay.add_overlay(b)
+        self.leave_full = button("view-restore-symbolic", "Esc или F", win.toggle_fullscreen, "Выйти из полного экрана")
+        self.leave_full.set_halign(Gtk.Align.END)
+        self.leave_full.set_valign(Gtk.Align.START)
+        self.leave_full.set_property("margin", 14)
+        self.leave_full.get_child().show_all()
+        self.leave_full.set_no_show_all(True)
+        overlay.add_overlay(self.leave_full)
+        self.canvas.connect("moved", lambda c: self.controls())
+        self.hider = None
+        overlay.get_style_context().add_class("dark")
+        self.details = Gtk.Label(xalign=0, yalign=0, selectable=True, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR,
+                                 max_width_chars=30, width_chars=30, margin=14)
+        self.details.set_can_focus(False)
+        self.panel = Gtk.Box()
+        self.panel.get_style_context().add_class("dark")
+        self.panel.add(self.details)
+        self.details.show()
+        self.panel.set_no_show_all(True)
+        middle = Gtk.Box()
+        middle.pack_start(overlay, True, True, 0)
+        middle.pack_start(self.panel, False, False, 0)
+        # Управление видео
+        self.play_button = button("media-playback-start-symbolic", "Пуск и пауза (пробел)", self.play_pause)
+        self.clock, self.length = small_label("0:00"), small_label("0:00")
+        self.updating = False
+        self.seeker = scale(0, 1, 0, self._seek)
+        self.volume = scale(0, 1, win.lib.setting("volume", 0.8), self._volume, 110)
+        self.video_bar = bar(self.play_button, self.clock, dark=True)
+        self.video_bar.pack_start(self.seeker, True, True, 0)
+        for w in (self.length, Gtk.Image.new_from_icon_name("audio-volume-high-symbolic", Gtk.IconSize.BUTTON), self.volume):
+            self.video_bar.pack_start(w, False, False, 0)
+        self.full_button = button("view-fullscreen-symbolic", "Во весь экран и обратно (F)", win.toggle_fullscreen)
+        self.video_bar.pack_start(self.full_button, False, False, 0)
+        # Управление масштабом
+        self.percent = Gtk.Label(width_chars=6)
+        zoom = lambda k: lambda: self.canvas.set_zoom(self.canvas.scale_now() * k)
+        self.photo_bar = bar(dark=True)
+        self.photo_bar.set_center_widget(bar(
+            button("zoom-out-symbolic", "Мельче (−)", zoom(1 / 1.25)), self.percent,
+            button("zoom-in-symbolic", "Крупнее (+)", zoom(1.25)),
+            button("zoom-fit-best-symbolic", "Вписать в окно (0)", zoom(0)), dark=True))
+        for w, grow in ((self.top, False), (middle, True), (self.video_bar, False), (self.photo_bar, False)):
+            self.pack_start(w, grow, grow, 0)
+
+    def open(self, item):
+        self.close()
+        self.item = item
+        ticket = self.ticket
+        video = item.kind == "video"
+        self.title.set_text(item.name)
+        self.sub.set_text(core.date_text(item.taken))
+        self.loading = True
+        self.fav.set_active(item.fav)
+        self.loading = False
+        self.revert.set_visible(self.win.lib.has_original(item.path))
+        self.video_bar.set_visible(video)
+        self.photo_bar.set_visible(not video and not self.win.full)
+        self.wall.set_visible(not video)
+        index, flat = self._index(), self.win.grid.flat
+        self.prev.set_visible(index > 0)
+        self.next.set_visible(0 <= index < len(flat) - 1)
+        self._show_details()
+        self.canvas.zoomable = not video
+        self.canvas.put(None, "Загрузка…")
+        self.canvas.grab_focus()
+        if not os.path.exists(item.path):
+            self.canvas.put(None, "Файл удалён или перемещён. Нажмите «Сканировать» в медиатеке")
+            return
+        failed = lambda e: ticket == self.ticket and self.canvas.put(None, str(e))
+        if video:
+            first = [True]
+
+            def frame(surface):
+                self.canvas.put(surface, keep=not first[0])
+                first[0] = False
+            try:
+                self.clip = Clip(item, frame, self._tick, failed)
+            except (OSError, RuntimeError) as e:
+                failed(e)
+                return
+            self.clip.player.volume(self.volume.get_value() ** 3)
+            self.length.set_text(core.time_text(item.duration))
+            self._playing(True)
+            return
+        if item.ext == "gif" and self._open_animation(item.path):
+            return
+
+        def done(im):
+            if ticket == self.ticket:
+                self.canvas.put(surface_of(im))
+
+        def work():
+            im = core.load_image(item.path)
+            im.thumbnail((8000, 8000))
+            return im
+        run_async(work, done, failed)
+
+    def _open_animation(self, path):
+        try:
+            animation = GdkPixbuf.PixbufAnimation.new_from_file(path)
+        except GLib.Error:
+            return False
+        if animation.is_static_image():
+            return False
+        frames = animation.get_iter(None)
+
+        def show(keep=True):
+            self.canvas.put(Gdk.cairo_surface_create_from_pixbuf(frames.get_pixbuf(), 1, None), keep=keep)
+            delay = frames.get_delay_time()
+            self.animation = GLib.timeout_add(max(20, delay), step) if delay >= 0 else None
+
+        def step():
+            frames.advance(None)
+            show()
+            return False
+        show(False)
+        return True
+
+    def close(self):
+        self.ticket += 1
+        if self.animation:
+            GLib.source_remove(self.animation)
+            self.animation = None
+        if self.clip:
+            self.clip.close()
+            self.clip = None
+        self.canvas.surface = self.canvas.small = None
+
+    def controls(self):
+        """На полном экране кнопки гаснут через 3 секунды и возвращаются от движения мыши."""
+        if self.hider:
+            GLib.source_remove(self.hider)
+            self.hider = None
+        self._opacity(1)
+        if self.win.full:
+            self.hider = GLib.timeout_add_seconds(3, self._fade)
+
+    def _fade(self):
+        self.hider = None
+        self._opacity(0)
+        return False
+
+    def _opacity(self, value):
+        for b in (self.leave_full, self.prev, self.next):
+            if b.get_opacity() != value:
+                b.set_opacity(value)
+
+    def _index(self):
+        return next((n for n, i in enumerate(self.win.grid.flat) if i.path == self.item.path), -1)
+
+    def step(self, by):
+        n, flat = self._index(), self.win.grid.flat
+        if n >= 0 and 0 <= n + by < len(flat):
+            self.open(flat[n + by])
+
+    # Видео
+
+    def play_pause(self):
+        if self.clip:
+            self._playing(not self.clip.player.playing)
+
+    def _playing(self, on):
+        self.clip.player.play(on)
+        self._play_icon()
+
+    def _play_icon(self):
+        name = "media-playback-pause-symbolic" if self.clip.player.playing else "media-playback-start-symbolic"
+        self.play_button.get_child().get_children()[0].set_from_icon_name(name, Gtk.IconSize.BUTTON)
+
+    def _tick(self):
+        p = self.clip.player if self.clip else None
+        if not p or p.pending is not None:
+            return
+        length, at = p.duration() or self.item.duration, p.position()
+        self._play_icon()
+        if length and at is not None:
+            self.updating = True
+            self.seeker.set_range(0, length)
+            self.seeker.set_value(length if p.ended else at)
+            self.updating = False
+            self.clock.set_text(core.time_text(at))
+            self.length.set_text(core.time_text(length))
+
+    def _seek(self, value):
+        if self.clip and not self.updating:
+            self.clip.player.seek(value)
+            self.clock.set_text(core.time_text(value))
+
+    def skip(self, by):
+        at = self.clip.player.position()
+        if at is not None:
+            self.clip.player.seek(min(at + by, self.item.duration or at + by))
+
+    def _volume(self, value):
+        if self.clip:
+            self.clip.player.volume(value ** 3)  # ухо слышит громкость неравномерно
+
+    # Фото
+
+    def _zoom_text(self):
+        self.percent.set_text(f"{self.canvas.scale_now() * 100:.0f}%" if self.canvas.surface else "")
+
+    def _fav(self):
+        if not self.loading:
+            self.win.set_fav([self.item], self.fav.get_active())
+
+    def _info(self):
+        self.panel.set_visible(self.info.get_active())
+
+    def _show_details(self):
+        i = self.item
+        rows = [("Имя", i.name), ("Папка", i.folder.replace(self.win.lib.home, "Папка пользователя", 1)), ("Тип", i.type_name),
+                ("Размер файла", core.size_text(i.size)), ("Размеры", f"{i.width} × {i.height}" if i.width else ""),
+                ("Длительность", core.time_text(i.duration) if i.duration else ""),
+                ("Создано", core.date_text(i.taken)), ("Изменено", core.date_text(i.mtime)), ("Камера", i.camera)]
+        esc = GLib.markup_escape_text
+        self.details.set_markup("\n\n".join(f"<small>{k}</small>\n{esc(v)}" for k, v in rows if v))
+
+    def key(self, name, code):
+        if name in ("Left", "Right"):
+            self.step(-1 if name == "Left" else 1)
+        elif name in ("comma", "period") and self.clip:
+            self.skip(-5 if name == "comma" else 5)
+        elif name == "space":
+            self.play_pause()
+        elif name in ("plus", "equal", "KP_Add"):
+            self.canvas.set_zoom(self.canvas.scale_now() * 1.25)
+        elif name in ("minus", "KP_Subtract"):
+            self.canvas.set_zoom(self.canvas.scale_now() / 1.25)
+        elif name in ("0", "KP_0"):
+            self.canvas.set_zoom(0)
+        elif name == "Delete":
+            self.win.trash([self.item])
+        elif code == 31:  # I
+            self.info.set_active(not self.info.get_active())
+        elif code == 26:  # E
+            self.win.edit(self.item)
+        else:
+            return False
+        return True
+
+
+class Editor(Gtk.Box):
+    """Правка фото и видео."""
+
+    def __init__(self, win):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL)
+        self.win, self.item, self.clip, self.base, self.saving = win, None, None, None, False
+        self.ticket, self.render_busy, self.render_again, self.cancel_event = 0, False, False, None
+        self.get_style_context().add_class("dark")
+        self.canvas = CropCanvas()
+        self.canvas.connect("crop-changed", lambda c: self._changed())
+        self.cancel_button = button(text="Отмена", tip="Закрыть без сохранения (Esc)", handler=self.leave)
+        self.copy_button = button(text="Сохранить копию", tip="Новый файл рядом, исходный не изменится",
+                                  handler=lambda: self.save(True))
+        self.save_button = button(text="Сохранить", tip="Заменить файл. Исходный можно будет вернуть",
+                                  handler=lambda: self.save(False))
+        self.save_button.get_style_context().add_class("main")
+        self.title = Gtk.Label(ellipsize=Pango.EllipsizeMode.MIDDLE)
+        self.top = bar(self.cancel_button)
+        self.top.set_center_widget(self.title)
+        self.top.pack_end(self.save_button, False, False, 0)
+        self.top.pack_end(self.copy_button, False, False, 0)
+        # Боковая панель
+        turn = lambda f: lambda: self.transform(f)
+        grid = Gtk.Grid(row_spacing=6, column_spacing=6, column_homogeneous=True)
+        for n, (icon, text, name) in enumerate((("object-rotate-left-symbolic", "Влево", "rotate_left"),
+                                                ("object-rotate-right-symbolic", "Вправо", "rotate_right"),
+                                                ("object-flip-horizontal-symbolic", "Зеркально", "mirror"),
+                                                ("object-flip-vertical-symbolic", "Вверх дном", "mirror_vertical"))):
+            b = button(icon, None, turn(name), text)
+            b.set_hexpand(True)
+            grid.attach(b, n % 2, n // 2, 1, 1)
+        self.ratio = Gtk.ComboBoxText()
+        for text, _ in RATIOS:
+            self.ratio.append_text(text)
+        self.ratio.connect("changed", lambda c: self._set_ratio())
+        self.size = small_label()
+        self.side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, border_width=14)
+        self.side.set_size_request(250, -1)
+        for w in (small_label("Поворот и отражение"), grid, small_label("Пропорции рамки"), self.ratio, self.size):
+            self.side.pack_start(w, False, False, 0)
+        self.sliders, self.color_box = {}, Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        for name, text, low, high, zero in (("angle", "Выравнивание", -45, 45, 0), ("brightness", "Яркость", 0.4, 1.6, 1),
+                                            ("contrast", "Контраст", 0.4, 1.6, 1), ("color", "Насыщенность", 0, 2, 1)):
+            s = scale(low, high, zero, lambda v, n=name: self._slide(n, v))
+            s.add_mark(zero, Gtk.PositionType.BOTTOM, None)
+            s.value_label = small_label("0")
+            head = Gtk.Box()
+            head.pack_start(small_label(text), False, False, 0)
+            head.pack_end(s.value_label, False, False, 0)
+            self.sliders[name] = (s, zero, (high - zero))
+            self.color_box.pack_start(head, False, False, 0)
+            self.color_box.pack_start(s, False, False, 0)
+        self.side.pack_start(self.color_box, False, False, 0)
+        self.reset_button = button(text="Сбросить всё", handler=self.reset)
+        self.side.pack_end(self.reset_button, False, False, 0)
+        middle = Gtk.Box()
+        middle.pack_start(self.canvas, True, True, 0)
+        side_scroll = Gtk.ScrolledWindow(hexpand=False, hexpand_set=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
+        side_scroll.add(self.side)
+        side_scroll.get_child().get_style_context().add_class("dark")
+        middle.pack_start(side_scroll, False, False, 0)
+        # Обрезка видео по времени
+        self.line = Timeline()
+        self.line.connect("seek", lambda t, second: self._seek(second))
+        self.line.connect("trimmed", lambda t: self._changed())
+        self.play_button = button("media-playback-start-symbolic", "Проиграть отрезок (пробел)", self.play_pause)
+        self.times = Gtk.Label(width_chars=22)
+        self.video_bar = bar(self.play_button, spacing=10)
+        self.video_bar.pack_start(self.line, True, True, 0)
+        self.video_bar.pack_start(self.times, False, False, 0)
+        self.progress = Gtk.ProgressBar(show_text=True, margin=8, no_show_all=True)
+        for w, grow in ((self.top, False), (middle, True), (self.video_bar, False), (self.progress, False)):
+            self.pack_start(w, grow, grow, 0)
+
+    def open(self, item):
+        self.close()
+        self.item, ticket, video = item, self.ticket, item.kind == "video"
+        self.title.set_text(item.name)
+        self.video_bar.set_visible(video)
+        self.color_box.set_visible(not video)
+        self.replaceable = core.can_replace(item.path)
+        self.save_button.set_visible(self.replaceable)
+        self.canvas.surface, self.canvas.message, self.canvas.baked = None, "Загрузка…", not video
+        self.line.load(item.duration or 1)
+        self.reset()
+        self.canvas.grab_focus()
+        failed = lambda e: ticket == self.ticket and self._fail(str(e))
+        if video:
+            try:
+                self.clip = Clip(item, self._frame, self._tick, failed)
+                self.clip.player.volume(self.win.viewer.volume.get_value() ** 3)
+            except (OSError, RuntimeError) as e:
+                failed(e)
+            threading.Thread(target=self._strip, args=(item, ticket), daemon=True).start()
+            return
+
+        def work():
+            im = core.load_image(item.path)
+            full = im.size
+            im.thumbnail((1400, 1400))  # для показа; сохраняется полный размер
+            return im, full
+
+        def done(result):
+            if ticket == self.ticket:
+                self.base, self.full = result
+                self._render()
+        run_async(work, done, failed)
+
+    def _fail(self, text):
+        self.canvas.surface, self.canvas.message = None, text
+        self.canvas.queue_draw()
+        self._changed()
+
+    def close(self):
+        self.ticket += 1
+        if self.clip:
+            self.clip.close()
+            self.clip = None
+        self.base = self.canvas.surface = None
+
+    def _strip(self, item, ticket):
+        """Кадры для дорожки, по одному: длинное видео не читается целиком."""
+        for n in range(Timeline.FRAMES):
+            if ticket != self.ticket:
+                return
+            try:
+                im = core.video_frame(item.path, item.duration * (n + 0.5) / Timeline.FRAMES, 160)
+            except core.GalleryError:
+                continue
+
+            def put(n=n, im=im):
+                if ticket == self.ticket:
+                    self.line.frames[n] = surface_of(im)
+                    self.line.queue_draw()
+                return False
+            GLib.idle_add(put)
+
+    @property
+    def edit(self):
+        return self.canvas.edit
+
+    def dirty(self):
+        return self.edit != core.Edit() or (self.item.kind == "video" and
+                                            (self.line.start > 0 or self.line.end < self.line.duration))
+
+    def _changed(self):
+        ready = self.canvas.surface is not None and not self.saving
+        dirty = self.dirty()
+        self.save_button.set_sensitive(ready and dirty)
+        self.copy_button.set_sensitive(ready and dirty)
+        self.reset_button.set_sensitive(dirty and not self.saving)
+        if ready:
+            full = (self.item.width, self.item.height) if self.item.kind == "video" else self.full
+            l, t, r, b = core.crop_box(self.edit.crop, *self.edit.size(*full))
+            self.size.set_text(f"Размер: {r - l} × {b - t}")
+        a, b = self.line.start, self.line.end
+        self.times.set_text(f"{core.time_text(a)} – {core.time_text(b)}  ({b - a:.1f} с)".replace(".", ","))
+
+    def reset(self):
+        self.canvas.edit = core.Edit()
+        self.canvas.ratio = None
+        self.ratio.set_active(0)
+        for s, zero, _ in self.sliders.values():
+            s.set_value(zero)
+        self.line.start, self.line.end = 0.0, self.line.duration
+        self.line.queue_draw()
+        self._render()
+        self._changed()
+
+    def transform(self, name):
+        if self.saving or not self.canvas.surface:
+            return
+        self.canvas.edit = getattr(self.edit, name)()
+        if "rotate" in name and self.canvas.ratio:
+            self.canvas.ratio = 1 / self.canvas.ratio  # рамка повернулась вместе с кадром
+            n = next((n for n, (_, v) in enumerate(RATIOS) if v and abs(v - self.canvas.ratio) < 1e-6), None)
+            if n is not None:
+                self.quiet = True
+                self.ratio.set_active(n)
+                self.quiet = False
+        self.quiet = True
+        self.sliders["angle"][0].set_value(self.edit.angle)
+        self.quiet = False
+        self._render()
+        self._changed()
+
+    quiet = False
+
+    def _set_ratio(self):
+        if self.quiet or not self.canvas.surface:
+            return
+        value = RATIOS[self.ratio.get_active()][1]
+        if value == 0:
+            w, h = self.canvas.image_size()
+            value = w / h
+        self.canvas.set_ratio(value)
+
+    def _slide(self, name, value):
+        s, zero, span = self.sliders[name]
+        if abs(value - zero) < span * 0.03:
+            value = zero
+        s.value_label.set_text(f"{value:+.0f}°" if name == "angle" and value else f"{(value - zero) / span * 100:+.0f}" if value != zero else "0")
+        if self.quiet or not self.item:
+            return
+        self.canvas.edit = core.replace(self.edit, **{name: value})
+        self._render()
+        self._changed()
+
+    def _render(self):
+        """Пересчитывает фото в потоке. Пока считается, запоминается только последняя правка."""
+        self.canvas.queue_draw()
+        if self.base is None:
+            return
+        if self.render_busy:
+            self.render_again = True
+            return
+        self.render_busy = True
+        base, edit, ticket = self.base, self.edit, self.ticket
+
+        def finish(im):
+            self.render_busy = False
+            if im and ticket == self.ticket:
+                self.canvas.surface = surface_of(im)
+                self.canvas.queue_draw()
+                self._changed()
+            if self.render_again:
+                self.render_again = False
+                self._render()
+        run_async(lambda: core.apply_edit(base, edit, crop=False), finish, lambda e: finish(None))
+
+    # Видео
+
+    def _frame(self, surface):
+        first = self.canvas.surface is None
+        self.canvas.surface = surface
+        self.canvas.queue_draw()
+        if first:
+            self._changed()
+
+    def _tick(self):
+        p = self.clip.player if self.clip else None
+        if not p or p.pending is not None:
+            return
+        at = p.position()
+        if p.playing and at is not None and at >= self.line.end:
+            p.play(False)
+        if at is not None and not self.line.drag:
+            self.line.position = self.line.end if p.ended else at
+            self.line.queue_draw()
+        name = "media-playback-pause-symbolic" if p.playing else "media-playback-start-symbolic"
+        self.play_button.get_child().get_children()[0].set_from_icon_name(name, Gtk.IconSize.BUTTON)
+
+    def _seek(self, second):
+        if self.clip:
+            self.clip.player.play(False)
+            self.clip.player.seek(min(second, max(0, self.line.duration - 0.05)))
+
+    def play_pause(self):
+        if not self.clip or self.saving:
+            return
+        p = self.clip.player
+        if not p.playing and not self.line.start <= self.line.position < self.line.end - 0.1:
+            p.seek(self.line.start)
+        p.play(not p.playing)
+
+    # Сохранение
+
+    def _busy(self, on):
+        self.saving = on
+        for w in (self.side, self.video_bar, self.canvas):
+            w.set_sensitive(not on)
+        self.progress.set_visible(on)
+        self.progress.set_fraction(0)
+        self.progress.set_text("Сохраняю…")
+        self._changed()
+
+    def save(self, as_copy):
+        if self.saving or not self.dirty():
+            return
+        item, edit, start, end = self.item, self.edit, self.line.start, self.line.end
+        self.cancel_event = cancel = threading.Event()
+        if self.clip:
+            self.clip.player.play(False)
+        self._busy(True)
+
+        def progress(part):
+            def show():
+                self.progress.set_fraction(part)
+                self.progress.set_text(f"Сохраняю видео… {part * 100:.0f}%")
+                return False
+            GLib.idle_add(show)
+
+        def work():
+            if item.kind == "video":
+                return self.win.lib.save_video(item, edit, start, end, as_copy, progress, cancel)
+            return self.win.lib.save_photo(item.path, edit, as_copy)
+
+        def done(path):
+            self._busy(False)
+            self.close()
+            self.win.saved(path)
+
+        def failed(e):
+            self._busy(False)
+            if not cancel.is_set():
+                self.win.error("Не удалось сохранить", e)
+        run_async(work, done, failed)
+
+    def leave(self):
+        if self.saving:
+            if self.item.kind == "video":
+                self.cancel_event.set()
+            return
+        if self.dirty() and not self.win.ask("Закрыть без сохранения?", "Правки этого файла пропадут.", "Закрыть"):
+            return
+        item = self.item
+        self.close()
+        self.win.open(item)
+
+    def key(self, name, code):
+        if name == "space":
+            self.play_pause()
+            return True
+        return False
+
+
+class Window(Gtk.ApplicationWindow):
+    def __init__(self, app):
+        super().__init__(application=app, title="Галерея", icon_name=PRG)
+        self.lib = core.Library()
+        self.items, self.view, self.opened = [], "all", set()
+        self.scanning, self.stop = False, False
+        self.full = False
+        width, height = self.lib.setting("window", [1120, 700])
+        area = Gdk.Display.get_default().get_monitor(0).get_workarea()
+        self.set_default_size(min(width, area.width - 20), min(height, area.height - 50))
+        provider = Gtk.CssProvider()
+        provider.load_from_data(CSS)
+        Gtk.StyleContext.add_provider_for_screen(self.get_screen(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        self.grid = Grid(self.lib)
+        self.grid.connect("open-item", lambda g, i: self.open(i))
+        self.grid.connect("selection", lambda g: self._selection())
+        self.grid.connect("menu", self._menu)
+        self.viewer, self.editor = Viewer(self), Editor(self)
+        self.stack = Gtk.Stack()
+        for name, page in (("library", self._library()), ("viewer", self.viewer), ("editor", self.editor)):
+            self.stack.add_named(page, name)
+        self.add(self.stack)
+        self.connect("key-press-event", self._key)
+        self.connect("delete-event", lambda w, e: self._quit())
+        self.connect("window-state-event", self._state)
+        self.show_all()
+        self._selection()
+        self.viewer.panel.hide()
+        self.reload()
+        self.grid.area.grab_focus()
+        self._scan_tip()
+        self.rescan()  # один раз при открытии; дальше — только кнопкой
+
+    def _library(self):
+        self.search = Gtk.SearchEntry(placeholder_text="Поиск по имени и папке", width_chars=18)
+        self.search.connect("search-changed", lambda e: self.rebuild(False))
+        self.scales, group = {}, None
+        scales = Gtk.Box()
+        scales.get_style_context().add_class("linked")
+        chosen = self.lib.setting("scale", "month")
+        for name, text in (("year", "Годы"), ("month", "Месяцы"), ("day", "Дни"), ("all", "Все")):
+            b = Gtk.RadioButton.new_with_label_from_widget(group, text)
+            b.set_mode(False)
+            b.set_can_focus(False)
+            group = group or b
+            self.scales[name] = b
+            b.set_active(name == chosen)
+            b.connect("toggled", lambda w, n=name: w.get_active() and self._set("scale", n))
+            scales.add(b)
+        self.scale_box = scales
+        self.sort = Gtk.ComboBoxText()
+        for name, text in core.SORTS:
+            self.sort.append(name, text)
+        self.sort.set_active_id(self.lib.setting("sort", "taken"))
+        self.sort.connect("changed", lambda c: self._set("sort", c.get_active_id()))
+        self.newest = self.lib.setting("newest", True)
+        self.order = button("view-sort-descending-symbolic", None, self._flip_order)
+        self.size = scale(100, 300, self.lib.setting("tile", 170), self._tile, 110)
+        self.size.set_tooltip_text("Размер миниатюр")
+        self.grid.want_tile = int(self.size.get_value())
+        menu = Gtk.Menu()
+        projects = Gtk.CheckMenuItem(label="Показывать картинки из папок с исходниками (git)")
+        projects.set_active(self.lib.setting("projects", False))
+        projects.connect("toggled", lambda m: (self.lib.set_setting("projects", m.get_active()), self.rescan()))
+        menu.append(projects)
+        self.unhide = Gtk.MenuItem(label="Вернуть скрытые папки")
+        self.unhide.connect("activate", lambda m: self._hide(None))
+        menu.append(self.unhide)
+        default = Gtk.MenuItem(label="Только Изображения, Видео и Документы")
+        default.connect("activate", lambda m: self._set_folders(None))
+        menu.append(default)
+        menu.show_all()
+        self.unhide.set_sensitive(bool(self.lib.setting("hidden", [])))
+        more = Gtk.MenuButton(popup=menu, image=Gtk.Image.new_from_icon_name("open-menu-symbolic", Gtk.IconSize.BUTTON))
+        more.set_can_focus(False)
+        tools = bar(self.search, scales, Gtk.Label(label="Порядок:"), self.sort, self.order)
+        tools.pack_end(more, False, False, 0)
+        self.scan_button = button("view-refresh-symbolic", None, self.rescan, "Сканировать")
+        tools.pack_end(self.scan_button, False, False, 0)
+        tools.pack_end(self.size, False, False, 0)
+        self.side = Gtk.ListBox()
+        self.side.get_style_context().add_class("side")
+        self.side.connect("row-activated", lambda b, row: self._choose(row.view))
+        self.side.connect("button-press-event", self._side_menu)
+        side = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        side.add(self.side)
+        left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        left.set_size_request(225, -1)
+        left.pack_start(side, True, True, 0)
+        add = button("folder-new-symbolic", "Показать в галерее ещё одну папку", self.add_folder, "Добавить папку")
+        add.set_property("margin", 6)
+        left.pack_start(add, False, False, 0)
+        middle = Gtk.Box()
+        middle.pack_start(left, False, False, 0)
+        middle.pack_start(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL), False, False, 0)
+        middle.pack_start(self.grid, True, True, 0)
+        self.status = Gtk.Label(xalign=0, margin=6, ellipsize=Pango.EllipsizeMode.END)
+        self.picked = bar(button("emblem-favorite-symbolic", None, lambda: self._fav_chosen(), "В избранное"),
+                          button("user-trash-symbolic", None, lambda: self.trash(self.grid.chosen()), "В корзину"),
+                          button(text="Снять выделение", handler=lambda: self.grid.select([])))
+        bottom = Gtk.Box()
+        bottom.pack_start(self.status, True, True, 4)
+        bottom.pack_end(self.picked, False, False, 0)
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        for w, grow in ((tools, False), (Gtk.Separator(), False), (middle, True), (Gtk.Separator(), False), (bottom, False)):
+            page.pack_start(w, grow, grow, 0)
+        self._order_icon()
+        return page
+
+    # ---------- Медиатека ----------
+
+    def _set(self, name, value):
+        self.lib.set_setting(name, value)
+        self._order_icon()
+        self.rebuild(False)
+
+    def _flip_order(self):
+        self.newest = not self.newest
+        self._set("newest", self.newest)
+
+    def _order_icon(self):
+        sort = self.sort.get_active_id()
+        words = {"size": ("Сначала большие", "Сначала маленькие"), "name": ("От А до Я", "От Я до А")}.get(
+            sort, ("Сначала новые", "Сначала старые"))
+        self.order.set_tooltip_text(words[0 if self.newest else 1])
+        self.order.get_child().get_children()[0].set_from_icon_name(
+            "view-sort-descending-symbolic" if self.newest else "view-sort-ascending-symbolic", Gtk.IconSize.BUTTON)
+        self.scale_box.set_sensitive(sort in ("taken", "mtime"))
+
+    def _tile(self, value):
+        self.grid.set_tile(int(value))
+
+    def reload(self):
+        self.items = self.lib.items()
+        self._fill_side()
+        self.rebuild()
+
+    def _scan_tip(self):
+        last = self.lib.setting("last_scan", 0)
+        self.scan_button.set_tooltip_text("Найти новые фото и видео в папках слева (F5)\nСамо — один раз при открытии галереи\n"
+                                          + (f"Последний раз: {core.date_text(last)}" if last else "Ещё не сканировалось"))
+
+    def rescan(self):
+        if self.scanning:
+            return
+        self.scanning = True
+        self.scan_button.set_sensitive(False)
+        self.status.set_text("Сканирую папки…")
+        scope = self.lib.scope()
+        shown = [time.monotonic()]
+
+        def progress(done, total):
+            if time.monotonic() - shown[0] > 1.5:
+                shown[0] = time.monotonic()
+                GLib.idle_add(lambda: (self.reload(), self.status.set_text(f"Читаю файлы: {done} из {total}")) and False)
+
+        def done(changed):
+            self.scanning = False
+            self.scan_button.set_sensitive(True)
+            self.lib.set_setting("last_scan", time.time())
+            self._scan_tip()
+            if changed or not self.items:
+                self.reload()
+            self._status()
+            if scope != self.lib.scope():  # папки поменяли, пока шёл поиск
+                self.rescan()
+
+        def failed(e):
+            self.scanning = False
+            self.scan_button.set_sensitive(True)
+            self.status.set_text(f"Не удалось обновить медиатеку: {e}")
+        projects = self.lib.setting("projects", False)
+
+        def work():
+            core.calm()
+            return self.lib.refresh(projects, progress, lambda: self.stop)
+        run_async(work, done, failed)
+
+    def _match(self, i, view):
+        if view.startswith("/"):
+            return core.inside(i.folder, view)
+        return {"all": True, "photo": i.kind == "photo", "video": i.kind == "video", "fav": i.fav,
+                "shots": i.screenshot}[view]
+
+    def _fill_side(self):
+        """Разделы и дерево папок. Число у папки — вместе со вложенными."""
+        for row in self.side.get_children():
+            self.side.remove(row)
+        roots = self.lib.folders()
+        counts = Counter()
+        for i in self.items:
+            folder = i.folder
+            while inside_home(folder, self.lib.home):
+                counts[folder] += 1
+                folder = os.path.dirname(folder)
+        if self.view.startswith("/") and not counts[self.view] and self.view not in roots:
+            self.view = "all"
+
+        def row(text, count=None, icon=None, view=None, tip=None, level=None, children=False):
+            r = Gtk.ListBoxRow(activatable=bool(view), selectable=bool(view), tooltip_text=tip)
+            box = Gtk.Box(spacing=8)
+            if level is not None:
+                box.set_spacing(4)
+                box.set_margin_start(level * 14)
+                arrow = Gtk.EventBox(width_request=20)
+                if children:
+                    arrow.add(Gtk.Image.new_from_icon_name("pan-down-symbolic" if view in self.opened else "pan-end-symbolic",
+                                                           Gtk.IconSize.MENU))
+                    arrow.connect("button-press-event", lambda w, e: self._unfold(view))
+                box.add(arrow)
+            if icon:
+                box.add(Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.MENU))
+            lab = Gtk.Label(label=text, xalign=0, ellipsize=Pango.EllipsizeMode.MIDDLE)
+            if not view:
+                lab.get_style_context().add_class("head")
+            box.pack_start(lab, True, True, 0)
+            if count is not None:
+                n = Gtk.Label(label=str(count))
+                n.set_opacity(0.55)
+                box.pack_end(n, False, False, 0)
+            r.add(box)
+            r.view = view
+            self.side.add(r)
+            if view == self.view:
+                self.side.select_row(r)
+
+        def branch(path, level):
+            inner = sorted((p for p in counts if os.path.dirname(p) == path), key=core.natural)
+            row(os.path.basename(path), counts[path], "folder-symbolic", path,
+                os.path.relpath(path, self.lib.home), level, bool(inner))
+            if path in self.opened:
+                for p in inner:
+                    branch(p, level + 1)
+        for view, text, icon in VIEWS:
+            row(text, sum(self._match(i, view) for i in self.items), icon, view)
+        row("ПАПКИ")
+        for path in roots:
+            branch(path, 0)
+        self.side.show_all()
+
+    def _unfold(self, path):
+        self.opened ^= {path}
+        GLib.idle_add(lambda: self._fill_side() and False)
+        return True
+
+    def _side_menu(self, box, event):
+        row = box.get_row_at_y(int(event.y)) if event.button == 3 else None
+        if not row or not (row.view or "").startswith("/"):
+            return False
+        path = row.view
+        entries = [("Открыть в проводнике", lambda: Gio.AppInfo.launch_default_for_uri(GLib.filename_to_uri(path), None))]
+        if path in self.lib.folders():
+            if len(self.lib.folders()) > 1:
+                entries.append(("Убрать папку из галереи", lambda: self._set_folders(
+                    [f for f in self.lib.folders() if f != path])))
+        else:
+            entries.append(("Скрыть папку из галереи", lambda: self._hide(path)))
+        self.menu = Gtk.Menu()
+        for text, handler in entries:
+            entry = Gtk.MenuItem(label=text)
+            entry.connect("activate", lambda m, h=handler: h())
+            self.menu.append(entry)
+        self.menu.show_all()
+        self.menu.attach_to_widget(self)
+        self.menu.popup_at_pointer(event)
+        return True
+
+    def _set_folders(self, folders):
+        self.lib.set_setting("folders", folders)
+        self._fill_side()
+        self.rescan()
+
+    def add_folder(self):
+        d = Gtk.FileChooserDialog(title="Добавить папку в галерею", transient_for=self, modal=True,
+                                  action=Gtk.FileChooserAction.SELECT_FOLDER)
+        d.add_button("Отмена", Gtk.ResponseType.CANCEL)
+        d.add_button("Добавить", Gtk.ResponseType.OK)
+        d.set_default_response(Gtk.ResponseType.OK)
+        d.set_current_folder(self.lib.home)
+        path = d.get_filename() if d.run() == Gtk.ResponseType.OK else None
+        d.destroy()
+        if path:
+            self.use_folder(os.path.realpath(path))
+
+    def use_folder(self, path):
+        if not inside_home(path, self.lib.home):
+            self.error("Эту папку добавить нельзя", "Выберите папку внутри папки пользователя, "
+                       "а не её целиком: иначе в галерею попадут значки и картинки программ.")
+            return
+        self.lib.set_setting("hidden", [h for h in self.lib.setting("hidden", []) if not core.inside(path, h)])
+        self.unhide.set_sensitive(bool(self.lib.setting("hidden", [])))
+        folders = self.lib.folders()
+        parent = next((f for f in folders if core.inside(path, f)), None)
+        self.view = path
+        if parent:  # уже входит в добавленную: просто раскрываем до неё
+            while path != parent:
+                path = os.path.dirname(path)
+                self.opened.add(path)
+            self._set_folders(folders)
+        else:
+            self._set_folders([f for f in folders if not core.inside(f, path)] + [path])
+        self.rebuild(False)
+
+    def _hide(self, folder):
+        """Скрывает папку, а без имени возвращает все скрытые."""
+        hidden = self.lib.setting("hidden", []) + [folder] if folder else []
+        self.lib.set_setting("hidden", hidden)
+        self.unhide.set_sensitive(bool(hidden))
+        self.rescan()
+
+    def _choose(self, view):
+        self.view = view
+        self.grid.select([])
+        self.rebuild(False)
+
+    def rebuild(self, keep=True):
+        words = self.search.get_text().lower().split()
+        items = [i for i in self.items if self._match(i, self.view) and all(w in i.path[len(self.lib.home):].lower() for w in words)]
+        sort = self.sort.get_active_id()
+        size = next(n for n, b in self.scales.items() if b.get_active())
+        self.grid.show_time = size == "day" and sort in ("taken", "mtime")
+        self.grid.time_of = "mtime" if sort == "mtime" else "taken"
+        self.grid.empty = ("Ничего не найдено" if words else "Отметьте сердечком то, что хотите видеть здесь"
+                           if self.view == "fav" else "Ищу фото и видео…" if self.scanning else "Здесь пока пусто")
+        self.grid.set_groups(core.arrange(items, sort, self.newest, size), keep)
+        self._status()
+
+    def _selection(self):
+        self.picked.set_visible(bool(self.grid.selected))
+        self._status()
+
+    def _status(self):
+        chosen = self.grid.chosen()
+        shown = chosen or self.grid.flat
+        photos = sum(i.kind == "photo" for i in shown)
+        self.status.set_text(("Выбрано: " if chosen else "") + f"{photos} фото, {len(shown) - photos} видео, "
+                             + core.size_text(sum(i.size for i in shown)))
+
+    def _menu(self, grid, items, event):
+        one = items[0] if len(items) == 1 else None
+        entries = []
+        if one:
+            entries += [("Открыть", lambda: self.open(one)), ("Изменить", lambda: self.edit(one)),
+                        ("Показать в папке", lambda: self.show_in_folder(one))]
+            if one.kind == "photo":
+                entries += [("Сделать обоями", lambda: self.wallpaper(one)),
+                            ("Копировать изображение", lambda: self.copy(one))]
+            if self.lib.has_original(one.path):
+                entries.append(("Вернуть исходный", lambda: self.revert(one)))
+        on = not all(i.fav for i in items)
+        entries += [("В избранное" if on else "Убрать из избранного", lambda: self.set_fav(items, on)),
+                    ("В корзину", lambda: self.trash(items))]
+        self.menu = Gtk.Menu()
+        for text, handler in entries:
+            m = Gtk.MenuItem(label=text)
+            m.connect("activate", lambda w, h=handler: h())
+            self.menu.append(m)
+        self.menu.show_all()
+        self.menu.attach_to_widget(self)
+        self.menu.popup_at_pointer(event)
+
+    # ---------- Действия ----------
+
+    def open(self, item):
+        self.stack.set_visible_child_name("viewer")
+        self.viewer.open(item)
+
+    def open_path(self, path):
+        """Файл из командной строки или проводника. Он может лежать и вне медиатеки."""
+        path = os.path.abspath(path)
+        if not core.kind_of(path) or not os.path.isfile(path):
+            self.error("Не удалось открыть файл", f"{path}\nЭто не фото и не видео, или файла нет.")
+            return
+        item = next((i for i in self.items if i.path == path), None)
+        if not item:
+            self.lib.add(path)
+            self.items = self.lib.items()
+            item = next(i for i in self.items if i.path == path)
+            self.rebuild()
+        self.open(item)
+
+    def edit(self, item):
+        self.viewer.close()
+        self.unfull()
+        self.stack.set_visible_child_name("editor")
+        self.editor.open(item)
+
+    def back(self):
+        path = self.viewer.item.path
+        self.viewer.close()
+        self.unfull()
+        self.stack.set_visible_child_name("library")
+        self.grid.focus_item(path)
+
+    def saved(self, path):
+        self.reload()
+        item = next(i for i in self.items if i.path == path)
+        self.open(item)
+
+    def revert(self, item):
+        if not self.ask("Вернуть исходный файл?", f"Все правки «{item.name}» пропадут.", "Вернуть"):
+            return
+        self.viewer.close()
+        try:
+            self.lib.revert(item.path)
+        except (core.GalleryError, OSError) as e:
+            self.error("Не удалось вернуть исходный файл", e)
+        self.reload()
+        if self.stack.get_visible_child_name() == "viewer":
+            self.open(next(i for i in self.items if i.path == item.path))
+
+    def set_fav(self, items, on):
+        for i in items:
+            i.fav = on
+            self.lib.set_fav(i.path, on)
+        self._fill_side()
+        if self.view == "fav" and self.stack.get_visible_child_name() == "library":
+            self.rebuild()
+        self.grid.area.queue_draw()
+
+    def _fav_chosen(self):
+        items = self.grid.chosen()
+        self.set_fav(items, not all(i.fav for i in items))
+
+    def trash(self, items):
+        if not items:
+            return
+        what = f"«{items[0].name}»" if len(items) == 1 else f"Файлов: {len(items)}."
+        if not self.ask("Переместить в корзину?", f"{what}\nИз корзины можно восстановить.", "В корзину"):
+            return
+        viewing = self.stack.get_visible_child_name() == "viewer"
+        n = self.viewer._index() if viewing else 0
+        self.viewer.close()
+        gone, problem = set(), None
+        for i in items:
+            try:
+                Gio.File.new_for_path(i.path).trash(None)
+                self.lib.forget(i.path)
+                gone.add(i.path)
+            except GLib.Error as e:
+                problem = e.message
+        self.reload()
+        if viewing:
+            if self.grid.flat:
+                self.open(self.grid.flat[min(max(n, 0), len(self.grid.flat) - 1)])
+            else:
+                self.unfull()
+                self.stack.set_visible_child_name("library")
+        if problem:
+            self.error("Не всё удалось переместить в корзину", problem)
+
+    def show_in_folder(self, item):
+        uri = GLib.filename_to_uri(item.path)
+
+        def done(bus, result):
+            try:
+                bus.call_finish(result)
+            except GLib.Error:
+                Gio.AppInfo.launch_default_for_uri(GLib.filename_to_uri(item.folder), None)
+        bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        bus.call("org.freedesktop.FileManager1", "/org/freedesktop/FileManager1", "org.freedesktop.FileManager1",
+                 "ShowItems", GLib.Variant("(ass)", ([uri], "")), None, Gio.DBusCallFlags.NONE, 5000, None, done)
+
+    def wallpaper(self, item):
+        def say(text):
+            self.status.set_text(text)
+            if self.viewer.item is item:
+                self.viewer.sub.set_text(text)
+
+        def failed(e):
+            say("Обои не изменились")
+            self.error("Не удалось сделать обоями", e)
+        say("Ставлю обои…")
+        run_async(lambda: self.lib.set_wallpaper(item.path), lambda r: say("Обои установлены"), failed)
+
+    def copy(self, item):
+        def done(im):
+            surface = surface_of(im)
+            pb = Gdk.pixbuf_get_from_surface(surface, 0, 0, im.width, im.height)
+            Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_image(pb)
+            self.status.set_text("Изображение скопировано")
+        run_async(lambda: core.load_image(item.path), done, lambda e: self.error("Не удалось скопировать", e))
+
+    def _dialog(self, kind, title, text):
+        d = Gtk.MessageDialog(transient_for=self, modal=True, message_type=kind, text=title)
+        d.format_secondary_text(str(text))
+        return d
+
+    def ask(self, title, text, yes):
+        d = self._dialog(Gtk.MessageType.QUESTION, title, text)
+        d.add_button("Отмена", Gtk.ResponseType.CANCEL)
+        d.add_button(yes, Gtk.ResponseType.OK)
+        d.set_default_response(Gtk.ResponseType.OK)
+        answer = d.run()
+        d.destroy()
+        return answer == Gtk.ResponseType.OK
+
+    def error(self, title, text):
+        d = self._dialog(Gtk.MessageType.ERROR, title, text)
+        d.add_button("Закрыть", Gtk.ResponseType.CLOSE)
+        d.connect("response", lambda w, r: w.destroy())
+        d.show()
+
+    # ---------- Окно ----------
+
+    def toggle_fullscreen(self):
+        self.unfullscreen() if self.full else self.fullscreen()
+
+    def unfull(self):
+        if self.full:
+            self.unfullscreen()
+
+    def _state(self, w, e):
+        self.full = bool(e.new_window_state & Gdk.WindowState.FULLSCREEN)
+        self.viewer.top.set_visible(not self.full)
+        self.viewer.leave_full.set_visible(self.full)
+        self.viewer.full_button.get_child().get_children()[0].set_from_icon_name(
+            "view-restore-symbolic" if self.full else "view-fullscreen-symbolic", Gtk.IconSize.BUTTON)
+        self.viewer.controls()
+        if self.full:
+            self.viewer.photo_bar.hide()
+        elif self.viewer.item:
+            self.viewer.photo_bar.set_visible(self.viewer.item.kind == "photo")
+
+    def _key(self, w, e):
+        name, code = Gdk.keyval_name(e.keyval), e.hardware_keycode
+        page = self.stack.get_visible_child_name()
+        ctrl = e.state & Gdk.ModifierType.CONTROL_MASK
+        if page == "viewer":
+            if name == "Escape":
+                self.unfullscreen() if self.full else self.back()
+            elif name == "F11" or code == 41:  # F
+                self.toggle_fullscreen()
+            else:
+                return not ctrl and self.viewer.key(name, code)
+            return True
+        if page == "editor":
+            if name == "Escape":
+                self.editor.leave()
+                return True
+            return not ctrl and self.editor.key(name, code)
+        if name == "F5":
+            self.rescan()
+        elif ctrl and code == 41:
+            self.search.grab_focus()
+        elif name == "Escape" and self.search.get_text():
+            self.search.set_text("")
+        elif name == "Escape" and self.grid.selected:
+            self.grid.select([])
+        elif name == "Delete" and not self.search.has_focus():
+            cursor = self.grid.cursor
+            self.trash(self.grid.chosen() or ([self.grid.flat[cursor]] if cursor >= 0 else []))
+        else:
+            return False
+        return True
+
+    def _quit(self):
+        if self.editor.saving:
+            if not self.ask("Прервать сохранение?", "Файл ещё сохраняется. Исходный останется как был.", "Прервать"):
+                return True
+            self.editor.cancel_event.set()
+        self.stop = True
+        self.viewer.close()
+        self.editor.close()
+        self.lib.set_setting("volume", self.viewer.volume.get_value())
+        self.lib.set_setting("tile", int(self.size.get_value()))
+        if not self.full and not self.is_maximized():
+            self.lib.set_setting("window", list(self.get_size()))
+        return False
+
+
+class App(Gtk.Application):
+    def __init__(self):
+        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.HANDLES_OPEN)
+
+    def do_activate(self):
+        window = self.get_active_window() or Window(self)
+        window.present()
+        return window
+
+    def do_open(self, files, count, hint):
+        self.do_activate()
+        path = files[0].get_path()
+        if path:
+            self.get_windows()[-1].open_path(path)
+
+
+if __name__ == "__main__":
+    GLib.set_prgname(PRG)
+    Gdk.set_program_class(PRG)
+    GLib.set_application_name("Галерея")
+    sys.exit(App().run(sys.argv))

@@ -30,6 +30,7 @@ if [ ! -e "$MARK" ]; then
     add chrome    google-chrome.desktop chromium.desktop avix-chrome.desktop
     add photos    org.xfce.ristretto.desktop ristretto.desktop
     add video     org.xfce.Parole.desktop org.xfce.parole.desktop parole.desktop
+    add gallery   avix-gallery.desktop
     add manager   avix-manager.desktop
     add widgets   avix-widgets.desktop
     add settings  xfce-settings-manager.desktop org.xfce.settings.manager.desktop

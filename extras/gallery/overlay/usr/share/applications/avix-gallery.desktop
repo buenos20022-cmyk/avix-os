@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Галерея
+Name[en]=Gallery
+Comment=Фото и видео: просмотр и правка
+Comment[en]=Photos and videos: view and edit
+Exec=avix-gallery %f
+Icon=avix-gallery
+Terminal=false
+StartupNotify=true
+StartupWMClass=avix-gallery
+Categories=Graphics;Viewer;
+Keywords=фото;видео;галерея;медиатека;снимки;обои;photo;video;gallery;
+MimeType=image/jpeg;image/png;image/gif;image/webp;image/bmp;image/tiff;image/svg+xml;video/mp4;video/x-matroska;video/quicktime;video/3gpp;video/webm;video/x-msvideo;
