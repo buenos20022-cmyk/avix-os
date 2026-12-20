@@ -56,6 +56,12 @@ jobs:
             echo "screendump $PWD/shots/$FW-$(printf %03d $at).png -f png" | sudo socat - UNIX-CONNECT:mon.sock
             sleep 1
           done
+          # «Галерея»: найти в меню приложений и запустить (Alt+F2 → команда)
+          m() { echo "$1" | sudo socat - UNIX-CONNECT:mon.sock >/dev/null; sleep 0.15; }
+          shot() { m "screendump $PWD/shots/$FW-$1.png -f png"; sleep 1; }
+          typ() { local s=$1 i c; for ((i = 0; i < ${#s}; i++)); do c=${s:i:1}; [ "$c" = - ] && c=minus; m "sendkey $c"; done; }
+          m 'sendkey alt-f2'; sleep 3; shot g1-run; typ avix-apps-menu; sleep 1; m 'sendkey ret'; sleep 4; shot g2-menu
+          typ gallery; sleep 2; shot g3-found; m 'sendkey ret'; sleep 8; shot g4-window
           echo quit | sudo socat - UNIX-CONNECT:mon.sock || true
           sudo chown -R "$USER" shots; ls -la shots
       - uses: actions/upload-artifact@v6
