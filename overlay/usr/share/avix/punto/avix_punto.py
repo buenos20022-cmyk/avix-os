@@ -489,6 +489,11 @@ class Engine(IBus.Engine):
             self._flush()
             return False
         if keyval == IBus.KEY_BackSpace:
+            if len(self.buf) == 1 and not self.held:
+                # Последнюю букву отдаём текстом, а стирает её сама программа. Если просто убрать предварительный
+                # ввод, редактор окна Claude букву оставляет: «В» стёрли, набрали dock — выходило «Вdock».
+                self._flush()
+                return False
             if self.buf:
                 self.buf = self.buf[:-1]
                 self._show()

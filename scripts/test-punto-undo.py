@@ -86,6 +86,14 @@ class Undo(unittest.TestCase):
         self.both("згтещ вock ", "punto dock ")
         self.both("Ye;yj \"да\". ", "Нужно \"да\". ")         # кавычка — не «Э»
 
+    def test_erased_first_letter(self):
+        self.both("D\b^dock ", "dock ")
+        self.both("оно j\b^стало ", "оно стало ")
+        f = Field(False)
+        f.type("В")
+        self.assertFalse(f.do_process_key_event(IBus.KEY_BackSpace, 0, 0))     # букву стирает сама программа
+        self.assertEqual((f.text, f.buf), ("В", ""))
+
     def test_switched_inside_word(self):
         self.both("l^обавляет ", "добавляет ")
         self.both("USB^шный ", "USBшный ")
