@@ -4,7 +4,7 @@
     <!-- По умолчанию кнопки как в macOS; сменить: Настройки → Вид окон (avix-window-style) -->
     <property name="theme" type="string" value="AVIX-mac"/>
     <property name="button_layout" type="string" value="CHM|"/>
-    <property name="title_font" type="string" value="Noto Sans Bold 10"/>
+    <property name="title_font" type="string" value="Noto Sans Display Bold 9"/>
     <property name="title_alignment" type="string" value="center"/>
     <property name="workspace_count" type="int" value="2"/>
     <property name="use_compositing" type="bool" value="false"/>

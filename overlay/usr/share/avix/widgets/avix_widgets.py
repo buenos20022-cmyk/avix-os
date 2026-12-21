@@ -52,6 +52,8 @@ CONF_DIR = os.path.join(os.path.expanduser("~"), ".config", "avix")
 CONF = os.path.join(CONF_DIR, "widgets.json")
 HERE = os.path.dirname(os.path.abspath(__file__))
 WALLPAPERS = "/usr/share/backgrounds/avix"   # слайды: обои AVIX, если есть; иначе — папка «Изображения»
+# темы картинок: папка <вид>/<имя темы> с PNG; свои у пользователя, общие в системе
+THEMES = (os.path.join(GLib.get_user_data_dir(), "avix", "widget-themes"), "/usr/share/avix/widget-themes")
 IMAGES = (".jpg", ".jpeg", ".png", ".webp", ".bmp")
 
 WHITE = (1, 1, 1)
@@ -315,6 +317,107 @@ def pictures(folder):
             return sorted(e.path for e in it if e.name.lower().endswith(IMAGES) and e.is_file())
     except OSError:
         return []
+
+
+# ---------------------------------------------------------------- темы картинок
+def themes(kind):
+    """Темы вида weather или digits: {имя: папка}. Своя тема важнее общей с тем же именем."""
+    found = {}
+    for root in reversed(THEMES):
+        try:
+            with os.scandir(os.path.join(root, kind)) as it:
+                found.update({e.name: e.path for e in it if e.is_dir() and not e.name.startswith(".")})
+        except OSError:
+            pass
+    return dict(sorted(found.items()))
+
+
+def theme_file(kind, theme, names):
+    """Первая картинка темы из списка имён или None: тогда рисуется обычный вид."""
+    if not theme or "/" in theme or theme.startswith("."):
+        return None
+    for root in THEMES:
+        folder = os.path.join(root, kind, theme)
+        if os.path.isdir(folder):
+            return next((p for p in (os.path.join(folder, n + ".png") for n in names) if os.path.isfile(p)), None)
+    return None
+
+
+PICTURES = {}       # (файл, время правки, высота в точках экрана): готовая картинка
+
+
+def picture(path, high):
+    """Картинка высотой high точек экрана или None, если файл не читается."""
+    try:
+        key = (path, os.stat(path).st_mtime_ns, high)
+        if key not in PICTURES:
+            _f, w, h = GdkPixbuf.Pixbuf.get_file_info(path)
+            if not w or not h or w * h > 40_000_000:
+                return None
+            if len(PICTURES) > 120:
+                PICTURES.clear()
+            PICTURES[key] = GdkPixbuf.Pixbuf.new_from_file_at_scale(path, -1, high, True)
+        return PICTURES[key]
+    except (OSError, GLib.Error):
+        return None
+
+
+def put_picture(cr, path, x, y, high):
+    """Нарисовать картинку серединой в точке x, y. Точки ложатся в точки экрана, поэтому она чёткая."""
+    k = cr.get_matrix().xx
+    pb = picture(path, max(1, round(high * k)))
+    if not pb:
+        return False
+    cr.save()
+    dx, dy = cr.user_to_device(x, y)
+    cr.identity_matrix()
+    Gdk.cairo_set_source_pixbuf(cr, pb, round(dx - pb.get_width() / 2), round(dy - pb.get_height() / 2))
+    cr.paint()
+    cr.restore()
+    return True
+
+
+def tint(path, part):
+    """Средний цвет верхней (0) или нижней (1) половины картинки, чтобы двоеточие было того же металла."""
+    pb = picture(path, 64)
+    data, n, line, w, h = pb.get_pixels(), pb.get_n_channels(), pb.get_rowstride(), pb.get_width(), pb.get_height()
+    if n < 4:
+        return WHITE
+    total = [0, 0, 0, 0]
+    for y in range(h // 2 * part, h // 2 * (part + 1)):
+        for x in range(w):
+            p = data[y * line + x * 4:y * line + x * 4 + 4]
+            if p[3] > 200 and sum(p[:3]) > 240:         # тень вокруг цифры не в счёт
+                total = [a + b for a, b in zip(total, (*p[:3], 1))]
+    return tuple(c / total[3] / 255 for c in total[:3]) if total[3] else WHITE
+
+
+def draw_digits(cr, theme, s, x, y, high, room):
+    """Время картинками темы, серединой в x, y. False — темы нет или она неполная."""
+    files = {c: theme_file("digits", theme, ("colon",) if c == ":" else (c,)) for c in "0123456789:"}
+    if not all(files[c] for c in "0123456789"):
+        return False
+    first = picture(files["0"], 200)
+    if not first:
+        return False
+    ratio = first.get_width() / 200
+    count = len(s.replace(":", ""))
+    colon = files[":"] and picture(files[":"], 200)
+    gap = max(0.22, colon.get_width() / 200 if colon else 0)       # ширина двоеточия в долях высоты
+    high = min(high, room / (count * ratio + gap))
+    cell, left = high * ratio, x - high * (count * ratio + gap) / 2
+    for c in s:
+        wide = high * gap if c == ":" else cell
+        if files[c]:
+            put_picture(cr, files[c], left + wide / 2, y, high)
+        else:
+            for part, dy in ((0, -0.13), (1, 0.13)):
+                for color, down, alpha in ((NAVY, 0.012, 0.5), (tint(files["1"], part), 0, 1)):
+                    cr.arc(left + wide / 2, y + high * (dy + down), high * 0.032, 0, math.tau)
+                    cr.set_source_rgba(*color, alpha)
+                    cr.fill()
+        left += wide
+    return True
 
 
 # ---------------------------------------------------------------- основа виджета
@@ -742,6 +845,28 @@ def option_combo(w, key, choices):
     return c
 
 
+def option_theme(w, kind, usual):
+    """Выбор темы картинок и кнопка, открывающая папку, куда кладут новые."""
+    names = list(themes(kind))
+    if w.conf["theme"] and w.conf["theme"] not in names:
+        names.append(w.conf["theme"])
+    box = Gtk.Box(spacing=6)
+    box.pack_start(option_combo(w, "theme", [("", usual)] + [(n, n) for n in names]), True, True, 0)
+    folder = Gtk.Button.new_from_icon_name("folder-open", Gtk.IconSize.BUTTON)
+    folder.set_tooltip_text("Папка с темами: каждая тема — своя папка с картинками PNG")
+
+    def show(_b):
+        path = os.path.join(THEMES[0], kind)
+        try:
+            os.makedirs(path, exist_ok=True)
+            Gio.AppInfo.launch_default_for_uri(GLib.filename_to_uri(path), None)
+        except (OSError, GLib.Error) as e:
+            print("avix-widgets: папка с темами не открылась:", e, file=sys.stderr)
+    folder.connect("clicked", show)
+    box.pack_start(folder, False, False, 0)
+    return box
+
+
 def zone_now(tz):
     """Время в часовом поясе tz (например America/Argentina/Buenos_Aires); пусто — время этого компьютера."""
     if tz:
@@ -857,7 +982,7 @@ class Clock(Widget):
     kind, title, note = "clock", "Часы и календарь", "Крупное время, дата и месяц"
     W, H = 290, 336
     place0 = (0.16, 0.07)
-    defaults = {"on": True, "glass": 0, "month": True, "tz": "", "place": ""}
+    defaults = {"on": True, "glass": 0, "month": True, "tz": "", "place": "", "theme": ""}
 
     def start(self):
         self.seen = None
@@ -887,7 +1012,9 @@ class Clock(Widget):
         if top:
             text(cr, self.conf["place"] or self.conf["tz"], mid, y[0], 14, SOFT, "center", room=room, middle=True)
             y = y[1:]
-        text(cr, now.strftime("%H:%M"), mid, y[0], 72, align="center", weight=300, room=room, middle=True)
+        clock, high = now.strftime("%H:%M"), 76 * STYLE.get("head_letters", 100) / 100
+        if not draw_digits(cr, self.conf["theme"], clock, mid, y[0], high, room):
+            text(cr, clock, mid, y[0], 72, align="center", weight=300, room=room, middle=True)
         text(cr, f"{DAYS[now.weekday()]}, {now.day} {MONTHS_GEN[now.month - 1]}", mid, y[1], 19, align="center",
              room=room, middle=True)
         if self.conf["month"]:
@@ -898,7 +1025,8 @@ class Clock(Widget):
         return zone_menu(self)
 
     def options(self, win):
-        return [("Город", option_zone(self, win)), ("Показывать календарь", option_switch(self, "month"))]
+        return [("Город", option_zone(self, win)), ("Цифры", option_theme(self, "digits", "Обычные")),
+                ("Показывать календарь", option_switch(self, "month"))]
 
 
 class Analog(Widget):
@@ -1010,6 +1138,24 @@ def weather_look(code, day=True):
     return "☁️", ""
 
 
+# картинки тем: код погоды не больше — имя файла, есть ли ночная, номера в наборах с нумерацией AccuWeather (день, ночь)
+SKY = ((0, "clear", True, 1, 33), (1, "mostly-clear", True, 2, 34), (2, "partly-cloudy", True, 3, 35),
+       (3, "cloudy", False, 7, 7), (48, "fog", True, 11, 37), (55, "drizzle", False, 12, 12),
+       (57, "freezing-rain", False, 26, 26), (65, "rain", False, 18, 18), (67, "freezing-rain", False, 26, 26),
+       (77, "snow", False, 22, 22), (82, "showers", True, 13, 39), (86, "snow-showers", True, 23, 43),
+       (99, "thunder", False, 15, 15))
+
+
+def weather_names(code, day=True):
+    """Имена картинки для погоды, по порядку: ночная, обычная, номер."""
+    for top, name, night, sun, moon in SKY:
+        if code <= top:
+            if day or not night:
+                return name, str(sun)
+            return name + "-night", str(moon), name
+    return ()
+
+
 def degrees(v):
     v = round(v)
     return f"{'+' if v > 0 else '−' if v < 0 else ''}{abs(v)}°"
@@ -1019,7 +1165,7 @@ class Weather(Widget):
     kind, title, note = "weather", "Погода", "Сегодня, на 3 дня или на неделю"
     W, H = 250, 190
     place0 = (0.99, 0.02)
-    defaults = {"city": "", "lat": 0.0, "lon": 0.0, "days": 3}
+    defaults = {"city": "", "lat": 0.0, "lon": 0.0, "days": 3, "theme": ""}
 
     def start(self):
         self.data = None
@@ -1144,6 +1290,13 @@ class Weather(Widget):
             self.next = time.time() + 120
         self.redraw()
 
+    def look(self, cr, code, day, x, y, size, high, left=None):
+        """Значок погоды серединой в x, y: картинка темы высотой high, а без темы — смайлик (left — его левый край)."""
+        path = theme_file("weather", self.conf["theme"], weather_names(code, day))
+        if not (path and put_picture(cr, path, x, y, high)):
+            text(cr, weather_look(code, day)[0], x if left is None else left, y, size,
+                 align="center" if left is None else "left", shadow=False, role="icon", middle=True)
+
     def draw(self, cr):
         if not self.conf["city"]:
             text(cr, "🌤️", self.W / 2, 34, 48, align="center", shadow=False, role="icon")
@@ -1152,16 +1305,16 @@ class Weather(Widget):
             return
         low = [(179, 12, "small", 1.08)] if self.conf["days"] == 7 else []
         y = self.rows([(10, 15, "head", 1.08), (30, 42, "head", 0.8), (91, 12, "small", 1.08), (114, 12, "small", 1.08),
-                       (130, 22, None, 1.1), (162, 12, "small", 1.08)] + low)
+                       (125, 32, None, 1) if self.conf["theme"] else (130, 22, None, 1.1), (162, 12, "small", 1.08)] + low)
         text(cr, self.conf["city"], 16, y[0], 15, weight=700, width=self.W - 32, middle=True)
         if not self.data:
             text(cr, "Нет связи, попробую ещё раз" if self.failed else "Загружаю…", self.W / 2, 84, 13, SOFT, "center",
                  room=self.W - 20)
             return
         d, right = self.data, self.W - 16
-        icon, name = weather_look(d["code"], d["day"])
+        name = weather_look(d["code"], d["day"])[1]
         side = 44 * min(self.ss, 1.6)
-        text(cr, icon, 14, y[1] + 5, 46, shadow=False, role="icon", middle=True)
+        self.look(cr, d["code"], d["day"], 45, y[1] + 5, 46, 60, left=14)
         text(cr, degrees(d["t"]), 86, y[1], 42, weight=300, room=right - side - 92, middle=True)
         for n, s in ((-1, f"{d['wind']:.0f} м/с"), (1, f"{d['hum']} %")):
             text(cr, s, right, y[1] + 3 + n * max(9, 7.5 * self.ss), 12, SOFT, "right", room=side, middle=True)
@@ -1170,9 +1323,9 @@ class Weather(Widget):
             hi, lo = d["range"]
             text(cr, f"{degrees(lo)}…{degrees(hi)}", right, y[2], 12, align="right", room=room * 0.4, middle=True)
             room *= 0.57
-            cells = [(at, weather_look(code, day)[0], [degrees(v)]) for at, code, day, v in d["hours"]]
+            cells = [(at, (code, day), [degrees(v)]) for at, code, day, v in d["hours"]]
         else:
-            cells = [(SHORT[day.weekday()], weather_look(code)[0],
+            cells = [(SHORT[day.weekday()], (code, True),
                       [degrees(hi), degrees(lo)] if low else [f"{degrees(hi)} {degrees(lo)}"])
                      for day, code, hi, lo in d["days"][:self.conf["days"]]]
         text(cr, name, 16, y[2], 12, SOFT, room=room, middle=True)
@@ -1182,7 +1335,7 @@ class Weather(Widget):
         for i, (head, look, values) in enumerate(cells):
             x = 10 + step * (i + 0.5)
             text(cr, head, x, y[3], days, SOFT, "center", middle=True, role="small")
-            text(cr, look, x, y[4], 22, align="center", shadow=False, role="icon", middle=True)
+            self.look(cr, *look, x, y[4], 22, 34)
             for n, v in enumerate(values):
                 text(cr, v, x, y[5 + n], temps, SOFT if n else WHITE, "center", middle=True, role="small")
 
@@ -1198,7 +1351,7 @@ class Weather(Widget):
             self.changed()
         box = place_search(win, self.conf["city"], "Прогноз: Open-Meteo.com", choose)
         return [("Город", box), ("Прогноз", option_combo(self, "days", [
-            (0, "На сегодня"), (3, "На 3 дня"), (7, "На неделю")]))]
+            (0, "На сегодня"), (3, "На 3 дня"), (7, "На неделю")])), ("Значки", option_theme(self, "weather", "Обычные"))]
 
 
 class Cpu(Widget):
