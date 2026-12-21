@@ -1,34 +1,37 @@
 #!/usr/bin/env python3
 # AVIX: меню «Приложения» из дока.
-# Whisker Menu открывается у указателя мыши. Внизу экрана он упирается в край монитора
-# и ложится поверх дока. Здесь меню открывается как обычно, а как только окно появилось,
-# его поднимают так, чтобы низ стоял над доком. Док места у окон не отнимает (низ окна уходит под него,
-# как в macOS), поэтому край рабочей области (_NET_WORKAREA) доходит до низа экрана; высоту дока
-# сторож дока (avix-dock) кладёт на корневое окно в _AVIX_DOCK_HEIGHT.
-# Левый край меню — вровень с левым краем дока, где бы ни щёлкнули (владелец, 21.12.2026: как «Пуск» в Windows).
+# Whisker Menu ставит себя у указателя мыши уже после появления: внизу экрана он на миг закрывал док и прыгал вверх.
+# Поэтому меню открывается полностью прозрачным, встаёт на своё место и только тогда становится видимым.
+# Место — то, куда меню в последний раз передвинул человек за шапку с именем, иначе над доком, вровень с его левым
+# краем, как «Пуск» в Windows (владелец, 21.12.2026). Если вернуть меню к доку, запомненное место забывается.
+# Док места у окон не отнимает, поэтому _NET_WORKAREA доходит до низа экрана; высоту дока сторож (avix-dock)
+# кладёт на корневое окно в _AVIX_DOCK_HEIGHT.
+import json
+import os
+import select
+import signal
 import subprocess
 import sys
 import time
 
 try:
-    from Xlib import X, Xatom, display, protocol
+    from Xlib import X, Xatom, Xcursorfont, display, error, protocol
 except ImportError:
     sys.exit(subprocess.call(["xfce4-popup-whiskermenu", "--pointer"]))
 
 d = display.Display()
 root = d.screen().root
 A = {n: d.intern_atom(n) for n in (
-    "_AVIX_DOCK_HEIGHT", "_NET_CLIENT_LIST", "_NET_WORKAREA", "_NET_MOVERESIZE_WINDOW", "_NET_WM_WINDOW_TYPE", "_NET_WM_WINDOW_TYPE_MENU")}
+    "_AVIX_DOCK_HEIGHT", "_NET_CLIENT_LIST", "_NET_WORKAREA", "_NET_MOVERESIZE_WINDOW", "_NET_WM_WINDOW_TYPE", "_NET_WM_WINDOW_TYPE_MENU",
+    "_NET_WM_WINDOW_OPACITY")}
+SAVED = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "avix", "menu-position.json")
+# шапка меню: за неё его и двигают. Слева от неё портрет, справа кнопки — они работают как раньше
+HEAD_TOP, HEAD_LEFT, HEAD_RIGHT = 46, 46, 140
+NEAR = 24      # ближе этого к обычному месту — человек вернул меню к доку
 
 
-def clients():
-    p = root.get_full_property(A["_NET_CLIENT_LIST"], Xatom.WINDOW)
-    return set(p.value) if p else set()
-
-
-def is_menu(wid):
+def is_menu(w):
     try:
-        w = d.create_resource_object("window", wid)
         t = w.get_full_property(A["_NET_WM_WINDOW_TYPE"], Xatom.ATOM)
         cls = w.get_wm_class() or ()
         return bool(t) and A["_NET_WM_WINDOW_TYPE_MENU"] in t.value and "wrapper-2.0" in cls
@@ -71,53 +74,219 @@ def dock_left():
     return best[0] if best else None
 
 
-def lift(wid):
-    # Меню само ставит себя на место уже после появления (иногда в два приёма). Ждём, пока
-    # положение перестанет меняться, и только тогда поднимаем; если меню вернулось — ещё раз.
-    w = d.create_resource_object("window", wid)
+def find_menu():
+    """Окно меню живёт и закрытым. Открытое лежит внутри рамки оконного менеджера."""
+    for w in root.query_tree().children:
+        try:
+            for c in [w] + list(w.query_tree().children):
+                if is_menu(c):
+                    return c
+        except Exception:
+            continue
+    return None
+
+
+def visible(w):
+    try:
+        return w.get_attributes().map_state == X.IsViewable
+    except Exception:
+        return False
+
+
+def opacity(w, value):
+    if value is None:
+        w.delete_property(A["_NET_WM_WINDOW_OPACITY"])
+    else:
+        w.change_property(A["_NET_WM_WINDOW_OPACITY"], Xatom.CARDINAL, 32, [value])
+    d.sync()
+
+
+def fit(x, y, w, h):
+    """Не дать меню уйти за экран или под верхнюю панель: разрешение могло смениться."""
+    g = root.get_geometry()
     wa = root.get_full_property(A["_NET_WORKAREA"], Xatom.CARDINAL)
-    if not wa:
-        return
-    top, bottom = wa.value[1], wa.value[1] + wa.value[3]
+    top = wa.value[1] if wa else 0
+    return max(0, min(x, g.width - w)), max(top, min(y, g.height - h))
+
+
+def home(x, w, h):
+    """Обычное место: над доком, вровень с его левым краем."""
+    bottom = root.get_geometry().height
+    top = 0
+    wa = root.get_full_property(A["_NET_WORKAREA"], Xatom.CARDINAL)
+    if wa:
+        top, bottom = wa.value[1], wa.value[1] + wa.value[3]
     dh = root.get_full_property(A["_AVIX_DOCK_HEIGHT"], Xatom.CARDINAL)
     if dh and dh.value[0]:
-        bottom = min(bottom, d.screen().height_in_pixels - dh.value[0])
+        bottom = min(bottom, root.get_geometry().height - dh.value[0])
     left = dock_left()
-    last, tries = None, 0
-    end = time.monotonic() + 0.6
-    while time.monotonic() < end and tries < 3:
-        try:
-            cur = where(w)
-        except Exception:
+    return fit(x if left is None else left, max(top, bottom - GAP - h), w, h)
+
+
+def saved():
+    try:
+        with open(SAVED) as f:
+            p = json.load(f)
+        return int(p["x"]), int(p["y"])
+    except Exception:
+        return None
+
+
+def remember(pos, usual):
+    try:
+        if abs(pos[0] - usual[0]) <= NEAR and abs(pos[1] - usual[1]) <= NEAR:
+            if os.path.exists(SAVED):
+                os.remove(SAVED)
             return
-        want = cur[0] if left is None else max(0, min(left, d.screen().width_in_pixels - cur[2]))
-        if cur == last and (cur[1] + cur[3] > bottom - GAP or cur[0] != want):
-            # через оконный менеджер (_NET_MOVERESIZE_WINDOW: x и y, северо-запад)
-            flags = 1 | (1 << 8) | (1 << 9) | (2 << 12)
-            ev = protocol.event.ClientMessage(window=w, client_type=A["_NET_MOVERESIZE_WINDOW"],
-                                              data=(32, [flags, want, max(top, bottom - GAP - cur[3]), 0, 0]))
-            root.send_event(ev, event_mask=X.SubstructureRedirectMask | X.SubstructureNotifyMask)
-            d.sync()
-            tries += 1
-            last = None
+        os.makedirs(os.path.dirname(SAVED), exist_ok=True)
+        with open(SAVED + ".new", "w") as f:
+            json.dump({"x": pos[0], "y": pos[1]}, f)
+        os.replace(SAVED + ".new", SAVED)
+    except OSError as e:
+        print("место меню не записалось:", e, file=sys.stderr)
+
+
+def move(w, x, y):
+    # через оконный менеджер (_NET_MOVERESIZE_WINDOW: x и y, северо-запад)
+    ev = protocol.event.ClientMessage(window=w, client_type=A["_NET_MOVERESIZE_WINDOW"],
+                                      data=(32, [1 | (1 << 8) | (1 << 9) | (2 << 12), x, y, 0, 0]))
+    root.send_event(ev, event_mask=X.SubstructureRedirectMask | X.SubstructureNotifyMask)
+    d.sync()
+
+
+def place(w):
+    """Поставить невидимое меню на место. Оно двигает себя в несколько приёмов — ждём, пока успокоится."""
+    x, y, width, height = where(w)
+    usual = home(x, width, height)
+    still, sent, end = 0, 0.0, time.monotonic() + 0.7
+    while time.monotonic() < end and still < 4 and visible(w):
+        x, y, width, height = where(w)
+        usual = home(usual[0], width, height)
+        want = fit(*(saved() or usual), width, height)
+        if (x, y) == want:
+            still += 1
         else:
-            last = cur
-        time.sleep(0.015)
+            still = 0
+            if time.monotonic() - sent > 0.03:
+                move(w, *want)
+                sent = time.monotonic()
+        time.sleep(0.008)
+    return want, usual
 
 
-before = clients()
-root.change_attributes(event_mask=X.PropertyChangeMask)
-d.sync()
-subprocess.Popen(["xfce4-popup-whiskermenu", "--pointer"])
+def watch(w, placed):
+    """Пока меню открыто, дать передвинуть его за шапку. Остальные щелчки уходят в меню как обычно."""
+    font = d.open_font("cursor")
+    hand = font.create_glyph_cursor(font, Xcursorfont.fleur, Xcursorfont.fleur + 1, (0, 0, 0), (65535, 65535, 65535))
+    frame = w.query_tree().parent          # на самом окне эту кнопку мыши уже держит оконный менеджер
+    for lock in (0, X.LockMask, X.Mod2Mask, X.LockMask | X.Mod2Mask):       # Caps Lock и Num Lock не мешают
+        frame.grab_button(1, lock, False, X.ButtonPressMask | X.ButtonReleaseMask | X.PointerMotionMask,
+                          X.GrabModeSync, X.GrabModeAsync, X.NONE, X.NONE, onerror=error.CatchError())
+    d.sync()
+    pos, start = placed, None
+    try:
+        while True:
+            if not d.pending_events():
+                if not select.select([d.fileno()], [], [], 1.0)[0]:
+                    if not visible(w):
+                        break
+                    continue
+            ev = d.next_event()
+            if ev.type == X.UnmapNotify and ev.window == w:
+                break
+            if ev.type == X.ButtonPress:
+                x, y, width, height = where(w)
+                if ev.root_y - y < HEAD_TOP and HEAD_LEFT < ev.root_x - x < width - HEAD_RIGHT:
+                    start = ev.root_x, ev.root_y, x, y, width, height
+                    d.allow_events(X.AsyncPointer, ev.time)
+                    d.change_active_pointer_grab(X.ButtonReleaseMask | X.PointerMotionMask, hand, X.CurrentTime)
+                else:
+                    d.allow_events(X.ReplayPointer, ev.time)
+                d.sync()
+            elif ev.type == X.MotionNotify and start:
+                last = ev
+                while d.pending_events():                      # по сети движения приходят пачкой: нужно последнее
+                    ev = d.next_event()
+                    if ev.type != X.MotionNotify:
+                        break
+                    last = ev
+                dx, dy = last.root_x - start[0], last.root_y - start[1]
+                if pos != placed or abs(dx) + abs(dy) > 5:
+                    pos = fit(start[2] + dx, start[3] + dy, start[4], start[5])
+                    move(w, *pos)
+                if ev.type == X.ButtonRelease:
+                    start = None
+                elif ev.type == X.UnmapNotify:
+                    break
+            elif ev.type == X.ButtonRelease:
+                start = None
+    except Exception:
+        pass
+    finally:
+        try:
+            frame.ungrab_button(X.AnyButton, X.AnyModifier, onerror=error.CatchError())
+            d.sync()
+        except Exception:
+            pass
+    return pos
 
-# если меню уже было открыто, команда его закрывает — тогда нового окна не будет
-deadline = time.monotonic() + 2.0
-while time.monotonic() < deadline:
-    while d.pending_events():
-        ev = d.next_event()
-        if ev.type == X.PropertyNotify and ev.atom == A["_NET_CLIENT_LIST"]:
-            for wid in clients() - before:
-                if is_menu(wid):
-                    lift(wid)
-                    sys.exit(0)
-    time.sleep(0.005)
+
+def wrappers():
+    """Номера программ-обёрток панели: в одной из них живёт Whisker."""
+    out = set()
+    for w in root.query_tree().children:
+        try:
+            if "wrapper-2.0" in (w.get_wm_class() or ()):
+                out.add(w.id & ~0x1fffff)
+        except Exception:
+            continue
+    return out
+
+
+def main():
+    w = find_menu()
+    if w is not None and visible(w):
+        opacity(w, None)
+        subprocess.call(["xfce4-popup-whiskermenu", "--pointer"])      # открытое меню эта команда закрывает
+        return
+    signal.signal(signal.SIGTERM, lambda *a: sys.exit(1))
+    placed, hidden = None, []
+    try:
+        if w is not None:
+            opacity(w, 0)
+        else:                      # первое открытие после входа: окно ещё не создано, прячем его, едва появится
+            known = wrappers()
+            root.change_attributes(event_mask=X.SubstructureNotifyMask)
+            d.sync()
+        subprocess.Popen(["xfce4-popup-whiskermenu", "--pointer"])
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline:
+            if w is None:
+                if not d.pending_events() and not select.select([d.fileno()], [], [], 0.05)[0]:
+                    continue
+                ev = d.next_event()
+                if ev.type == X.CreateNotify and ev.window.id & ~0x1fffff in known:
+                    opacity(ev.window, 0)
+                    hidden.append(ev.window)
+                w = next((h for h in hidden if is_menu(h)), None)
+                if w is not None:
+                    root.change_attributes(event_mask=0)
+            elif visible(w):
+                w.change_attributes(event_mask=X.StructureNotifyMask)
+                placed = place(w)
+                break
+            else:
+                time.sleep(0.003)
+    finally:
+        for h in {h.id: h for h in hidden + [w] if h is not None}.values():
+            try:
+                opacity(h, None)
+            except Exception:
+                pass
+    if placed:
+        pos = watch(w, placed[0])
+        if pos != placed[0]:
+            remember(pos, placed[1])
+
+
+main()
