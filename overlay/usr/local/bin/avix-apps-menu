@@ -1,292 +1,538 @@
 #!/usr/bin/env python3
-# AVIX: меню «Приложения» из дока.
-# Whisker Menu ставит себя у указателя мыши уже после появления: внизу экрана он на миг закрывал док и прыгал вверх.
-# Поэтому меню открывается полностью прозрачным, встаёт на своё место и только тогда становится видимым.
-# Место — то, куда меню в последний раз передвинул человек за шапку с именем, иначе над доком, вровень с его левым
-# краем, как «Пуск» в Windows (владелец, 21.12.2026). Если вернуть меню к доку, запомненное место забывается.
-# Док места у окон не отнимает, поэтому _NET_WORKAREA доходит до низа экрана; высоту дока сторож (avix-dock)
-# кладёт на корневое окно в _AVIX_DOCK_HEIGHT.
+# AVIX: меню «Приложения» — поиск и запуск программ, кнопка первая в доке.
+# Своё окно, а не Whisker Menu (решение владельца, 21.12.2026): место известно до появления, поэтому меню не прыгает.
+# Обычное место — над доком, вровень с его левым краем, как «Пуск». За шапку меню можно передвинуть, место
+# запоминается; если вернуть меню к доку, оно снова встаёт на обычное.
+# После первого открытия программа остаётся в памяти, повторный вызов показывает или прячет то же окно.
+import getpass
 import json
 import os
-import select
-import signal
+import pwd
 import subprocess
 import sys
 import time
 
-try:
-    from Xlib import X, Xatom, Xcursorfont, display, error, protocol
-except ImportError:
-    sys.exit(subprocess.call(["xfce4-popup-whiskermenu", "--pointer"]))
+import gi
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+gi.require_version("GdkX11", "3.0")
+from gi.repository import Gdk, GdkX11, Gio, GLib, Gtk, Pango  # noqa: E402
 
-d = display.Display()
-root = d.screen().root
-A = {n: d.intern_atom(n) for n in (
-    "_AVIX_DOCK_HEIGHT", "_NET_CLIENT_LIST", "_NET_WORKAREA", "_NET_MOVERESIZE_WINDOW", "_NET_WM_WINDOW_TYPE", "_NET_WM_WINDOW_TYPE_MENU",
-    "_NET_WM_WINDOW_OPACITY")}
-SAVED = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "avix", "menu-position.json")
-# шапка меню: за неё его и двигают. Слева от неё портрет, справа кнопки — они работают как раньше
-HEAD_TOP, HEAD_LEFT, HEAD_RIGHT = 46, 46, 140
-NEAR = 24      # ближе этого к обычному месту — человек вернул меню к доку
+CONF = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "avix")
+PLACE = os.path.join(CONF, "menu-position.json")
+STATE = os.path.join(CONF, "menu.json")
+WIDTH, HEIGHT, GAP = 480, 520, 16
+NEAR = 24                    # ближе этого к обычному месту — человек вернул меню к доку
+RECENT = 10
+FAVORITES = ["chromium.desktop", "thunar.desktop", "kitty.desktop", "avix-manager.desktop", "xfce-settings-manager.desktop"]
+WHISKER = "/etc/xdg/xfce4/panel/whiskermenu-1.rc"      # избранное системы: своё для Chrome и для Chromium
+
+# (подпись, значок, категории из ярлыков); первая подошедшая сверху вниз — место программы
+GROUPS = [
+    ("Настройки", "preferences-system", {"Settings", "DesktopSettings"}),
+    ("Интернет", "applications-internet", {"Network", "WebBrowser"}),
+    ("Мультимедиа", "applications-multimedia", {"AudioVideo", "Audio", "Video"}),
+    ("Графика", "applications-graphics", {"Graphics"}),
+    ("Офис", "applications-office", {"Office"}),
+    ("Игры", "applications-games", {"Game"}),
+    ("Разработка", "applications-development", {"Development"}),
+    ("Система", "applications-system", {"System", "PackageManager"}),
+    ("Инструменты", "applications-utilities", set()),
+]
+FAV, REC, ALL = "Избранное", "Недавние", "Все приложения"
+
+# одна клавиша в двух раскладках: «лшеен» находит kitty, «ufkthtz» — «Галерею»
+EN = "`qwertyuiop[]asdfghjkl;'zxcvbnm,."
+RU = "ёйцукенгшщзхъфывапролджэячсмитьбю"
+SWAP = str.maketrans(EN + RU, RU + EN)
+
+CSS = b"""
+.avix-menu { border: 1px solid alpha(@theme_fg_color, .25); }
+.avix-menu .who { font-weight: bold; font-size: 115%; }
+.avix-menu list row { border-radius: 5px; padding: 3px 6px; }
+"""
 
 
-def is_menu(w):
+def read(path, default):
     try:
-        t = w.get_full_property(A["_NET_WM_WINDOW_TYPE"], Xatom.ATOM)
-        cls = w.get_wm_class() or ()
-        return bool(t) and A["_NET_WM_WINDOW_TYPE_MENU"] in t.value and "wrapper-2.0" in cls
-    except Exception:
-        return False
+        with open(path, encoding="utf-8") as f:
+            got = json.load(f)
+        return got if isinstance(got, type(default)) else default
+    except (OSError, ValueError):
+        return default
 
 
-# зазор между меню и доком, пикселей
-GAP = 16
-
-
-def where(w):
-    g = w.get_geometry()
-    pos = root.translate_coords(w, 0, 0)
-    return pos.x, pos.y, g.width, g.height
-
-
-def dock_left():
-    """Левый край дока внизу экрана. Окно Plank шире самого дока, док виден по области, которая ловит мышь.
-    None — док сбоку или его нет: тогда меню остаётся у указателя."""
-    best = None
+def favorites():
     try:
+        with open(WHISKER, encoding="utf-8") as f:
+            got = next((line[10:].strip().split(",") for line in f if line.startswith("favorites=")), None)
+        return [i for i in got or [] if i] or FAVORITES
+    except OSError:
+        return FAVORITES
+
+
+def write(path, data):
+    try:
+        os.makedirs(CONF, exist_ok=True)
+        with open(path + ".new", "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+        os.replace(path + ".new", path)
+    except OSError as e:
+        print("avix-apps-menu:", e, file=sys.stderr)
+
+
+def group_of(app):
+    have = set((app.get_categories() or "").split(";"))
+    return next((name for name, _icon, cats in GROUPS if cats & have), GROUPS[-1][0])
+
+
+def score(app, query):
+    """Насколько программа подходит под запрос; 0 — не подходит."""
+    name = app.name
+    if name.startswith(query):
+        return 5
+    if any(w.startswith(query) for w in name.replace("-", " ").split()):
+        return 4
+    if query in name:
+        return 3
+    if any(w.startswith(query) for w in app.words):
+        return 2
+    return 1 if len(query) > 2 and query in app.about else 0
+
+
+class App:
+    def __init__(self, info):
+        self.info, self.id = info, info.get_id()
+        self.title = info.get_display_name() or self.id
+        self.name = self.title.lower()
+        self.group = group_of(info)
+        exe = os.path.basename((info.get_executable() or "").strip('"'))
+        self.words = " ".join([info.get_generic_name() or "", " ".join(info.get_keywords() or []), exe,
+                               self.id.rsplit(".", 1)[0].replace(".", " ").replace("-", " ")]).lower().split()
+        self.about = (info.get_description() or "").lower()
+
+
+def dock():
+    """(левый край дока, верх дока) в точках экрана; None — чего нет. Окно Plank шире самого дока,
+    док виден по области, которая ловит мышь."""
+    best = top = None
+    try:
+        from Xlib import Xatom, display
         from Xlib.ext import shape
-        screen = d.screen().height_in_pixels
+        d = display.Display()
+        root = d.screen().root
+        size = root.get_geometry()
+        p = root.get_full_property(d.intern_atom("_AVIX_DOCK_HEIGHT"), Xatom.CARDINAL)
+        if p and p.value[0]:
+            top = size.height - p.value[0]
         for w in root.query_tree().children:
             try:
                 for c in [w] + list(w.query_tree().children):
                     if "plank" not in [s.lower() for s in (c.get_wm_class() or ())]:
                         continue
-                    x, y, width, height = where(c)
-                    if width <= height or y + height < screen:      # подпись значка или док сбоку
+                    g, at = c.get_geometry(), root.translate_coords(c, 0, 0)
+                    if g.width <= g.height or at.y + g.height < size.height:       # подпись значка или док сбоку
                         continue
                     for r in c.shape_get_rectangles(shape.SK.Input).rectangles:
                         if r.width > r.height and (best is None or r.width > best[1]):
-                            best = x + r.x, r.width
+                            best = at.x + r.x, r.width
             except Exception:
-                continue                                            # окно закрылось, пока смотрели
-    except Exception:
-        pass
-    return best[0] if best else None
+                continue                                   # окно закрылось, пока смотрели
+        d.close()
+    except Exception as e:
+        print("avix-apps-menu: док не найден:", e, file=sys.stderr)
+    return best[0] if best else None, top
 
 
-def find_menu():
-    """Окно меню живёт и закрытым. Открытое лежит внутри рамки оконного менеджера."""
-    for w in root.query_tree().children:
+class Clicks:
+    """Щелчки в любом месте экрана (XInput 2, «сырые» события). Мышь не захватываем: щелчок мимо меню и закрывает
+    его, и доходит туда, куда щёлкнули. Одного ухода фокуса мало: пустой рабочий стол, панель и док его не берут."""
+    def __init__(self, done):
+        self.done, self.on = done, False
         try:
-            for c in [w] + list(w.query_tree().children):
-                if is_menu(c):
-                    return c
-        except Exception:
-            continue
-    return None
+            from Xlib import display
+            from Xlib.ext import xinput
+            self.d = display.Display()
+            self.root = self.d.screen().root
+            self.d.xinput_query_version()
+            self.kind = xinput.RawButtonPress
+            self.root.xinput_select_events([(xinput.AllMasterDevices, xinput.RawButtonPressMask)])
+            self.d.flush()
+            GLib.io_add_watch(self.d.fileno(), GLib.IO_IN, self.read)
+        except Exception as e:
+            print("avix-apps-menu: щелчки мимо меню не видны:", e, file=sys.stderr)
+
+    def read(self, *_a):
+        while self.d.pending_events():
+            ev = self.d.next_event()
+            if getattr(ev, "evtype", None) == self.kind and self.on:
+                p = self.root.query_pointer()
+                self.done(p.root_x, p.root_y)
+        return True
 
 
-def visible(w):
-    try:
-        return w.get_attributes().map_state == X.IsViewable
-    except Exception:
+class Menu(Gtk.ApplicationWindow):
+    def __init__(self, app):
+        super().__init__(application=app, title="Приложения", decorated=False, resizable=False,
+                         skip_taskbar_hint=True, skip_pager_hint=True, type_hint=Gdk.WindowTypeHint.MENU)
+        self.set_wmclass("avix-apps-menu", "Avix-apps-menu")
+        self.set_keep_above(True)
+        self.stick()
+        self.set_default_size(WIDTH, HEIGHT)
+        self.set_size_request(WIDTH, HEIGHT)
+        self.state = read(STATE, {})
+        self.shown, self.query, self.rows, self.drag, self.menu = FAV, "", [], None, None
+        self.closed = 0.0
+        self.clicks = Clicks(self.outside)
+        self.build()
+        self.load()
+        self.monitor = Gio.AppInfoMonitor.get()
+        self.monitor.connect("changed", lambda *_a: self.later())
+        self.reload = 0
+        self.connect("key-press-event", self.on_key)
+        self.connect("focus-out-event", lambda *_a: GLib.timeout_add(60, self.left) and False)
+        self.connect("delete-event", lambda *_a: self.close_menu() or True)
+
+    # ---------- вид
+    def build(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=8)
+        box.get_style_context().add_class("inner")
+        self.get_style_context().add_class("avix-menu")
+        self.add(box)
+
+        head = Gtk.Box(spacing=4)
+        handle = Gtk.EventBox(tooltip_text="Потяните, чтобы передвинуть меню")
+        handle.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.BUTTON_RELEASE_MASK | Gdk.EventMask.BUTTON1_MOTION_MASK)
+        who = Gtk.Box(spacing=8)
+        face = os.path.expanduser("~/.face")
+        try:
+            from gi.repository import GdkPixbuf
+            image = Gtk.Image.new_from_pixbuf(GdkPixbuf.Pixbuf.new_from_file_at_size(face, 32, 32))
+        except GLib.Error:
+            image = Gtk.Image(icon_name="avatar-default", pixel_size=32)
+        who.pack_start(image, False, False, 0)
+        user = getpass.getuser()
+        try:
+            user = pwd.getpwnam(user).pw_gecos.split(",")[0] or user
+        except KeyError:
+            pass
+        label = Gtk.Label(label=user, xalign=0, ellipsize=Pango.EllipsizeMode.END)
+        label.get_style_context().add_class("who")
+        who.pack_start(label, True, True, 0)
+        handle.add(who)
+        handle.connect("button-press-event", self.on_press)
+        handle.connect("motion-notify-event", self.on_motion)
+        handle.connect("button-release-event", self.on_release)
+        handle.connect("realize", lambda h: h.get_window().set_cursor(Gdk.Cursor.new_from_name(h.get_display(), "grab")))
+        head.pack_start(handle, True, True, 0)
+        for icon, tip, cmd in (("preferences-system", "Настройки", ["xfce4-settings-manager"]),
+                               ("system-lock-screen", "Заблокировать экран", ["xflock4"]),
+                               ("system-log-out", "Выйти…", ["xfce4-session-logout"])):
+            b = Gtk.Button(tooltip_text=tip, relief=Gtk.ReliefStyle.NONE)
+            b.add(Gtk.Image(icon_name=icon, pixel_size=22))
+            b.get_accessible().set_name(tip)
+            b.connect("clicked", lambda _b, c=cmd: self.command(c))
+            head.pack_start(b, False, False, 0)
+        box.pack_start(head, False, False, 0)
+
+        # Без IBus: AVIX Punto держит слово до пробела, а поиск нужен с первой буквы. Чужую раскладку понимаем сами.
+        self.entry = Gtk.SearchEntry(placeholder_text="Найти программу", im_module="gtk-im-context-simple")
+        self.entry.connect("changed", self.on_search)
+        self.entry.connect("activate", lambda *_a: self.run_selected())
+        box.pack_start(self.entry, False, False, 0)
+
+        body = Gtk.Box(spacing=8)
+        self.list = Gtk.ListBox(activate_on_single_click=True, selection_mode=Gtk.SelectionMode.BROWSE)
+        self.list.set_filter_func(lambda row: row.rank is not None)
+        self.list.set_sort_func(lambda a, b: (self.order(a) > self.order(b)) - (self.order(a) < self.order(b)))
+        self.list.connect("row-activated", lambda _l, row: self.run(row.app))
+        self.list.connect("button-press-event", self.on_context)
+        self.none = Gtk.Label(label="Ничего не нашлось", margin=24)
+        self.none.show()
+        self.list.set_placeholder(self.none)
+        self.scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, shadow_type=Gtk.ShadowType.IN)
+        self.scroll.add(self.list)
+        body.pack_start(self.scroll, True, True, 0)
+        self.groups = Gtk.ListBox(activate_on_single_click=True, selection_mode=Gtk.SelectionMode.SINGLE)
+        self.groups.connect("row-activated", lambda _l, row: self.choose(row.name))
+        self.groups.set_size_request(165, -1)
+        side = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        side.add(self.groups)
+        body.pack_start(side, False, False, 0)
+        box.pack_start(body, True, True, 0)
+
+    def line(self, icon, text, size):
+        b = Gtk.Box(spacing=8)
+        image = Gtk.Image(pixel_size=size)
+        if isinstance(icon, str):
+            image.set_from_icon_name(icon, Gtk.IconSize.LARGE_TOOLBAR)
+        elif icon and Gtk.IconTheme.get_default().lookup_by_gicon(icon, size, 0):
+            image.set_from_gicon(icon, Gtk.IconSize.LARGE_TOOLBAR)
+        else:
+            image.set_from_icon_name("application-x-executable", Gtk.IconSize.LARGE_TOOLBAR)
+        image.set_pixel_size(size)
+        b.pack_start(image, False, False, 0)
+        b.pack_start(Gtk.Label(label=text, xalign=0, ellipsize=Pango.EllipsizeMode.END), True, True, 0)
+        row = Gtk.ListBoxRow()
+        row.add(b)
+        return row
+
+    # ---------- программы
+    def later(self):
+        """Ярлыки при установке меняются пачкой — перечитываем один раз."""
+        if not self.reload:
+            self.reload = GLib.timeout_add(700, self.reloaded)
+
+    def reloaded(self):
+        self.reload = 0
+        self.load()
         return False
 
+    def load(self):
+        for row in self.list.get_children() + self.groups.get_children():
+            row.destroy()
+        self.apps = {}
+        for info in Gio.AppInfo.get_all():
+            if info.should_show() and info.get_id():
+                self.apps[info.get_id()] = App(info)
+        self.rows = []
+        for app in self.apps.values():
+            row = self.line(app.info.get_icon(), app.title, 28)
+            row.app, row.rank = app, None
+            row.set_tooltip_text(app.info.get_description())
+            self.list.add(row)
+            self.rows.append(row)
+        used = {a.group for a in self.apps.values()}
+        for name, icon in [(FAV, "user-bookmarks"), (REC, "document-open-recent"), (ALL, "applications-other")] + [
+                (n, i) for n, i, _c in GROUPS if n in used]:
+            row = self.line(icon, name, 20)
+            row.name = name
+            self.groups.add(row)
+        self.list.show_all()
+        self.groups.show_all()
+        self.refresh()
 
-def opacity(w, value):
-    if value is None:
-        w.delete_property(A["_NET_WM_WINDOW_OPACITY"])
-    else:
-        w.change_property(A["_NET_WM_WINDOW_OPACITY"], Xatom.CARDINAL, 32, [value])
-    d.sync()
+    def ids(self, key, default=()):
+        got = self.state.get(key)
+        return [i for i in (got if isinstance(got, list) else default) if i in self.apps]
 
+    def order(self, row):
+        return (row.rank if row.rank is not None else 0, row.app.name)
 
-def fit(x, y, w, h):
-    """Не дать меню уйти за экран или под верхнюю панель: разрешение могло смениться."""
-    g = root.get_geometry()
-    wa = root.get_full_property(A["_NET_WORKAREA"], Xatom.CARDINAL)
-    top = wa.value[1] if wa else 0
-    return max(0, min(x, g.width - w)), max(top, min(y, g.height - h))
-
-
-def home(x, w, h):
-    """Обычное место: над доком, вровень с его левым краем."""
-    bottom = root.get_geometry().height
-    top = 0
-    wa = root.get_full_property(A["_NET_WORKAREA"], Xatom.CARDINAL)
-    if wa:
-        top, bottom = wa.value[1], wa.value[1] + wa.value[3]
-    dh = root.get_full_property(A["_AVIX_DOCK_HEIGHT"], Xatom.CARDINAL)
-    if dh and dh.value[0]:
-        bottom = min(bottom, root.get_geometry().height - dh.value[0])
-    left = dock_left()
-    return fit(x if left is None else left, max(top, bottom - GAP - h), w, h)
-
-
-def saved():
-    try:
-        with open(SAVED) as f:
-            p = json.load(f)
-        return int(p["x"]), int(p["y"])
-    except Exception:
-        return None
-
-
-def remember(pos, usual):
-    try:
-        if abs(pos[0] - usual[0]) <= NEAR and abs(pos[1] - usual[1]) <= NEAR:
-            if os.path.exists(SAVED):
-                os.remove(SAVED)
-            return
-        os.makedirs(os.path.dirname(SAVED), exist_ok=True)
-        with open(SAVED + ".new", "w") as f:
-            json.dump({"x": pos[0], "y": pos[1]}, f)
-        os.replace(SAVED + ".new", SAVED)
-    except OSError as e:
-        print("место меню не записалось:", e, file=sys.stderr)
-
-
-def move(w, x, y):
-    # через оконный менеджер (_NET_MOVERESIZE_WINDOW: x и y, северо-запад)
-    ev = protocol.event.ClientMessage(window=w, client_type=A["_NET_MOVERESIZE_WINDOW"],
-                                      data=(32, [1 | (1 << 8) | (1 << 9) | (2 << 12), x, y, 0, 0]))
-    root.send_event(ev, event_mask=X.SubstructureRedirectMask | X.SubstructureNotifyMask)
-    d.sync()
-
-
-def place(w):
-    """Поставить невидимое меню на место. Оно двигает себя в несколько приёмов — ждём, пока успокоится."""
-    x, y, width, height = where(w)
-    usual = home(x, width, height)
-    still, sent, end = 0, 0.0, time.monotonic() + 0.7
-    while time.monotonic() < end and still < 4 and visible(w):
-        x, y, width, height = where(w)
-        usual = home(usual[0], width, height)
-        want = fit(*(saved() or usual), width, height)
-        if (x, y) == want:
-            still += 1
-        else:
-            still = 0
-            if time.monotonic() - sent > 0.03:
-                move(w, *want)
-                sent = time.monotonic()
-        time.sleep(0.008)
-    return want, usual
-
-
-def watch(w, placed):
-    """Пока меню открыто, дать передвинуть его за шапку. Остальные щелчки уходят в меню как обычно."""
-    font = d.open_font("cursor")
-    hand = font.create_glyph_cursor(font, Xcursorfont.fleur, Xcursorfont.fleur + 1, (0, 0, 0), (65535, 65535, 65535))
-    frame = w.query_tree().parent          # на самом окне эту кнопку мыши уже держит оконный менеджер
-    for lock in (0, X.LockMask, X.Mod2Mask, X.LockMask | X.Mod2Mask):       # Caps Lock и Num Lock не мешают
-        frame.grab_button(1, lock, False, X.ButtonPressMask | X.ButtonReleaseMask | X.PointerMotionMask,
-                          X.GrabModeSync, X.GrabModeAsync, X.NONE, X.NONE, onerror=error.CatchError())
-    d.sync()
-    pos, start = placed, None
-    try:
-        while True:
-            if not d.pending_events():
-                if not select.select([d.fileno()], [], [], 1.0)[0]:
-                    if not visible(w):
-                        break
-                    continue
-            ev = d.next_event()
-            if ev.type == X.UnmapNotify and ev.window == w:
-                break
-            if ev.type == X.ButtonPress:
-                x, y, width, height = where(w)
-                if ev.root_y - y < HEAD_TOP and HEAD_LEFT < ev.root_x - x < width - HEAD_RIGHT:
-                    start = ev.root_x, ev.root_y, x, y, width, height
-                    d.allow_events(X.AsyncPointer, ev.time)
-                    d.change_active_pointer_grab(X.ButtonReleaseMask | X.PointerMotionMask, hand, X.CurrentTime)
-                else:
-                    d.allow_events(X.ReplayPointer, ev.time)
-                d.sync()
-            elif ev.type == X.MotionNotify and start:
-                last = ev
-                while d.pending_events():                      # по сети движения приходят пачкой: нужно последнее
-                    ev = d.next_event()
-                    if ev.type != X.MotionNotify:
-                        break
-                    last = ev
-                dx, dy = last.root_x - start[0], last.root_y - start[1]
-                if pos != placed or abs(dx) + abs(dy) > 5:
-                    pos = fit(start[2] + dx, start[3] + dy, start[4], start[5])
-                    move(w, *pos)
-                if ev.type == X.ButtonRelease:
-                    start = None
-                elif ev.type == X.UnmapNotify:
-                    break
-            elif ev.type == X.ButtonRelease:
-                start = None
-    except Exception:
-        pass
-    finally:
-        try:
-            frame.ungrab_button(X.AnyButton, X.AnyModifier, onerror=error.CatchError())
-            d.sync()
-        except Exception:
-            pass
-    return pos
-
-
-def wrappers():
-    """Номера программ-обёрток панели: в одной из них живёт Whisker."""
-    out = set()
-    for w in root.query_tree().children:
-        try:
-            if "wrapper-2.0" in (w.get_wm_class() or ()):
-                out.add(w.id & ~0x1fffff)
-        except Exception:
-            continue
-    return out
-
-
-def main():
-    w = find_menu()
-    if w is not None and visible(w):
-        opacity(w, None)
-        subprocess.call(["xfce4-popup-whiskermenu", "--pointer"])      # открытое меню эта команда закрывает
-        return
-    signal.signal(signal.SIGTERM, lambda *a: sys.exit(1))
-    placed, hidden = None, []
-    try:
-        if w is not None:
-            opacity(w, 0)
-        else:                      # первое открытие после входа: окно ещё не создано, прячем его, едва появится
-            known = wrappers()
-            root.change_attributes(event_mask=X.SubstructureNotifyMask)
-            d.sync()
-        subprocess.Popen(["xfce4-popup-whiskermenu", "--pointer"])
-        deadline = time.monotonic() + 3.0
-        while time.monotonic() < deadline:
-            if w is None:
-                if not d.pending_events() and not select.select([d.fileno()], [], [], 0.05)[0]:
-                    continue
-                ev = d.next_event()
-                if ev.type == X.CreateNotify and ev.window.id & ~0x1fffff in known:
-                    opacity(ev.window, 0)
-                    hidden.append(ev.window)
-                w = next((h for h in hidden if is_menu(h)), None)
-                if w is not None:
-                    root.change_attributes(event_mask=0)
-            elif visible(w):
-                w.change_attributes(event_mask=X.StructureNotifyMask)
-                placed = place(w)
-                break
+    def refresh(self):
+        q, other = self.query, self.query.translate(SWAP)
+        listed = {FAV: self.ids("favorites", favorites()), REC: self.ids("recent")}.get(self.shown)
+        for row in self.rows:
+            if q:
+                best = max(score(row.app, q), score(row.app, other) - 0.5 if other != q else 0)
+                row.rank = -best if best > 0 else None
+            elif listed is not None:
+                row.rank = listed.index(row.app.id) if row.app.id in listed else None
             else:
-                time.sleep(0.003)
-    finally:
-        for h in {h.id: h for h in hidden + [w] if h is not None}.values():
-            try:
-                opacity(h, None)
-            except Exception:
-                pass
-    if placed:
-        pos = watch(w, placed[0])
-        if pos != placed[0]:
-            remember(pos, placed[1])
+                row.rank = 0 if self.shown in (ALL, row.app.group) else None
+        self.none.set_text("Ничего не нашлось" if q else "Здесь появятся программы, которые вы запускали" if self.shown == REC
+                           else "Правый щелчок по программе — «В избранное»")
+        self.list.invalidate_filter()
+        self.list.invalidate_sort()
+        seen = sorted((r for r in self.rows if r.rank is not None), key=self.order)
+        self.list.select_row(seen[0] if seen else None)
+        self.scroll.get_vadjustment().set_value(0)
+        for row in self.groups.get_children():
+            if row.name == self.shown:
+                self.groups.select_row(row)
+        if q:
+            self.groups.unselect_all()
+
+    def choose(self, name):
+        self.shown = name
+        self.entry.set_text("")
+        self.refresh()
+        self.entry.grab_focus()
+
+    def on_search(self, _e):
+        self.query = " ".join(self.entry.get_text().lower().split())
+        self.refresh()
+
+    # ---------- запуск
+    def run_selected(self):
+        row = self.list.get_selected_row()
+        if row and row.rank is not None:
+            self.run(row.app)
+
+    def run(self, app):
+        ctx = self.get_display().get_app_launch_context()
+        ctx.set_timestamp(Gtk.get_current_event_time())
+        self.close_menu()
+        try:
+            app.info.launch([], ctx)
+        except GLib.Error as e:
+            self.complain(f"«{app.title}» не запустилась", e.message)
+            return
+        self.state["recent"] = ([app.id] + [i for i in self.ids("recent") if i != app.id])[:RECENT]
+        write(STATE, self.state)
+
+    def command(self, cmd):
+        self.close_menu()
+        try:
+            subprocess.Popen(cmd, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError as e:
+            self.complain("Не получилось открыть", str(e))
+
+    @staticmethod
+    def complain(title, text):
+        m = Gtk.MessageDialog(message_type=Gtk.MessageType.ERROR, buttons=Gtk.ButtonsType.CLOSE, text=title, secondary_text=text)
+        m.connect("response", lambda w, _r: w.destroy())
+        m.show()
+
+    def on_context(self, _l, ev):
+        row = self.list.get_row_at_y(int(ev.y))
+        if ev.button != 3 or not row:
+            return False
+        self.list.select_row(row)
+        fav = self.ids("favorites", favorites())
+        inside = row.app.id in fav
+        item = Gtk.MenuItem(label="Убрать из избранного" if inside else "В избранное")
+
+        def change(_i):
+            self.state["favorites"] = [i for i in fav if i != row.app.id] if inside else fav + [row.app.id]
+            write(STATE, self.state)
+            self.refresh()
+        item.connect("activate", change)
+        self.menu = Gtk.Menu(attach_widget=self)
+        self.menu.append(item)
+        self.menu.show_all()
+        self.menu.popup_at_pointer(ev)
+        return True
+
+    # ---------- клавиши
+    def on_key(self, _w, ev):
+        if ev.keyval == Gdk.KEY_Escape:
+            if self.query:
+                self.entry.set_text("")
+            else:
+                self.close_menu()
+            return True
+        if ev.keyval in (Gdk.KEY_Down, Gdk.KEY_Up, Gdk.KEY_Page_Down, Gdk.KEY_Page_Up):
+            step = {Gdk.KEY_Down: 1, Gdk.KEY_Up: -1, Gdk.KEY_Page_Down: 8, Gdk.KEY_Page_Up: -8}[ev.keyval]
+            seen = sorted((r for r in self.rows if r.rank is not None), key=self.order)
+            if seen:
+                now = self.list.get_selected_row()
+                n = seen.index(now) + step if now in seen else 0
+                row = seen[max(0, min(n, len(seen) - 1))]
+                self.list.select_row(row)
+                at, adj = row.get_allocation(), self.scroll.get_vadjustment()
+                adj.clamp_page(at.y, at.y + at.height)
+            return True
+        if not self.entry.is_focus():          # печатать можно сразу, где бы ни был фокус
+            if ev.keyval in (Gdk.KEY_Tab, Gdk.KEY_ISO_Left_Tab, Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_space):
+                return False
+            self.entry.grab_focus_without_selecting()
+        return False
+
+    # ---------- место
+    def fit(self, x, y):
+        r = self.area()
+        return max(r[0], min(x, r[2] - WIDTH)), max(r[1], min(y, r[3] - HEIGHT))
+
+    def area(self):
+        """Экран без верхней панели, в единицах GTK: левый, верхний, правый, нижний край."""
+        d = self.get_display()
+        m = d.get_primary_monitor() or d.get_monitor(0)
+        g, w = m.get_geometry(), m.get_workarea()
+        return g.x, w.y, g.x + g.width, g.y + g.height
+
+    def home(self):
+        k = self.get_scale_factor()
+        left, top = dock()
+        area = self.area()
+        bottom = min(area[3], top // k) if top else area[3]
+        return self.fit(left // k if left is not None else area[0] + GAP, bottom - GAP - HEIGHT)
+
+    def on_press(self, _w, ev):
+        if ev.button == 1 and ev.type == Gdk.EventType.BUTTON_PRESS:
+            self.drag = (ev.x_root, ev.y_root, *self.at)
+        return True
+
+    def on_motion(self, _w, ev):
+        if self.drag:
+            dx, dy = ev.x_root - self.drag[0], ev.y_root - self.drag[1]
+            if self.at != self.drag[2:] or abs(dx) + abs(dy) > 5:      # дрожание тачпада — не перенос
+                self.at = self.fit(int(self.drag[2] + dx), int(self.drag[3] + dy))
+                self.move(*self.at)
+        return True
+
+    def on_release(self, _w, _ev):
+        moved, self.drag = self.drag and self.at != self.drag[2:], None
+        if moved:
+            usual = self.home()
+            if abs(self.at[0] - usual[0]) <= NEAR and abs(self.at[1] - usual[1]) <= NEAR:
+                self.at = usual
+                self.move(*usual)
+                if os.path.exists(PLACE):
+                    os.remove(PLACE)
+            else:
+                write(PLACE, {"x": self.at[0], "y": self.at[1]})
+        return True
+
+    # ---------- показать и спрятать
+    def open_menu(self):
+        p = read(PLACE, {})
+        try:
+            self.at = self.fit(int(p["x"]), int(p["y"]))
+        except (KeyError, TypeError, ValueError):
+            self.at = self.home()
+        self.shown = FAV
+        self.entry.set_text("")
+        self.refresh()
+        self.move(*self.at)
+        self.show_all()
+        self.present_with_time(GdkX11.x11_get_server_time(self.get_window()))
+        self.entry.grab_focus()
+        self.clicks.on = True
+
+    def close_menu(self):
+        self.drag, self.clicks.on = None, False
+        self.closed = time.monotonic()
+        self.hide()
+
+    def left(self):
+        """Щёлкнули мимо меню. Правый щелчок и перенос тоже на миг забирают фокус — это не уход."""
+        if self.get_visible() and not self.is_active() and not self.drag and not (self.menu and self.menu.get_visible()):
+            self.close_menu()
+        return False
+
+    def outside(self, x, y):
+        k = self.get_scale_factor()
+        x, y = x // k - self.at[0], y // k - self.at[1]
+        if self.get_visible() and not (0 <= x < WIDTH and 0 <= y < HEIGHT) and not self.drag \
+                and not (self.menu and self.menu.get_visible()):
+            self.close_menu()
+
+    def toggle(self):
+        if self.get_visible():
+            self.close_menu()
+        elif time.monotonic() - self.closed > 0.35:       # щелчок по кнопке сам только что закрыл меню
+            self.open_menu()
 
 
-main()
+class Program(Gtk.Application):
+    def __init__(self):
+        super().__init__(application_id="org.avix.AppsMenu")
+        self.window = None
+
+    def do_startup(self):
+        Gtk.Application.do_startup(self)
+        css = Gtk.CssProvider()
+        css.load_from_data(CSS)
+        Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+    def do_activate(self):
+        if self.window is None:
+            self.window = Menu(self)
+        self.window.toggle()
+
+
+if __name__ == "__main__":
+    os.chdir(os.path.expanduser("~"))
+    GLib.set_prgname("avix-apps-menu")
+    sys.exit(Program().run([]))
