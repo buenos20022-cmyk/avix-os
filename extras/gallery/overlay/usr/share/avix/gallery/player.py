@@ -54,20 +54,21 @@ def _load():
 
 
 class Player:
-    def __init__(self, path, max_width=1920, max_height=1080):
+    def __init__(self, path, max_width=1280, max_height=1280):
         self.g = g = _load()
         self.playing = False
         self.ended = False
         self.error = None
         self.pending = None
+        # Не playbin3: в GStreamer 1.24.2 он роняет программу, если закрыть видео до первого кадра
         self.bin = g.gst_element_factory_make(b"playbin", None)
         if not self.bin:
             raise RuntimeError("Не установлен GStreamer (gstreamer1.0-plugins-base)")
         g.gst_object_ref_sink(self.bin)
         sink = g.gst_parse_bin_from_description(
-            (f"videoflip method=automatic ! videoconvert ! videoscale ! video/x-raw,format=BGRx,"
-             f"width=[1,{max_width}],height=[1,{max_height}],pixel-aspect-ratio=1/1 "
-             f"! appsink name=frames max-buffers=2 drop=true").encode(), 1, None)
+            # Сначала уменьшить, потом поворачивать и переводить в цвета экрана: так точек в разы меньше
+            (f"videoscale ! video/x-raw,width=[1,{max_width}],height=[1,{max_height}],pixel-aspect-ratio=1/1 "
+             f"! videoflip method=automatic ! videoconvert ! video/x-raw,format=BGRx ! appsink name=frames max-buffers=2 drop=true qos=true").encode(), 1, None)
         if not sink:
             g.gst_object_unref(self.bin)
             raise RuntimeError("Не установлен GStreamer (gstreamer1.0-plugins-good)")

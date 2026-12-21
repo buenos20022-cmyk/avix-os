@@ -2,6 +2,7 @@
 import math
 import os
 import threading
+import time
 from bisect import bisect_right
 from collections import OrderedDict
 
@@ -49,15 +50,24 @@ def rounded(cr, x, y, w, h, r):
     cr.close_path()
 
 
+LAYOUTS = OrderedDict()  # разметка надписи стоит дороже всего остального в кадре сетки
+
+
 def label(widget, cr, text, x, y, size=10, bold=False, width=None, center=False):
-    layout = widget.create_pango_layout(text)
-    font = Pango.FontDescription(f"Sans {'Bold ' if bold else ''}{size}")
-    layout.set_font_description(font)
-    if width:
-        layout.set_width(int(width * Pango.SCALE))
-        layout.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
-        if center:
-            layout.set_alignment(Pango.Alignment.CENTER)
+    key = (widget, text, size, bold, width, center)
+    layout = LAYOUTS.get(key)
+    if layout:
+        LAYOUTS.move_to_end(key)
+    else:
+        layout = LAYOUTS[key] = widget.create_pango_layout(text)
+        layout.set_font_description(Pango.FontDescription(f"Sans {'Bold ' if bold else ''}{size}"))
+        if width:
+            layout.set_width(int(width * Pango.SCALE))
+            layout.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
+            if center:
+                layout.set_alignment(Pango.Alignment.CENTER)
+        if len(LAYOUTS) > 600:
+            LAYOUTS.popitem(last=False)
     cr.move_to(x, y)
     PangoCairo.show_layout(cr, layout)
     return layout.get_pixel_size()
@@ -70,15 +80,23 @@ def scroll_delta(event):
 
 
 class Thumbs:
-    """Готовит миниатюры в двух потоках. Сначала то, что сейчас на экране."""
+    """Готовит миниатюры в двух потоках. Сначала то, что сейчас на экране.
+
+    Новые миниатюры (а это чтение снимка или видео целиком) ждут, пока прокрутка остановится.
+    В простое по одной, с паузами, готовятся и остальные: тогда прокручивать можно сразу."""
+    MEMORY = 150_000_000
+    QUIET = 0.25
 
     def __init__(self, library, ready):
         self.library, self.ready = library, ready
-        self.cache = OrderedDict()
+        self.cache, self.used = OrderedDict(), 0
+        self.moved, self.soon = 0, None
+        self.ahead, self.hold = [], lambda: False  # что приготовить заранее и когда с этим подождать
         self.wanted, self.busy = OrderedDict(), set()
         self.cond = threading.Condition()
         for _ in range(2):
             threading.Thread(target=self._work, daemon=True).start()
+        threading.Thread(target=self._prepare, daemon=True).start()
 
     def get(self, item, px):
         """Поверхность, False — файл не читается, None — ещё не готова."""
@@ -94,13 +112,42 @@ class Thumbs:
                                       if (k := (i.path, i.mtime, px)) not in self.cache and k not in self.busy)
             self.cond.notify_all()
 
+    def prepare(self, items):
+        with self.cond:
+            self.ahead = list(reversed(items))
+            self.cond.notify_all()
+
+    def _prepare(self):
+        core.calm()
+        while True:
+            with self.cond:
+                while not self.ahead:
+                    self.cond.wait()
+                if self.wanted or self.busy or self.hold() or time.monotonic() - self.moved < 1:
+                    self.cond.wait(0.5)
+                    continue
+                item = self.ahead.pop()
+            if self.library.has_thumb(item.path, item.mtime):
+                continue
+            started = time.monotonic()
+            try:
+                self.library.thumb(item.path, item.mtime, item.duration)
+            except Exception:  # не читается — сетка покажет это сама
+                pass
+            time.sleep(min(3, 2 * (time.monotonic() - started)))  # не больше трети одного ядра
+
     def _work(self):
         core.calm()
         while True:
             with self.cond:
                 while not self.wanted:
                     self.cond.wait()
-                key, item = self.wanted.popitem(last=False)
+                rest = self.moved + self.QUIET - time.monotonic()
+                key = next((k for k in self.wanted if rest <= 0 or self.library.has_thumb(*k[:2])), None)
+                if not key:
+                    self.cond.wait(rest)
+                    continue
+                item = self.wanted.pop(key)
                 self.busy.add(key)
             px = key[2]
             try:
@@ -122,8 +169,19 @@ class Thumbs:
         with self.cond:
             self.busy.discard(key)
         self.cache[key] = Gdk.cairo_surface_create_from_pixbuf(pb, 1, None) if pb else False
-        while len(self.cache) > 500:
-            self.cache.popitem(last=False)
+        self.used += self._size(self.cache[key])
+        while self.used > self.MEMORY:
+            self.used -= self._size(self.cache.popitem(last=False)[1])
+        if not self.soon:  # одна перерисовка на все миниатюры, готовые за это время: каждая идёт по сети
+            self.soon = GLib.timeout_add(70, self._show)
+        return False
+
+    @staticmethod
+    def _size(surface):
+        return surface.get_stride() * surface.get_height() if surface else 0
+
+    def _show(self):
+        self.soon = None
         self.ready()
         return False
 
@@ -152,7 +210,7 @@ class Grid(Gtk.Box):
         self.press = None
         self.show_time, self.time_of = False, "taken"
         self.empty = ""
-        self.adj.connect("value-changed", lambda a: self.area.queue_draw())
+        self.adj.connect("value-changed", lambda a: self._moved())
         a = self.area
         a.connect("size-allocate", lambda w, r: self.layout())
         a.connect("draw", self._draw)
@@ -178,6 +236,10 @@ class Grid(Gtk.Box):
         if not keep:
             self.adj.set_value(0)
         self.layout()
+
+    def _moved(self):
+        self.thumbs.moved = time.monotonic()
+        self.area.queue_draw()
 
     def set_tile(self, size):
         self.want_tile = size

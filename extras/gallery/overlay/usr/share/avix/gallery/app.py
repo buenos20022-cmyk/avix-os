@@ -4,6 +4,7 @@ import os
 import sys
 import threading
 import time
+import uuid
 from collections import Counter
 
 import gi
@@ -13,6 +14,7 @@ gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))  # запуск с python3 -I свою папку не добавляет
+import ai  # noqa: E402
 import core  # noqa: E402
 from player import Player  # noqa: E402
 from widgets import Canvas, CropCanvas, Grid, Timeline, run_async, surface_of  # noqa: E402
@@ -37,7 +39,7 @@ RATIOS = (("Свободно", None), ("Как в исходном", 0), ("1:1 �
           ("2:3", 2 / 3), ("16:9", 16 / 9), ("9:16", 9 / 16))
 VIEWS = (("all", "Вся медиатека", "view-grid-symbolic"), ("photo", "Фото", "image-x-generic-symbolic"),
          ("video", "Видео", "video-x-generic-symbolic"), ("fav", "Избранное", "emblem-favorite-symbolic"),
-         ("shots", "Снимки экрана", "video-display-symbolic"))
+         ("shots", "Снимки экрана", "video-display-symbolic"), ("dups", "Дубли", "edit-copy-symbolic"))
 
 
 def inside_home(path, home):
@@ -87,17 +89,23 @@ def small_label(text="", dim=True):
 class Clip:
     """Видео на экране: проигрыватель и таймер, который забирает кадры."""
 
+    STUCK = 4  # секунд без первого кадра
+
     def __init__(self, item, frame, tick, failed):
-        self.failed = failed
+        self.failed, self.item = failed, item
         self.player = Player(item.path)
         self.frame, self.tick = frame, tick
+        self.started, self.copy = time.monotonic(), None
         self.timer = GLib.timeout_add(12, self._poll)
         self.count = 0
 
     def _poll(self):
         surface = self.player.poll()
         if surface:
+            self.started = None
             self.frame(surface)
+        elif self.started and time.monotonic() - self.started > self.STUCK:
+            self._retry()
         if self.player.error:
             self.timer = None
             self.failed("Не удалось воспроизвести видео: " + self.player.error)
@@ -107,11 +115,46 @@ class Clip:
             self.tick()
         return True
 
+    def _retry(self):
+        """Редкие видео с iPhone не начинаются: играем временную копию без служебных дорожек."""
+        self.started = None
+        if self.copy:
+            self.player.error = "файл не читается"
+            return
+        folder = core.Path(GLib.get_user_cache_dir(), PRG, "video")
+        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.copy = copy = str(folder / f"{uuid.uuid4().hex}.mov")
+
+        def done(_):
+            if not self.timer:
+                core.remove(copy)
+                return
+            playing, volume = self.player.playing, self.loud
+            self.player.close()
+            self.player = Player(copy)
+            self.player.volume(volume)
+            self.player.play(playing)
+            self.started = time.monotonic()
+
+        def failed(e):
+            core.remove(copy)
+            if self.timer:
+                self.player.error = str(e)
+        run_async(lambda: core.plain_video(self.item.path, copy), done, failed)
+
+    loud = 1
+
+    def volume(self, value):
+        self.loud = value
+        self.player.volume(value)
+
     def close(self):
         if self.timer:
             GLib.source_remove(self.timer)
             self.timer = None
         self.player.close()
+        if self.copy:
+            core.remove(self.copy)
 
 
 class Viewer(Gtk.Box):
@@ -230,7 +273,7 @@ class Viewer(Gtk.Box):
             except (OSError, RuntimeError) as e:
                 failed(e)
                 return
-            self.clip.player.volume(self.volume.get_value() ** 3)
+            self.clip.volume(self.volume.get_value() ** 3)
             self.length.set_text(core.time_text(item.duration))
             self._playing(True)
             return
@@ -345,7 +388,7 @@ class Viewer(Gtk.Box):
 
     def _volume(self, value):
         if self.clip:
-            self.clip.player.volume(value ** 3)  # ухо слышит громкость неравномерно
+            self.clip.volume(value ** 3)  # ухо слышит громкость неравномерно
 
     # Фото
 
@@ -364,7 +407,7 @@ class Viewer(Gtk.Box):
         rows = [("Имя", i.name), ("Папка", i.folder.replace(self.win.lib.home, "Папка пользователя", 1)), ("Тип", i.type_name),
                 ("Размер файла", core.size_text(i.size)), ("Размеры", f"{i.width} × {i.height}" if i.width else ""),
                 ("Длительность", core.time_text(i.duration) if i.duration else ""),
-                ("Создано", core.date_text(i.taken)), ("Изменено", core.date_text(i.mtime)), ("Камера", i.camera)]
+                ("Создано", core.date_text(i.taken)), ("Изменено", core.date_text(i.mtime)), ("Камера", i.camera), ("На снимке", i.content)]
         esc = GLib.markup_escape_text
         self.details.set_markup("\n\n".join(f"<small>{k}</small>\n{esc(v)}" for k, v in rows if v))
 
@@ -718,12 +761,158 @@ class Editor(Gtk.Box):
         return False
 
 
+class ContentSettings(Gtk.ApplicationWindow):
+    """Настройки поиска по содержимому: ключ, какие папки описывать, описывать ли новые снимки сразу.
+
+    Открываются из «Галереи» и из настроек AVIX (app.py --settings)."""
+
+    def __init__(self, app, lib):
+        super().__init__(application=app, title="Ключи и поиск по фото", icon_name=PRG, resizable=False,
+                         window_position=Gtk.WindowPosition.CENTER)
+        self.lib, self.items = lib, lib.items()
+        self.keys = {i: ai.Key(v) for i, v in ai.SERVICES.items()}
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin=14)
+        about = Gtk.Label(xalign=0, wrap=True, max_width_chars=62)
+        about.set_markup(
+            "Нейросеть один раз опишет снимки, и их можно будет искать словами: «собака», «чек», «море».\n\n"
+            "<b>Уменьшенные копии снимков уйдут в интернет</b>, в выбранный сервис и к владельцу модели. Они могут "
+            "сохранить их у себя. Имена файлов, дата и место съёмки не отправляются. Не отмечайте папки с паспортами, "
+            "документами и личными снимками. Описания хранятся на этом компьютере.")
+        box.add(about)
+        box.add(Gtk.Label(label="Чем описывать. Ключи хранятся оба, вводить их при переключении не нужно:", xalign=0))
+        grid = Gtk.Grid(row_spacing=6, column_spacing=10, margin_start=12)
+        self.radios, self.entries, self.models, first = {}, {}, {}, None
+        for n, (i, service) in enumerate(ai.SERVICES.items()):
+            radio = Gtk.RadioButton(label=service.name, group=first, active=i == ai.service(lib.setting("ai_service")).id)
+            first = first or radio
+            entry = Gtk.Entry(visibility=False, hexpand=True, input_purpose=Gtk.InputPurpose.PASSWORD, placeholder_text=(
+                "Ключ сохранён. Заменить — вставьте новый" if self.keys[i].read() else "Вставьте ключ"))
+            radio.connect("toggled", lambda c: c.get_active() and self._count())
+            entry.connect("changed", lambda e: self._count())
+            grid.attach(radio, 0, n * 2, 1, 1)
+            grid.attach(entry, 1, n * 2, 1, 1)
+            grid.attach(small_label(service.about), 1, n * 2 + 1, 1, 1)
+            model, saved = Gtk.ComboBoxText(tooltip_text="Модель, которая описывает снимки. Цена примерная"), lib.setting("ai_model_" + i, "")
+            model.get_cells()[0].set_properties(ellipsize=Pango.EllipsizeMode.END, width_chars=26)
+            for id in dict.fromkeys(("", saved)):
+                model.append(id, id.removesuffix(":free").split("/")[-1] or "Авто: подберёт сама")
+            model.set_active_id(saved)
+            grid.attach(model, 2, n * 2, 1, 1)
+            self.models[i] = model
+            self.radios[i], self.entries[i] = radio, entry
+        box.add(grid)
+        box.add(Gtk.Label(label="Какие папки описывать:", xalign=0))
+        chosen = lib.setting("ai_folders") or []
+        self.checks = []
+        for folder in lib.folders():
+            check = Gtk.CheckButton(label=folder.replace(lib.home + "/", "", 1), active=folder in chosen, margin_start=12)
+            check.connect("toggled", lambda c: self._count())
+            self.checks.append((folder, check))
+            box.add(check)
+        self.auto = Gtk.CheckButton(label="Описывать новые снимки сразу, пока открыта «Галерея»", active=lib.setting("ai_auto", True))
+        self.auto.connect("toggled", lambda c: self._count())
+        box.add(self.auto)
+        self.count = small_label()
+        self.count.set_line_wrap(True)
+        self.count.set_max_width_chars(62)
+        box.add(self.count)
+        self.off = button(text="Отключить и стереть", handler=self._off, tip="Удалить с компьютера оба ключа и все описания")
+        self.off.set_sensitive(any(k.read() for k in self.keys.values()) or any(i.content for i in self.items))
+        self.save = button(text="Сохранить", handler=self._save)
+        buttons = Gtk.Box(spacing=8, homogeneous=True)
+        for b in (self.off, button(text="Отмена", handler=self.close), self.save):
+            buttons.pack_start(b, True, True, 0)
+        box.add(buttons)
+        self.add(box)
+        self.connect("key-press-event", lambda w, e: e.keyval == Gdk.KEY_Escape and (self.close() or True))
+        self._count()
+        self.show_all()
+        run_async(lambda: ai.catalog(self.keys["openai"].read()), self._catalog, lambda e: None)  # без сети останется «Авто»
+
+    def _catalog(self, found):
+        for i, model in self.models.items():
+            had, chosen = {row[1] for row in model.get_model()}, model.get_active_id()
+            for id, text in found[i]:
+                if id not in had:
+                    model.append(id, text)
+            model.set_active_id(chosen)
+
+    def folders(self):
+        return [f for f, check in self.checks if check.get_active()]
+
+    def service(self):
+        return next(ai.SERVICES[i] for i, radio in self.radios.items() if radio.get_active())
+
+    def _count(self):
+        service = self.service()
+        limit = ("Бесплатно, до 1000 запросов в день, если счёт OpenRouter пополняли, иначе 50. " if service.id == "openrouter"
+                 else "Платно: каждый запрос списывает деньги с баланса OpenAI API. ")
+        n = sum(not i.content and any(core.inside(i.folder, f) for f in self.folders()) for i in self.items)
+        text = "Отметьте хотя бы одну папку." if not self.folders() else "Здесь всё уже описано." if not n else (
+            f"Осталось описать: {n}, это запросов: {-(-n // ai.BATCH)}. {limit}"
+            + ("Начнётся само, когда открыта «Галерея»." if self.auto.get_active() else "Начать: в «Галерее» меню ⋮, «Описать снимки для поиска»."))
+        self.count.set_text(text)
+        self.save.set_sensitive(bool(self.folders() and (self.entries[service.id].get_text().strip() or self.keys[service.id].read())))
+
+    def _save(self):
+        texts = {i: e.get_text().strip() for i, e in self.entries.items()}
+        models = {i: m.get_active_id() or "" for i, m in self.models.items()}
+        chosen, folders, auto = self.service(), self.folders(), self.auto.get_active()
+        self.save.set_sensitive(False)
+        self.count.set_text("Проверяю ключ…")
+
+        def work():
+            for i, text in texts.items():  # прежний ключ остаётся, пока сервис не принял новый
+                if text:
+                    ai.check(ai.SERVICES[i], text)
+                    self.keys[i].save(text)
+            if not texts[chosen.id]:
+                ai.check(chosen, self.keys[chosen.id].read())
+            self.lib.set_setting("ai_service", chosen.id)
+            for i, model in models.items():
+                self.lib.set_setting("ai_model_" + i, model)
+            self.lib.set_setting("ai_folders", folders)
+            self.lib.set_setting("ai_auto", auto)
+
+        def done(_):
+            self._tell()
+            self.close()
+
+        def failed(e):
+            self._count()
+            self.count.set_markup(f"<b>Не сохранено.</b> {GLib.markup_escape_text(str(e))}")
+        run_async(work, done, failed)
+
+    def _off(self):
+        d = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.QUESTION, text="Отключить поиск по содержимому?",
+                              secondary_text="Оба ключа и все описания снимков будут удалены с этого компьютера.")
+        d.add_buttons("Отмена", Gtk.ResponseType.CANCEL, "Отключить", Gtk.ResponseType.OK)
+        answer = d.run()
+        d.destroy()
+        if answer == Gtk.ResponseType.OK:
+            for key in self.keys.values():
+                key.remove()
+            self.lib.set_setting("ai_folders", [])
+            self.lib.clear_content()
+            self._tell()
+            self.close()
+
+    def _tell(self):
+        for w in self.get_application().get_windows():
+            if isinstance(w, Window):
+                w.content_changed()
+
+
 class Window(Gtk.ApplicationWindow):
     def __init__(self, app):
         super().__init__(application=app, title="Галерея", icon_name=PRG)
         self.lib = core.Library()
+        self.describing = None
+        self.tried, self.paused = set(), False
+        self.watches, self.fresh = {}, None
         self.items, self.view, self.opened = [], "all", set()
         self.scanning, self.stop = False, False
+        self.dups, self.dup_paths, self.dup_search = [], set(), None  # дубли — списки путей, первый остаётся
         self.full = False
         width, height = self.lib.setting("window", [1120, 700])
         area = Gdk.Display.get_default().get_monitor(0).get_workarea()
@@ -736,6 +925,7 @@ class Window(Gtk.ApplicationWindow):
         self.grid.connect("selection", lambda g: self._selection())
         self.grid.connect("menu", self._menu)
         self.viewer, self.editor = Viewer(self), Editor(self)
+        self.grid.thumbs.hold = lambda: self.scanning or bool(self.viewer.clip or self.editor.clip)
         self.stack = Gtk.Stack()
         for name, page in (("library", self._library()), ("viewer", self.viewer), ("editor", self.editor)):
             self.stack.add_named(page, name)
@@ -749,10 +939,11 @@ class Window(Gtk.ApplicationWindow):
         self.reload()
         self.grid.area.grab_focus()
         self._scan_tip()
-        self.rescan()  # один раз при открытии; дальше — только кнопкой
+        self.rescan()  # при открытии; дальше — кнопкой или когда в папках с фото что-то появилось
 
     def _library(self):
-        self.search = Gtk.SearchEntry(placeholder_text="Поиск по имени и папке", width_chars=18)
+        self.search = Gtk.SearchEntry(placeholder_text="Поиск", width_chars=18,
+                                      tooltip_text="По имени, папке и содержимому, если оно описано")
         self.search.connect("search-changed", lambda e: self.rebuild(False))
         self.scales, group = {}, None
         scales = Gtk.Box()
@@ -786,6 +977,15 @@ class Window(Gtk.ApplicationWindow):
         self.unhide = Gtk.MenuItem(label="Вернуть скрытые папки")
         self.unhide.connect("activate", lambda m: self._hide(None))
         menu.append(self.unhide)
+        self.content_item = Gtk.MenuItem(label="Описать снимки для поиска")
+        self.content_item.connect("activate", lambda m: self.content_start())
+        menu.append(self.content_item)
+        content = Gtk.MenuItem(label="Ключи и поиск по фото…")
+        content.connect("activate", lambda m: self.content_settings())
+        menu.append(content)
+        dups = Gtk.MenuItem(label="Найти дубли")
+        dups.connect("activate", lambda m: (self._choose("dups"), self._fill_side(), self.find_dups()))
+        menu.append(dups)
         default = Gtk.MenuItem(label="Только Изображения, Видео и Документы")
         default.connect("activate", lambda m: self._set_folders(None))
         menu.append(default)
@@ -793,7 +993,8 @@ class Window(Gtk.ApplicationWindow):
         self.unhide.set_sensitive(bool(self.lib.setting("hidden", [])))
         more = Gtk.MenuButton(popup=menu, image=Gtk.Image.new_from_icon_name("open-menu-symbolic", Gtk.IconSize.BUTTON))
         more.set_can_focus(False)
-        tools = bar(self.search, scales, Gtk.Label(label="Порядок:"), self.sort, self.order)
+        self.find_button = button("system-search-symbolic", "Найти (Ctrl+F)", self.find)
+        tools = bar(self.search, self.find_button, scales, Gtk.Label(label="Порядок:"), self.sort, self.order)
         tools.pack_end(more, False, False, 0)
         self.scan_button = button("view-refresh-symbolic", None, self.rescan, "Сканировать")
         tools.pack_end(self.scan_button, False, False, 0)
@@ -818,8 +1019,20 @@ class Window(Gtk.ApplicationWindow):
         self.picked = bar(button("emblem-favorite-symbolic", None, lambda: self._fav_chosen(), "В избранное"),
                           button("user-trash-symbolic", None, lambda: self.trash(self.grid.chosen()), "В корзину"),
                           button(text="Снять выделение", handler=lambda: self.grid.select([])))
+        self.content_text = Gtk.Label(ellipsize=Pango.EllipsizeMode.END, max_width_chars=70)
+        self.content_stop = button(text="Остановить", handler=self._stop_content)
+        self.content_bar = bar(self.content_text, self.content_stop)
+        self.content_bar.show_all()
+        self.content_bar.set_no_show_all(True)
+        self.content_bar.hide()
         bottom = Gtk.Box()
         bottom.pack_start(self.status, True, True, 4)
+        self.merge_button = button("edit-copy-symbolic", "В каждой группе останется один файл, остальные — в корзину",
+                                   self.merge_all, "Объединить дубли")
+        self.merge_button.get_child().show_all()  # сама кнопка видна только в «Дублях»
+        self.merge_button.set_no_show_all(True)
+        bottom.pack_end(self.merge_button, False, False, 0)
+        bottom.pack_end(self.content_bar, False, False, 0)
         bottom.pack_end(self.picked, False, False, 0)
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         for w, grow in ((tools, False), (Gtk.Separator(), False), (middle, True), (Gtk.Separator(), False), (bottom, False)):
@@ -852,12 +1065,14 @@ class Window(Gtk.ApplicationWindow):
 
     def reload(self):
         self.items = self.lib.items()
+        here = {i.path for i in self.items}
+        self._set_dups([[p for p in g if p in here] for g in self.dups])
         self._fill_side()
         self.rebuild()
 
     def _scan_tip(self):
         last = self.lib.setting("last_scan", 0)
-        self.scan_button.set_tooltip_text("Найти новые фото и видео в папках слева (F5)\nСамо — один раз при открытии галереи\n"
+        self.scan_button.set_tooltip_text("Найти новые фото и видео в папках слева (F5)\nСамо — при открытии и когда в папках появляются файлы\n"
                                           + (f"Последний раз: {core.date_text(last)}" if last else "Ещё не сканировалось"))
 
     def rescan(self):
@@ -884,6 +1099,11 @@ class Window(Gtk.ApplicationWindow):
             self._status()
             if scope != self.lib.scope():  # папки поменяли, пока шёл поиск
                 self.rescan()
+            else:
+                self.grid.thumbs.prepare(sorted(self.items, key=lambda i: -i.taken))
+                self._watch()
+                self.find_dups()
+                self.content_auto()
 
         def failed(e):
             self.scanning = False
@@ -896,11 +1116,155 @@ class Window(Gtk.ApplicationWindow):
             return self.lib.refresh(projects, progress, lambda: self.stop)
         run_async(work, done, failed)
 
+    # ---------- Поиск по содержимому ----------
+
+    def service(self):
+        return ai.service(self.lib.setting("ai_service"))
+
+    def key_text(self):
+        return ai.Key(self.service()).read()
+
+    def content_left(self):
+        """Что ещё не описано в отмеченных папках. Без сохранённых настроек и ключа ничего не отправляется."""
+        folders = self.key_text() and self.lib.setting("ai_folders") or []
+        return [i for i in self.items if not i.content and (i.path, i.mtime) not in self.tried
+                and any(core.inside(i.folder, f) for f in folders)]
+
+    def content_settings(self):
+        self.get_application().settings(self)
+
+    def content_changed(self):
+        """Настройки сохранили или отключили."""
+        self.tried.clear()
+        self.paused = False
+        if self.describing:
+            self.describing.set()
+        self.content_bar.hide()
+        self.reload()
+        self.content_auto()
+
+    def find(self):
+        """Лупа: обычный поиск по тому, что набрано. Ничего не отправляет и о ключах не спрашивает."""
+        self.search.grab_focus()
+        self.rebuild(False)
+
+    def content_start(self):
+        """Меню: описать оставшееся."""
+        if self.describing:
+            return
+        if not (self.key_text() and self.lib.setting("ai_folders")):
+            self.content_settings()
+            return
+        self.tried.clear()
+        self.paused = False
+        items = self.content_left()
+        if items:
+            self._describe(items)
+        else:
+            self.status.set_text("Все снимки в отмеченных папках описаны. Ищите словами в строке поиска")
+            self.search.grab_focus()
+
+    def content_auto(self):
+        if self.lib.setting("ai_auto", True) and not (self.describing or self.paused or self.scanning or self.stop):
+            items = self.content_left()
+            if items:
+                self._describe(sorted(items, key=lambda i: -i.taken), quiet=True)
+
+    def _describe(self, items, quiet=False):
+        self.describing = stop = threading.Event()
+        service, key = self.service(), self.key_text()
+        model = self.lib.setting("ai_model_" + service.id, "")
+        self.content_item.set_sensitive(False)
+        self.content_text.set_text(f"Связываюсь с {self.service().name}…")
+        self.content_text.set_tooltip_text(None)
+        self.content_stop.show()
+        self.content_bar.show()
+
+        def finish():
+            self.describing = None
+            self.content_item.set_sensitive(True)
+            self.content_bar.hide()
+            self.reload()
+
+        def progress(done, seen, total):
+            self.tried.update((i.path, i.mtime) for i in items[:seen])  # не вышло — не слать то же самое по кругу
+            GLib.idle_add(lambda: self.content_text.set_text(f"Описываю снимки: {seen} из {total}, {service.used.removesuffix(':free').split('/')[-1]}") and False)
+
+        def done(result):
+            finish()
+            self.status.set_text(f"Описано снимков: {result[0]}" + (f", не вышло: {result[1]}" if result[1] else ""))
+            self.content_auto()  # за это время могли появиться новые
+
+        def failed(e):
+            finish()
+            self.paused = "занято" if isinstance(e, ai.Busy) else True  # True — до меню, настроек или нового открытия
+            if quiet and self.paused == "занято":
+                GLib.timeout_add_seconds(900, self._again)
+            text = str(e) if isinstance(e, ai.AiError) else f"Неожиданная ошибка: {type(e).__name__}"
+            if quiet:
+                self.content_text.set_text(f"Снимки не описаны. {text}")
+                self.content_text.set_tooltip_text(f"{text}\nПовторить: меню ⋮, «Описать снимки для поиска»")
+                self.content_stop.hide()
+                self.content_bar.show()
+            else:
+                self.error("Поиск по содержимому не работает", text)
+
+        def work():
+            core.calm()
+            return ai.run(self.lib, service, key, items, progress, stop, model)
+        run_async(work, done, failed)
+
+    def _again(self):
+        if self.paused == "занято":
+            self.paused = False
+            self.content_auto()
+        return False
+
+    def _stop_content(self):
+        self.paused = True
+        self.describing.set()
+
+    # ---------- Новые файлы ----------
+
+    def _watch(self):
+        """Следит за папками, где уже есть снимки: так дешевле, чем обходить диск. Новое видно через несколько секунд."""
+        wanted = set(self.lib.folders())
+        for i in self.items:
+            if len(wanted) < 400:
+                wanted.add(i.folder)
+        for folder in set(self.watches) - wanted:
+            self.watches.pop(folder).cancel()
+        for folder in wanted - set(self.watches):
+            try:
+                watch = Gio.File.new_for_path(folder).monitor_directory(Gio.FileMonitorFlags.WATCH_MOVES, None)
+            except GLib.Error:
+                continue
+            watch.connect("changed", self._appeared)
+            self.watches[folder] = watch
+
+    def _appeared(self, watch, file, other, event):
+        E = Gio.FileMonitorEvent
+        if event not in (E.CHANGES_DONE_HINT, E.CREATED, E.DELETED, E.MOVED_IN, E.MOVED_OUT, E.RENAMED):
+            return
+        if self.fresh:
+            GLib.source_remove(self.fresh)
+        self.fresh = GLib.timeout_add(4000, self._fresh)  # пока файлы копируются, ждём
+
+    def _fresh(self):
+        if self.scanning or self.editor.saving:
+            return True
+        self.fresh = None
+        self.rescan()
+        return False
+
+    def _found(self, i, word):
+        return word in i.path[len(self.lib.home):].lower() or bool(i.content) and ai.matches(word, i.content)
+
     def _match(self, i, view):
         if view.startswith("/"):
             return core.inside(i.folder, view)
         return {"all": True, "photo": i.kind == "photo", "video": i.kind == "video", "fav": i.fav,
-                "shots": i.screenshot}[view]
+                "shots": i.screenshot, "dups": i.path in self.dup_paths}[view]
 
     def _fill_side(self):
         """Разделы и дерево папок. Число у папки — вместе со вложенными."""
@@ -1035,14 +1399,22 @@ class Window(Gtk.ApplicationWindow):
 
     def rebuild(self, keep=True):
         words = self.search.get_text().lower().split()
-        items = [i for i in self.items if self._match(i, self.view) and all(w in i.path[len(self.lib.home):].lower() for w in words)]
+        items = [i for i in self.items if self._match(i, self.view) and all(self._found(i, w) for w in words)]
         sort = self.sort.get_active_id()
         size = next(n for n, b in self.scales.items() if b.get_active())
         self.grid.show_time = size == "day" and sort in ("taken", "mtime")
         self.grid.time_of = "mtime" if sort == "mtime" else "taken"
-        self.grid.empty = ("Ничего не найдено" if words else "Отметьте сердечком то, что хотите видеть здесь"
-                           if self.view == "fav" else "Ищу фото и видео…" if self.scanning else "Здесь пока пусто")
-        self.grid.set_groups(core.arrange(items, sort, self.newest, size), keep)
+        self.grid.empty = ("Ничего не найдено" + ("" if any(i.content for i in self.items) else ". Искать по тому, что на снимке: настройки AVIX, «Ключи и поиск по фото»")
+                           if words else "Отметьте сердечком то, что хотите видеть здесь"
+                           if self.view == "fav" else ("Ищу дубли…" if self.dup_search else "Одинаковых файлов нет")
+                           if self.view == "dups" else "Ищу фото и видео…" if self.scanning else "Здесь пока пусто")
+        if self.view == "dups":  # каждая группа — одинаковые файлы, первым тот, что останется
+            shown = {i.path: i for i in items}
+            groups = [[shown[p] for p in g if p in shown] for g in self.dups]
+            self.grid.set_groups([(f"{len(g)} одинаковых · {g[0].name}", g) for g in groups if g], keep)
+        else:
+            self.grid.set_groups(core.arrange(items, sort, self.newest, size), keep)
+        self.merge_button.set_visible(self.view == "dups" and bool(self.dups))
         self._status()
 
     def _selection(self):
@@ -1067,6 +1439,10 @@ class Window(Gtk.ApplicationWindow):
                             ("Копировать изображение", lambda: self.copy(one))]
             if self.lib.has_original(one.path):
                 entries.append(("Вернуть исходный", lambda: self.revert(one)))
+        if self.key_text() and not self.describing and not all(i.content for i in items):
+            entries.append(("Описать для поиска", lambda: self._describe([i for i in items if not i.content])))
+        if one and self.view == "dups":
+            entries.append(("Оставить только этот", lambda: self.keep_only(one)))
         on = not all(i.fav for i in items)
         entries += [("В избранное" if on else "Убрать из избранного", lambda: self.set_fav(items, on)),
                     ("В корзину", lambda: self.trash(items))]
@@ -1168,6 +1544,77 @@ class Window(Gtk.ApplicationWindow):
                 self.stack.set_visible_child_name("library")
         if problem:
             self.error("Не всё удалось переместить в корзину", problem)
+
+    # ---------- Дубли ----------
+
+    def _set_dups(self, groups):
+        self.dups = [g for g in groups if len(g) > 1]
+        self.dup_paths = {p for g in self.dups for p in g}
+
+    def find_dups(self):
+        """Ищет одинаковые файлы в фоне. Читаются только файлы одного размера, и только раз."""
+        if self.dup_search or self.scanning:
+            return
+        self.dup_search = stop = threading.Event()
+        items = list(self.items)
+        if self.view == "dups":
+            self.rebuild()
+        shown = [time.monotonic()]
+
+        def progress(done, total):
+            if self.view == "dups" and time.monotonic() - shown[0] > 1.5:
+                shown[0] = time.monotonic()
+                GLib.idle_add(lambda: self.status.set_text(f"Сравниваю похожие файлы: {done} из {total}") and False)
+
+        def done(groups):
+            self.dup_search = None
+            if groups is not None:
+                self._set_dups([[i.path for i in g] for g in groups])
+            self.reload()
+
+        def failed(e):
+            self.dup_search = None
+            self.status.set_text(f"Не удалось найти дубли: {e}")
+
+        def work():
+            core.calm()
+            return self.lib.duplicates(items, progress, lambda: stop.is_set() or self.stop)
+        run_async(work, done, failed)
+
+    def keep_only(self, item):
+        group = next((g for g in self.dups if item.path in g), None)
+        if group:
+            self._merge([[item.path] + [p for p in group if p != item.path]])
+
+    def merge_all(self):
+        self._merge(self.dups)
+
+    def _merge(self, groups):
+        """В каждой группе первый файл остаётся, копии уходят в корзину. Избранное и описание не теряются."""
+        by_path = {i.path: i for i in self.items}
+        groups = [[by_path[p] for p in g if p in by_path] for g in groups]
+        groups = [g for g in groups if len(g) > 1]
+        copies = sum(len(g) - 1 for g in groups)
+        if not copies:
+            return
+        one = groups[0][0] if len(groups) == 1 else None
+        what = (f"Останется «{one.name}» из папки {os.path.relpath(one.folder, self.lib.home)}."
+                if one else f"Групп одинаковых файлов: {len(groups)}. В каждой останется один файл.")
+        if not self.ask("Объединить дубли?", f"{what}\nВ корзину: {copies}, оттуда их можно вернуть.\n"
+                        "Избранное и описание копий перейдут к оставшемуся файлу.", "Объединить"):
+            return
+        problem = None
+        for keep, *rest in groups:
+            self.lib.merge_into(keep, rest)
+            for i in rest:
+                try:
+                    Gio.File.new_for_path(i.path).trash(None)
+                    self.lib.forget(i.path)
+                except GLib.Error as e:
+                    problem = e.message
+        self.reload()
+        if problem:
+            self.error("Не все копии удалось переместить в корзину", problem)
 
     def show_in_folder(self, item):
         uri = GLib.filename_to_uri(item.path)
@@ -1280,6 +1727,13 @@ class Window(Gtk.ApplicationWindow):
                 return True
             self.editor.cancel_event.set()
         self.stop = True
+        for watch in self.watches.values():
+            watch.cancel()
+        if self.fresh:
+            GLib.source_remove(self.fresh)
+            self.fresh = None
+        if self.describing:
+            self.describing.set()
         self.viewer.close()
         self.editor.close()
         self.lib.set_setting("volume", self.viewer.volume.get_value())
@@ -1290,23 +1744,52 @@ class Window(Gtk.ApplicationWindow):
 
 
 class App(Gtk.Application):
-    def __init__(self):
+    def __init__(self, only_settings=False):
         super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.HANDLES_OPEN)
+        self.only_settings = only_settings
+
+    def do_startup(self):
+        Gtk.Application.do_startup(self)
+        action = Gio.SimpleAction.new("settings", None)
+        action.connect("activate", lambda a, p: self.settings())
+        self.add_action(action)
+
+    def _window(self, kind):
+        return next((w for w in self.get_windows() if isinstance(w, kind)), None)
+
+    def settings(self, parent=None):
+        parent = parent or self._window(Window)
+        window = self._window(ContentSettings) or ContentSettings(self, parent.lib if parent else core.Library())
+        if parent:
+            window.set_transient_for(parent)
+        window.present()
 
     def do_activate(self):
-        window = self.get_active_window() or Window(self)
+        if self.only_settings:
+            self.only_settings = False
+            return self.settings()
+        window = self._window(Window) or Window(self)
         window.present()
         return window
 
     def do_open(self, files, count, hint):
-        self.do_activate()
+        window = self.do_activate()
         path = files[0].get_path()
         if path:
-            self.get_windows()[-1].open_path(path)
+            window.open_path(path)
 
 
 if __name__ == "__main__":
+    core.behind()
     GLib.set_prgname(PRG)
     Gdk.set_program_class(PRG)
     GLib.set_application_name("Галерея")
+    if "--settings" in sys.argv:
+        app = App(only_settings=True)
+        app.register(None)
+        if app.get_is_remote():  # «Галерея» уже открыта — настройки покажет она
+            app.activate_action("settings", None)
+            app.get_dbus_connection().flush_sync(None)
+            sys.exit()
+        sys.exit(app.run(sys.argv[:1]))
     sys.exit(App().run(sys.argv))

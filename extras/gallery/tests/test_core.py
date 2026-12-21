@@ -200,5 +200,59 @@ class Case(unittest.TestCase):
         self.assertEqual(core.arrange(items, "size")[0][1][0].name, "10.jpg")
 
 
+class Duplicates(unittest.TestCase):
+    setUp = Case.setUp
+    tearDown = Case.tearDown
+
+    def put(self, rel, data):
+        f = self.home / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(data)
+        return str(f)
+
+    def test_same_bytes_grouped_copy_goes_last(self):
+        a = self.put("Фото/IMG_1.jpg", b"x" * 5000)
+        b = self.put("Фото/IMG_1 (1).jpg", b"x" * 5000)
+        c = self.put("Архив/Старое/IMG_1.jpg", b"x" * 5000)
+        self.put("Фото/другой.jpg", b"y" * 5000)  # тот же размер, другое содержимое
+        self.put("Фото/один.jpg", b"z" * 10)
+        self.lib.refresh()
+        groups = self.lib.duplicates(self.lib.items())
+        self.assertEqual([[i.path for i in g] for g in groups], [[a, c, b]])
+
+    def test_favourite_kept_and_marks_move(self):
+        a = self.put("a.jpg", b"q" * 300)
+        b = self.put("Папка/b.jpg", b"q" * 300)
+        self.lib.refresh()
+        self.lib.set_fav(b, True)
+        self.lib.set_content(a, os.stat(a).st_mtime, "собака")
+        keep, copy = self.lib.duplicates(self.lib.items())[0]
+        self.assertEqual(keep.path, b)
+        self.lib.merge_into(keep, [copy])
+        got = {i.path: i for i in self.lib.items()}[b]
+        self.assertTrue(got.fav)
+        self.assertEqual(got.content, "собака")
+
+    def test_folder_order_decides(self):
+        pics, docs = self.home / "Изображения", self.home / "Документы"
+        self.lib.set_setting("folders", [str(pics), str(docs)])
+        d = self.put("Документы/f.jpg", b"w" * 100)
+        p = self.put("Изображения/Корзина/IPhone/f.jpg", b"w" * 100)
+        self.lib.refresh()
+        self.assertEqual(self.lib.duplicates(self.lib.items())[0][0].path, p)
+
+    def test_digest_cached_and_stop(self):
+        self.put("a.jpg", b"k" * 100)
+        b = self.put("b.jpg", b"k" * 100)
+        self.lib.refresh()
+        self.assertIsNone(self.lib.duplicates(self.lib.items(), stop=lambda: True))
+        self.assertEqual(len(self.lib.duplicates(self.lib.items())), 1)
+        with open(b, "ab") as f:
+            f.write(b"!")
+        os.utime(b, (1, 1))
+        self.lib.refresh()
+        self.assertEqual(self.lib.duplicates(self.lib.items()), [])
+
+
 if __name__ == "__main__":
     unittest.main()
