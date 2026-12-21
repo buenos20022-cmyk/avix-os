@@ -33,7 +33,8 @@
 sudo bash extras/multidisk/install.sh
 ```
 Скрипт собирает пакет во временной папке и ставит его. Только собрать: `python3 extras/multidisk/build_deb.py`,
-пакет `multidisk_1.9.4_all.deb` появится рядом. В сборки AVIX и ISO программа не подключена.
+пакет `multidisk_1.9.4_all.deb` появится рядом. Входит в сборки AVIX: ISO, `scripts/avix-on-server.sh`
+(x86 24.04) и `arm64/avix-in-container.sh`; в `jammy/` (22.04) не входит. В доке нового пользователя стоит после менеджера приложений.
 
 ## Тесты
 `python3 extras/multidisk/tests/test_core.py`: в интернет не выходят, настройки берут во временной папке.

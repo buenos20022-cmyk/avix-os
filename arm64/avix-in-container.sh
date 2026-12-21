@@ -72,6 +72,9 @@ for f in /usr/local/bin/picom /usr/lib/avix/thunar-avix.so; do ! ldd "$f" | grep
 log "Галерея"
 bash "$A/extras/gallery/install.sh"
 
+log "Мультидиск"
+bash "$A/extras/multidisk/install.sh"
+
 log "Файлы AVIX"
 tar -C "$A/overlay" -cf - --exclude=.DS_Store --exclude=./etc/casper.conf --exclude=./etc/calamares \
     --exclude=./etc/default/grub.d --exclude=./etc/lightdm --exclude=./etc/modules-load.d \

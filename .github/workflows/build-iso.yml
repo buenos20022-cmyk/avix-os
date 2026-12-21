@@ -160,6 +160,7 @@ jobs:
           if grep -E '^(rustdesk|codex-mint|imex|libreoffice-[a-z]+) ' "$tmp/manifest"; then echo 'Removed package is back'; exit 1; fi
           grep -qE '^plank .*avix6' "$tmp/manifest" || { echo 'plank is not the AVIX build'; exit 1; }
           grep -qE '^xfdesktop4 .*avix1' "$tmp/manifest" || { echo 'xfdesktop is not the AVIX build'; exit 1; }
+          grep -qE '^multidisk ' "$tmp/manifest" || { echo 'multidisk is missing'; exit 1; }
           grep -qE '^thunar .*avix1' "$tmp/manifest" || { echo 'thunar is not the AVIX build'; exit 1; }
 
           echo '== Files in live system =='
@@ -171,7 +172,8 @@ jobs:
                    usr/local/bin/avix-dock usr/local/libexec/avix-remote-gate etc/xrdp/reconnectwm.sh \
                    usr/libexec/xrdp/xrdp-sesexec etc/grub.d/31_avix_timeout \
                    usr/local/bin/avix-password usr/local/bin/avix-users \
-                   usr/local/bin/avix-about usr/local/bin/avix-panel-about usr/local/bin/avix-desktop-shortcut usr/local/bin/video-compressor usr/local/bin/avix-gallery; do
+                   usr/local/bin/avix-about usr/local/bin/avix-panel-about usr/local/bin/avix-desktop-shortcut usr/local/bin/video-compressor usr/local/bin/avix-gallery \
+                   usr/bin/multidisk usr/bin/multidisk-send opt/multidisk/app.py; do
             grep -qE "^-rwxr-xr-x squashfs-root/$f\$" "$tmp/files" || { echo "Missing or not executable: $f"; exit 1; }
             echo "ok $f"
           done
