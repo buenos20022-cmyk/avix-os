@@ -1161,7 +1161,29 @@ class App(Gtk.Window):
         if self.job or self.auto.syncing:
             self.status.set_text("Дождитесь окончания работы или остановите её")
             return
-        self.sign_out()
+        if self._confirm_sign_out():
+            self.sign_out()
+
+    def _confirm_sign_out(self):
+        """Два действия, галочка и кнопка: случайное нажатие тачпада не должно закрыть доступ к диску."""
+        dialog = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.WARNING,
+                                   text=f"Выйти из аккаунта «{self.account.label}»?",
+                                   secondary_text=f"{self.provider.name}. Файлы на диске останутся, но чтобы открыть "
+                                                  "их здесь, придётся войти заново.")
+        dialog.add_button("Отмена", Gtk.ResponseType.CANCEL)
+        leave = dialog.add_button("Выйти", Gtk.ResponseType.OK)
+        leave.get_style_context().add_class("destructive-action")
+        sure = Gtk.CheckButton(label="Да, выйти из этого аккаунта", halign=Gtk.Align.START)
+        sure.connect("toggled", lambda c: leave.set_sensitive(c.get_active()))
+        leave.set_sensitive(False)
+        dialog.get_message_area().add(sure)
+        dialog.get_message_area().show_all()
+        dialog.set_default_response(Gtk.ResponseType.CANCEL)
+        dialog.get_widget_for_response(Gtk.ResponseType.CANCEL).grab_focus()
+        answer = dialog.run()
+        agreed = sure.get_active()
+        dialog.destroy()
+        return answer == Gtk.ResponseType.OK and agreed
 
     def sign_out(self, reason=""):
         gone = self.account
