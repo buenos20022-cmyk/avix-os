@@ -39,7 +39,7 @@ RATIOS = (("Свободно", None), ("Как в исходном", 0), ("1:1 �
           ("2:3", 2 / 3), ("16:9", 16 / 9), ("9:16", 9 / 16))
 VIEWS = (("all", "Вся медиатека", "view-grid-symbolic"), ("photo", "Фото", "image-x-generic-symbolic"),
          ("video", "Видео", "video-x-generic-symbolic"), ("fav", "Избранное", "emblem-favorite-symbolic"),
-         ("shots", "Снимки экрана", "video-display-symbolic"))
+         ("shots", "Снимки экрана", "video-display-symbolic"), ("dups", "Дубли", "edit-copy-symbolic"))
 
 
 def inside_home(path, home):
@@ -912,6 +912,7 @@ class Window(Gtk.ApplicationWindow):
         self.watches, self.fresh = {}, None
         self.items, self.view, self.opened = [], "all", set()
         self.scanning, self.stop = False, False
+        self.dups, self.dup_paths, self.dup_search = [], set(), None  # дубли — списки путей, первый остаётся
         self.full = False
         width, height = self.lib.setting("window", [1120, 700])
         area = Gdk.Display.get_default().get_monitor(0).get_workarea()
@@ -982,6 +983,9 @@ class Window(Gtk.ApplicationWindow):
         content = Gtk.MenuItem(label="Ключи и поиск по фото…")
         content.connect("activate", lambda m: self.content_settings())
         menu.append(content)
+        dups = Gtk.MenuItem(label="Найти дубли")
+        dups.connect("activate", lambda m: (self._choose("dups"), self._fill_side(), self.find_dups()))
+        menu.append(dups)
         default = Gtk.MenuItem(label="Только Изображения, Видео и Документы")
         default.connect("activate", lambda m: self._set_folders(None))
         menu.append(default)
@@ -1023,6 +1027,11 @@ class Window(Gtk.ApplicationWindow):
         self.content_bar.hide()
         bottom = Gtk.Box()
         bottom.pack_start(self.status, True, True, 4)
+        self.merge_button = button("edit-copy-symbolic", "В каждой группе останется один файл, остальные — в корзину",
+                                   self.merge_all, "Объединить дубли")
+        self.merge_button.get_child().show_all()  # сама кнопка видна только в «Дублях»
+        self.merge_button.set_no_show_all(True)
+        bottom.pack_end(self.merge_button, False, False, 0)
         bottom.pack_end(self.content_bar, False, False, 0)
         bottom.pack_end(self.picked, False, False, 0)
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -1056,6 +1065,8 @@ class Window(Gtk.ApplicationWindow):
 
     def reload(self):
         self.items = self.lib.items()
+        here = {i.path for i in self.items}
+        self._set_dups([[p for p in g if p in here] for g in self.dups])
         self._fill_side()
         self.rebuild()
 
@@ -1091,6 +1102,7 @@ class Window(Gtk.ApplicationWindow):
             else:
                 self.grid.thumbs.prepare(sorted(self.items, key=lambda i: -i.taken))
                 self._watch()
+                self.find_dups()
                 self.content_auto()
 
         def failed(e):
@@ -1252,7 +1264,7 @@ class Window(Gtk.ApplicationWindow):
         if view.startswith("/"):
             return core.inside(i.folder, view)
         return {"all": True, "photo": i.kind == "photo", "video": i.kind == "video", "fav": i.fav,
-                "shots": i.screenshot}[view]
+                "shots": i.screenshot, "dups": i.path in self.dup_paths}[view]
 
     def _fill_side(self):
         """Разделы и дерево папок. Число у папки — вместе со вложенными."""
@@ -1394,8 +1406,15 @@ class Window(Gtk.ApplicationWindow):
         self.grid.time_of = "mtime" if sort == "mtime" else "taken"
         self.grid.empty = ("Ничего не найдено" + ("" if any(i.content for i in self.items) else ". Искать по тому, что на снимке: настройки AVIX, «Ключи и поиск по фото»")
                            if words else "Отметьте сердечком то, что хотите видеть здесь"
-                           if self.view == "fav" else "Ищу фото и видео…" if self.scanning else "Здесь пока пусто")
-        self.grid.set_groups(core.arrange(items, sort, self.newest, size), keep)
+                           if self.view == "fav" else ("Ищу дубли…" if self.dup_search else "Одинаковых файлов нет")
+                           if self.view == "dups" else "Ищу фото и видео…" if self.scanning else "Здесь пока пусто")
+        if self.view == "dups":  # каждая группа — одинаковые файлы, первым тот, что останется
+            shown = {i.path: i for i in items}
+            groups = [[shown[p] for p in g if p in shown] for g in self.dups]
+            self.grid.set_groups([(f"{len(g)} одинаковых · {g[0].name}", g) for g in groups if g], keep)
+        else:
+            self.grid.set_groups(core.arrange(items, sort, self.newest, size), keep)
+        self.merge_button.set_visible(self.view == "dups" and bool(self.dups))
         self._status()
 
     def _selection(self):
@@ -1422,6 +1441,8 @@ class Window(Gtk.ApplicationWindow):
                 entries.append(("Вернуть исходный", lambda: self.revert(one)))
         if self.key_text() and not self.describing and not all(i.content for i in items):
             entries.append(("Описать для поиска", lambda: self._describe([i for i in items if not i.content])))
+        if one and self.view == "dups":
+            entries.append(("Оставить только этот", lambda: self.keep_only(one)))
         on = not all(i.fav for i in items)
         entries += [("В избранное" if on else "Убрать из избранного", lambda: self.set_fav(items, on)),
                     ("В корзину", lambda: self.trash(items))]
@@ -1523,6 +1544,77 @@ class Window(Gtk.ApplicationWindow):
                 self.stack.set_visible_child_name("library")
         if problem:
             self.error("Не всё удалось переместить в корзину", problem)
+
+    # ---------- Дубли ----------
+
+    def _set_dups(self, groups):
+        self.dups = [g for g in groups if len(g) > 1]
+        self.dup_paths = {p for g in self.dups for p in g}
+
+    def find_dups(self):
+        """Ищет одинаковые файлы в фоне. Читаются только файлы одного размера, и только раз."""
+        if self.dup_search or self.scanning:
+            return
+        self.dup_search = stop = threading.Event()
+        items = list(self.items)
+        if self.view == "dups":
+            self.rebuild()
+        shown = [time.monotonic()]
+
+        def progress(done, total):
+            if self.view == "dups" and time.monotonic() - shown[0] > 1.5:
+                shown[0] = time.monotonic()
+                GLib.idle_add(lambda: self.status.set_text(f"Сравниваю похожие файлы: {done} из {total}") and False)
+
+        def done(groups):
+            self.dup_search = None
+            if groups is not None:
+                self._set_dups([[i.path for i in g] for g in groups])
+            self.reload()
+
+        def failed(e):
+            self.dup_search = None
+            self.status.set_text(f"Не удалось найти дубли: {e}")
+
+        def work():
+            core.calm()
+            return self.lib.duplicates(items, progress, lambda: stop.is_set() or self.stop)
+        run_async(work, done, failed)
+
+    def keep_only(self, item):
+        group = next((g for g in self.dups if item.path in g), None)
+        if group:
+            self._merge([[item.path] + [p for p in group if p != item.path]])
+
+    def merge_all(self):
+        self._merge(self.dups)
+
+    def _merge(self, groups):
+        """В каждой группе первый файл остаётся, копии уходят в корзину. Избранное и описание не теряются."""
+        by_path = {i.path: i for i in self.items}
+        groups = [[by_path[p] for p in g if p in by_path] for g in groups]
+        groups = [g for g in groups if len(g) > 1]
+        copies = sum(len(g) - 1 for g in groups)
+        if not copies:
+            return
+        one = groups[0][0] if len(groups) == 1 else None
+        what = (f"Останется «{one.name}» из папки {os.path.relpath(one.folder, self.lib.home)}."
+                if one else f"Групп одинаковых файлов: {len(groups)}. В каждой останется один файл.")
+        if not self.ask("Объединить дубли?", f"{what}\nВ корзину: {copies}, оттуда их можно вернуть.\n"
+                        "Избранное и описание копий перейдут к оставшемуся файлу.", "Объединить"):
+            return
+        problem = None
+        for keep, *rest in groups:
+            self.lib.merge_into(keep, rest)
+            for i in rest:
+                try:
+                    Gio.File.new_for_path(i.path).trash(None)
+                    self.lib.forget(i.path)
+                except GLib.Error as e:
+                    problem = e.message
+        self.reload()
+        if problem:
+            self.error("Не все копии удалось переместить в корзину", problem)
 
     def show_in_folder(self, item):
         uri = GLib.filename_to_uri(item.path)

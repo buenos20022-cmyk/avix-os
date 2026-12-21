@@ -256,6 +256,7 @@ class Library:
             CREATE TABLE IF NOT EXISTS original(path TEXT PRIMARY KEY, backup TEXT, mtime REAL);
             CREATE TABLE IF NOT EXISTS content(path TEXT PRIMARY KEY, mtime REAL, text TEXT);
             CREATE TABLE IF NOT EXISTS setting(name TEXT PRIMARY KEY, value TEXT);
+            CREATE TABLE IF NOT EXISTS digest(path TEXT PRIMARY KEY, size INT, mtime REAL, hash TEXT);
         """)
 
     def _write(self, sql, args=()):
@@ -339,9 +340,55 @@ class Library:
     def forget(self, path):
         self._write("DELETE FROM media WHERE path=?", (path,))
         self._write("DELETE FROM content WHERE path=?", (path,))
+        self._write("DELETE FROM digest WHERE path=?", (path,))
 
     def set_content(self, path, mtime, text):
         self._write("INSERT OR REPLACE INTO content VALUES(?,?,?)", (path, mtime, text))
+
+    # ---------- Дубли ----------
+
+    def duplicates(self, items, progress=lambda done, total: None, stop=lambda: False):
+        """Группы одинаковых файлов: [[тот, что останется, копия, …], …].
+
+        Одинаковые — байт в байт: сначала совпадает размер, потом отпечаток содержимого.
+        Отпечатки хранятся в индексе, второй поиск читает только новые и изменённые файлы.
+        """
+        by_size = {}
+        for i in items:
+            by_size.setdefault(i.size, []).append(i)
+        alike = [i for same in by_size.values() if len(same) > 1 for i in same]
+        with self.lock:
+            known = {p: (s, m, h) for p, s, m, h in self.db.execute("SELECT path, size, mtime, hash FROM digest")}
+        by_hash = {}
+        for n, i in enumerate(alike):
+            if stop():
+                return None
+            k = known.get(i.path)
+            if k and k[0] == i.size and k[1] == i.mtime:
+                h = k[2]
+            else:
+                try:
+                    h = file_digest(i.path, stop)
+                except OSError:
+                    continue
+                if h is None:
+                    return None
+                self._write("INSERT OR REPLACE INTO digest VALUES(?,?,?,?)", (i.path, i.size, i.mtime, h))
+            by_hash.setdefault((i.size, h), []).append(i)
+            progress(n + 1, len(alike))
+        folders = self.folders()
+        groups = [sorted(g, key=lambda i: keep_order(i, folders)) for g in by_hash.values() if len(g) > 1]
+        return sorted(groups, key=lambda g: natural(g[0].name))
+
+    def merge_into(self, keep, copies):
+        """Избранное и описание копий переходят к файлу, который остаётся. Сами копии удаляет окно."""
+        if any(c.fav for c in copies) and not keep.fav:
+            keep.fav = True
+            self.set_fav(keep.path, True)
+        text = next((c.content for c in copies if c.content), "")
+        if text and not keep.content:
+            keep.content = text
+            self.set_content(keep.path, keep.mtime, text)
 
     def clear_content(self):
         self._write("DELETE FROM content")
@@ -772,6 +819,28 @@ def time_text(seconds):
 
 def natural(text):
     return [(0, int(p), "") if p.isdigit() else (1, 0, p) for p in re.split(r"(\d+)", text.lower()) if p]
+
+
+COPY_MARK = re.compile(r"\(\d+\)|копия|copy|дубл", re.I)
+
+
+def file_digest(path, stop=lambda: False):
+    """Отпечаток содержимого. None — если остановили."""
+    h = hashlib.blake2b(digest_size=20)
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            if stop():
+                return None
+            h.update(block)
+    return h.hexdigest()
+
+
+def keep_order(item, folders=()):
+    """Какой из одинаковых файлов оставить: в избранном, без «(1)» и «копия» в имени,
+    из папки, что выше в списке галереи, ближе к её началу, с более коротким путём."""
+    root = next((n for n, f in enumerate(folders) if inside(item.path, f)), len(folders))
+    return (not item.fav, bool(COPY_MARK.search(os.path.splitext(item.name)[0])), root,
+            item.path.count("/"), len(item.path), item.path)
 
 
 def arrange(items, sort="taken", newest=True, scale="month"):
