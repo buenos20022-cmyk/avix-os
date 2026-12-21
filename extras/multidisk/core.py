@@ -37,13 +37,16 @@ class Provider:
     backend: str   # тип в rclone
     config: Path
     remote: str
+    auth_url: str  # страница входа с выбором аккаунта: иначе браузер молча входит в тот же самый
 
 
 PROVIDERS = {p.key: p for p in (
-    Provider("yandex", "Яндекс Диск", "на Яндекс Диске", "Яндекс", "yandex", RCLONE_CONFIG, RCLONE_REMOTE),
-    Provider("google", "Google Диск", "на Google Диске", "Google", "drive", CONFIG_DIR / "rclone-google.conf", "google"),
+    Provider("yandex", "Яндекс Диск", "на Яндекс Диске", "Яндекс", "yandex", RCLONE_CONFIG, RCLONE_REMOTE,
+             "https://oauth.yandex.com/authorize?force_confirm=yes"),
+    Provider("google", "Google Диск", "на Google Диске", "Google", "drive", CONFIG_DIR / "rclone-google.conf", "google",
+             "https://accounts.google.com/o/oauth2/auth?prompt=select_account+consent"),
     Provider("onedrive", "OneDrive", "в OneDrive", "Microsoft", "onedrive", CONFIG_DIR / "rclone-onedrive.conf",
-             "onedrive"),
+             "onedrive", "https://login.microsoftonline.com/common/oauth2/v2.0/authorize?prompt=select_account"),
 )}
 SEND_FOLDER = "/AVIX"  # сюда «Отправить на диск» из проводника копирует файлы
 TIMEOUT = 30
@@ -293,6 +296,29 @@ def forget_google_key():
     GOOGLE_KEY.unlink(missing_ok=True)
 
 
+def twin_of(account: Account, info: dict):
+    """Уже добавленный аккаунт с тем же номером на диске, или None. Имена не сравниваем:
+    у двух разных аккаунтов одного человека они часто одинаковые."""
+    if not info.get("ident"):
+        return None
+    for other in accounts(account.provider.key):
+        if other.id != account.id:
+            try:
+                if make_client(other).who().get("ident") == info["ident"]:
+                    return other
+            except (requests.RequestException, RuntimeError, ValueError, OSError):
+                pass  # тот аккаунт сейчас недоступен: лучше оставить оба, чем потерять новый
+    return None
+
+
+def label_for(account: Account, info: dict) -> str:
+    """Имя для меню. Если такое имя уже есть у другого аккаунта, добавляет почту или логин."""
+    name, login = info["name"], info.get("login")
+    others = [a.label for a in accounts(account.provider.key) if a.id != account.id]
+    same = any(o == name or o.startswith(name + " (") for o in others)
+    return f"{name} ({login})" if same and login and login != name else name
+
+
 class RcloneLogin:
     """Один вход: rclone открывает страницу Яндекса, Google или Microsoft и ждёт разрешения."""
 
@@ -314,7 +340,7 @@ class RcloneLogin:
             try:
                 # stdout не читаем: rclone печатает туда готовые настройки с токеном.
                 command = ["rclone", "--config", str(self.config), "config", "create", self.provider.remote,
-                           self.provider.backend]
+                           self.provider.backend, "auth_url", self.provider.auth_url]
                 key = google_key() if self.provider.key == "google" else None
                 if key:  # вход через своё приложение Google: общий лимит rclone не мешает
                     command += ["client_id", key[0], "client_secret", key[1], "scope", "drive"]
@@ -423,6 +449,18 @@ class YandexDiskClient:
                 text = None
             raise RuntimeError(text or f"Яндекс ответил ошибкой {r.status_code}")
 
+    @staticmethod
+    def _user(data: dict) -> dict:
+        user = data.get("user") or {}
+        return {"name": user.get("display_name") or user.get("login") or "Аккаунт",
+                "login": user.get("login"), "ident": user.get("uid") or user.get("login")}
+
+    def who(self) -> dict:
+        """Чей это Диск: имя, логин и постоянный номер."""
+        r = self.session.get(API_BASE, timeout=TIMEOUT)
+        self._raise(r)
+        return self._user(r.json())
+
     def info(self) -> dict:
         """Проверяет доступ к Диску: имя аккаунта и место на Диске."""
         r = self.session.get(API_BASE, timeout=TIMEOUT)
@@ -433,9 +471,7 @@ class YandexDiskClient:
             return {"name": "Аккаунт"}
         self._raise(r)
         data = r.json()
-        user = data.get("user") or {}
-        return {"name": user.get("display_name") or user.get("login") or "Аккаунт",
-                "used": data.get("used_space"), "total": data.get("total_space"),
+        return {**self._user(data), "used": data.get("used_space"), "total": data.get("total_space"),
                 "trash": data.get("trash_size")}
 
     def list_remote(self, remote_path: str, missing_ok: bool = False):
@@ -689,20 +725,23 @@ class RcloneClient:
 
     # --- то же, что у YandexDiskClient ---
 
+    def who(self) -> dict:
+        if self.provider.key == "google":
+            r = self._get(f"{GOOGLE_API}/about", params={"fields": "user(displayName,emailAddress,permissionId)"})
+            user = r.json().get("user") or {}
+            login, ident = user.get("emailAddress"), user.get("permissionId") or user.get("emailAddress")
+        else:
+            user = (self._get(GRAPH_API, params={"$select": "owner"}).json().get("owner") or {}).get("user") or {}
+            login, ident = user.get("email"), user.get("id")
+        return {"name": user.get("displayName") or login or self.provider.name, "login": login, "ident": ident}
+
     def info(self) -> dict:
         about = json.loads(self._run("about", "--json", f"{self.provider.remote}:", timeout=120) or "{}")
-        name = self.provider.name
         try:
-            if self.provider.key == "google":
-                r = self._get(f"{GOOGLE_API}/about", params={"fields": "user(displayName,emailAddress)"})
-                user = r.json().get("user") or {}
-                name = user.get("displayName") or user.get("emailAddress") or name
-            else:
-                owner = (self._get(GRAPH_API, params={"$select": "owner"}).json().get("owner") or {}).get("user") or {}
-                name = owner.get("displayName") or name
+            user = self.who()
         except (requests.RequestException, RuntimeError, ValueError):
-            pass
-        return {"name": name, "used": about.get("used"), "total": about.get("total"),
+            user = {"name": self.provider.name}
+        return {**user, "used": about.get("used"), "total": about.get("total"),
                 "trash": about.get("trashed")}
 
     def list_remote(self, remote_path: str, missing_ok: bool = False):

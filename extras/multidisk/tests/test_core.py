@@ -45,6 +45,60 @@ class Accounts(unittest.TestCase):
             self.assertIsNone(core.account_by_id(bad))
 
 
+class SecondAccount(unittest.TestCase):
+    """Второй аккаунт с тем же именем — другой аккаунт; тот же номер — повтор."""
+
+    def setUp(self):
+        for f in core.CONFIG_DIR.glob("*"):
+            f.unlink()
+        self.first, self.second = sign_in("google"), sign_in("google", 1)
+        self.first.remember_name("Анна")
+        people = {"google:0": {"name": "Анна", "login": "a@example.com", "ident": "1"}}
+        self.offline = False
+
+        class Client:
+            def __init__(me, account):
+                me.account = account
+
+            def who(me):
+                if self.offline:
+                    raise RuntimeError("нет связи")
+                return people[me.account.id]
+        real, core.make_client = core.make_client, Client
+        self.addCleanup(setattr, core, "make_client", real)
+
+    def test_same_name_is_another_account(self):
+        info = {"name": "Анна", "login": "b@example.com", "ident": "2"}
+        self.assertIsNone(core.twin_of(self.second, info))
+        self.assertEqual(core.label_for(self.second, info), "Анна (b@example.com)")
+
+    def test_same_ident_is_repeat(self):
+        info = {"name": "Анна", "login": "a@example.com", "ident": "1"}
+        self.assertEqual(core.twin_of(self.second, info).id, "google:0")
+
+    def test_no_answer_keeps_new_account(self):
+        self.offline = True
+        self.assertIsNone(core.twin_of(self.second, {"name": "Анна", "ident": "1"}))
+
+    def test_single_account_has_plain_name(self):
+        self.second.forget()
+        self.assertEqual(core.label_for(self.first, {"name": "Анна", "login": "a@example.com"}), "Анна")
+
+    def test_login_page_lets_choose_account(self):
+        fake = Path(HOME.name, "bin")
+        fake.mkdir(exist_ok=True)
+        Path(fake, "rclone").write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$HOME/args"\n')
+        Path(fake, "rclone").chmod(0o755)
+        old = os.environ["PATH"]
+        os.environ["PATH"] = f"{fake}:{old}"
+        self.addCleanup(os.environ.__setitem__, "PATH", old)
+        for key, need in (("yandex", "force_confirm=yes"), ("google", "prompt=select_account"),
+                          ("onedrive", "prompt=select_account")):
+            core.RcloneLogin(key).run(lambda url: None)
+            args = Path(HOME.name, "args").read_text().splitlines()
+            self.assertIn(need, args[args.index("auth_url") + 1])
+
+
 class Menu(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

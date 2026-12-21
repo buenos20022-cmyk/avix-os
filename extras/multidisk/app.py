@@ -512,6 +512,7 @@ class App(Gtk.Window):
         self.index = None        # все файлы Диска для поиска, читаются при первом поиске
         self.index_load = None   # метка идущего чтения
         self.login = None
+        self.fresh = None  # только что добавленный аккаунт: проверить, не добавлен ли он уже
         self.login_url = None
         self.job = None
         self.note = ""
@@ -991,8 +992,9 @@ class App(Gtk.Window):
     def _login_opened(self, login, url):
         if self._login_active(login):
             self.login_url = url
-            self._say("Войдите в аккаунт в браузере и разрешите доступ программе rclone.\n"
-                      "Дальше программа всё сделает сама.", "Открыть страницу ещё раз",
+            self._say(("Выберите в браузере другой аккаунт, не тот, что уже добавлен. Если его нет в списке, "
+                       "войдите в него там же.\n" if self.adding else "Войдите в аккаунт в браузере.\n") +
+                      "Потом разрешите доступ, дальше программа всё сделает сама.", "Открыть страницу ещё раз",
                       lambda: webbrowser.open(url), cancel=True)
         return False
 
@@ -1001,6 +1003,7 @@ class App(Gtk.Window):
             return
         if self.account.adopt(login.config):
             self.login = None
+            self.fresh = self.account if self.adding else None
             self.adding = None
             self._use_account(self.account)
             self._send_menu()
@@ -1040,26 +1043,34 @@ class App(Gtk.Window):
             part.set_sensitive(on)
 
     def _load_info(self):
-        session = self.session
+        session, account = self.session, self.account
 
-        def done(info):
+        def load():
+            info = self.client().info()
+            return info, core.twin_of(account, info) if account is self.fresh else None
+
+        def done(result):
+            info, twin = result
             if session != self.session:
                 return
-            self.account_button.set_label(info["name"])
-            account = self.account
-            if info.get("name") and info["name"] != self.provider.name:
-                twin = next((a for a in core.accounts(account.provider.key)
-                             if a.id != account.id and a.label == info["name"]), None)
-                if twin:  # тот же аккаунт вошёл второй раз — оставляем прежний
-                    account.forget()
-                    self._use_account(twin)
-                    self._send_menu()
-                    self._show_provider()
-                    self.status.set_text(f"Аккаунт «{info['name']}» уже был добавлен — открыт он")
-                    return
-                if account.label != info["name"]:
-                    account.remember_name(info["name"])
-                    self._send_menu()
+            self.fresh = None
+            if twin:  # тот же аккаунт вошёл второй раз — оставляем прежний
+                account.forget()
+                self._use_account(twin)
+                self._send_menu()
+                self._show_provider()
+                self._tell("Этот аккаунт уже добавлен",
+                           f"В браузере выбран тот же аккаунт: {info.get('login') or info['name']}. Открыт он.\n\n"
+                           "Чтобы добавить другой, снова нажмите «Добавить аккаунт…» и выберите в браузере "
+                           "другой аккаунт или войдите в него.")
+                return
+            label = core.label_for(account, info)
+            short = label if len(label) <= 24 else label[:23] + "…"  # длинная почта не должна растягивать окно
+            self.account_button.set_label(f"Аккаунт: {short}")
+            self.account_button.set_tooltip_text(f"{label}\nАккаунты этого диска, добавить ещё один, выйти")
+            if label != self.provider.name and account.label != label:
+                account.remember_name(label)
+                self._send_menu()
             used, total = info.get("used"), info.get("total")
             if used is None or not total:
                 self.space_label.set_text("")
@@ -1070,7 +1081,7 @@ class App(Gtk.Window):
                 text += f"\nВ Корзине {core.format_size(info['trash'])}"
             self.space_label.set_text(text)
 
-        run_async(lambda: self.client().info(), done, lambda error: None)  # ту же ошибку покажет открытие папки
+        run_async(load, done, lambda error: None)  # ту же ошибку покажет открытие папки
 
     def _signed_out(self, reason=""):
         self.session += 1
@@ -1093,6 +1104,12 @@ class App(Gtk.Window):
             self.key_button.set_label("Свой ключ Google: задан — изменить…" if core.google_key()
                                       else "Свой ключ Google…")
             self.key_button.show()
+
+    def _tell(self, title, text):
+        dialog = Gtk.MessageDialog(transient_for=self, modal=True, buttons=Gtk.ButtonsType.OK, text=title,
+                                   secondary_text=text)
+        dialog.connect("response", lambda d, _: d.destroy())
+        dialog.show()
 
     def google_key_dialog(self):
         key = core.google_key()

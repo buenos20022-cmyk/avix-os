@@ -7,7 +7,7 @@ import tarfile
 from pathlib import Path
 
 PACKAGE = "multidisk"
-VERSION = "1.9.1"
+VERSION = "1.9.2"
 OLD = "yandex-disk-downloader"  # прежнее имя: новый пакет его заменяет
 ARCH = "all"
 MAINTAINER = "Codex Mint"
