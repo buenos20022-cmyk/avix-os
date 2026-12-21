@@ -570,6 +570,54 @@ def place_copy(temp, source, ext):
         return target
 
 
+def copy_files(paths, folder, progress=lambda done, total: None, stop=lambda: False):
+    """Копирует файлы в папку. Исходные не меняются, одноимённые не затираются: копия получит имя «имя (1)».
+    Возвращает (готовые копии, [(файл, ошибка), …])."""
+    copies, problems = [], []
+    for n, source in enumerate(paths):
+        if stop():
+            break
+        progress(n, len(paths))
+        temp = temp_beside(os.path.join(folder, "x"), "part")  # недописанный файл скрыт и в галерею не попадёт
+        try:
+            with open(source, "rb") as src, open(temp, "xb") as dst:
+                for block in iter(lambda: src.read(1 << 20), b""):
+                    if stop():
+                        break
+                    dst.write(block)
+            if stop():
+                break
+            try:
+                shutil.copystat(source, temp)
+            except OSError:
+                pass  # флешка или сетевой диск: дату и права сохраняют не все
+            copies.append(place_as(temp, folder, os.path.basename(source)))
+        except OSError as e:
+            problems.append((source, e.strerror or str(e)))
+        finally:
+            remove(temp)
+    return copies, problems
+
+
+def place_as(temp, folder, name):
+    """Ставит готовый файл в папку под этим именем или ближайшим свободным."""
+    base, ext = os.path.splitext(name)
+    n = 0
+    while True:
+        target = os.path.join(folder, f"{base} ({n}){ext}" if n else name)
+        try:
+            os.close(os.open(target, os.O_CREAT | os.O_EXCL, 0o600))
+        except FileExistsError:
+            n += 1
+            continue
+        try:
+            os.replace(temp, target)
+        except OSError:
+            remove(target)
+            raise
+        return target
+
+
 def can_replace(path):
     ext = ext_of(path)
     if ext in VIDEO_WRITE:
@@ -810,6 +858,11 @@ def size_text(n):
         if n < 1024 or unit == "ГБ":
             return f"{n:.0f} {unit}" if unit == "Б" or n >= 100 else f"{n:.1f} {unit}".replace(".", ",")
         n /= 1024
+
+
+def files_text(n):
+    one, few = n % 10 == 1 and n % 100 != 11, n % 10 in (2, 3, 4) and n % 100 not in (12, 13, 14)
+    return f"{n} " + ("файл" if one else "файла" if few else "файлов")
 
 
 def time_text(seconds):

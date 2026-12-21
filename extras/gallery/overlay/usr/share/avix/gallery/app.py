@@ -924,6 +924,7 @@ class Window(Gtk.ApplicationWindow):
         self.grid.connect("open-item", lambda g, i: self.open(i))
         self.grid.connect("selection", lambda g: self._selection())
         self.grid.connect("menu", self._menu)
+        self.grid.connect("dropped", self._dropped)
         self.viewer, self.editor = Viewer(self), Editor(self)
         self.grid.thumbs.hold = lambda: self.scanning or bool(self.viewer.clip or self.editor.clip)
         self.stack = Gtk.Stack()
@@ -1016,7 +1017,9 @@ class Window(Gtk.ApplicationWindow):
         middle.pack_start(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL), False, False, 0)
         middle.pack_start(self.grid, True, True, 0)
         self.status = Gtk.Label(xalign=0, margin=6, ellipsize=Pango.EllipsizeMode.END)
-        self.picked = bar(button("emblem-favorite-symbolic", None, lambda: self._fav_chosen(), "В избранное"),
+        self.picked = bar(button("edit-copy-symbolic", "Выбрать папку и положить туда копии. Исходные файлы останутся на месте",
+                                 lambda: self.copy_to(self.grid.chosen()), "Скопировать…"),
+                          button("emblem-favorite-symbolic", None, lambda: self._fav_chosen(), "В избранное"),
                           button("user-trash-symbolic", None, lambda: self.trash(self.grid.chosen()), "В корзину"),
                           button(text="Снять выделение", handler=lambda: self.grid.select([])))
         self.content_text = Gtk.Label(ellipsize=Pango.EllipsizeMode.END, max_width_chars=70)
@@ -1025,6 +1028,15 @@ class Window(Gtk.ApplicationWindow):
         self.content_bar.show_all()
         self.content_bar.set_no_show_all(True)
         self.content_bar.hide()
+        self.note = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.MIDDLE)
+        self.note_button = button(text="Открыть папку", handler=lambda: self.note_action())
+        self.note_bar = bar(self.note_button, button("window-close-symbolic", "Скрыть", self._hide_note))
+        self.note_bar.pack_start(self.note, True, True, 4)
+        self.note_bar.reorder_child(self.note, 0)
+        self.note_bar.show_all()
+        self.note_bar.set_no_show_all(True)
+        self.note_bar.hide()
+        self.note_timer, self.copying = None, None
         bottom = Gtk.Box()
         bottom.pack_start(self.status, True, True, 4)
         self.merge_button = button("edit-copy-symbolic", "В каждой группе останется один файл, остальные — в корзину",
@@ -1035,7 +1047,8 @@ class Window(Gtk.ApplicationWindow):
         bottom.pack_end(self.content_bar, False, False, 0)
         bottom.pack_end(self.picked, False, False, 0)
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        for w, grow in ((tools, False), (Gtk.Separator(), False), (middle, True), (Gtk.Separator(), False), (bottom, False)):
+        for w, grow in ((tools, False), (Gtk.Separator(), False), (middle, True), (Gtk.Separator(), False),
+                        (self.note_bar, False), (bottom, False)):
             page.pack_start(w, grow, grow, 0)
         self._order_icon()
         return page
@@ -1444,7 +1457,8 @@ class Window(Gtk.ApplicationWindow):
         if one and self.view == "dups":
             entries.append(("Оставить только этот", lambda: self.keep_only(one)))
         on = not all(i.fav for i in items)
-        entries += [("В избранное" if on else "Убрать из избранного", lambda: self.set_fav(items, on)),
+        entries += [("Скопировать в папку…", lambda: self.copy_to(items)),
+                    ("В избранное" if on else "Убрать из избранного", lambda: self.set_fav(items, on)),
                     ("В корзину", lambda: self.trash(items))]
         self.menu = Gtk.Menu()
         for text, handler in entries:
@@ -1517,6 +1531,83 @@ class Window(Gtk.ApplicationWindow):
     def _fav_chosen(self):
         items = self.grid.chosen()
         self.set_fav(items, not all(i.fav for i in items))
+
+    # ---------- Копирование в папку ----------
+
+    def _tell(self, text, label=None, action=None, seconds=0):
+        """Полоса над нижней панелью: что произошло с файлами."""
+        self._hide_note()
+        self.note.set_text(text)
+        self.note.set_tooltip_text(text)
+        self.note_action = action
+        self.note_button.get_child().get_children()[0].set_text(label or "")
+        self.note_button.set_visible(bool(label))
+        self.note_bar.show()
+        if seconds:
+            self.note_timer = GLib.timeout_add_seconds(seconds, self._hide_note)
+
+    def _hide_note(self):
+        if self.note_timer:
+            GLib.source_remove(self.note_timer)
+            self.note_timer = None
+        self.note_bar.hide()
+        return False
+
+    def _dropped(self, grid, count):
+        if not self.copying:
+            self._tell(f"Перетащено копией: {core.files_text(count)}. Исходные остались на месте.", seconds=15)
+
+    def copy_to(self, items):
+        if not items:
+            return
+        if self.copying:
+            self.error("Копирование ещё идёт", "Дождитесь его конца или остановите внизу окна.")
+            return
+        d = Gtk.FileChooserDialog(title=f"Куда скопировать {core.files_text(len(items))}?", transient_for=self,
+                                  modal=True, action=Gtk.FileChooserAction.SELECT_FOLDER)
+        d.add_button("Отмена", Gtk.ResponseType.CANCEL)
+        d.add_button("Скопировать сюда", Gtk.ResponseType.OK)
+        d.set_default_response(Gtk.ResponseType.OK)
+        last = self.lib.setting("copy_to")
+        d.set_current_folder(last if last and os.path.isdir(last) else self.lib.home)
+        folder = d.get_filename() if d.run() == Gtk.ResponseType.OK else None
+        d.destroy()
+        if folder:
+            self.copy_files(items, folder)
+
+    def copy_files(self, items, folder):
+        self.lib.set_setting("copy_to", folder)
+        self.copying = stop = threading.Event()
+        name = os.path.basename(folder) or folder
+        self._tell(f"Копирую в «{name}»: {core.files_text(len(items))}", "Остановить", stop.set)
+
+        def progress(done, total):
+            text = f"Копирую в «{name}»: {done + 1} из {total}"
+            GLib.idle_add(lambda: self.copying is stop and self.note.set_text(text) and False)
+
+        def done(result):
+            copies, problems = result
+            self.copying = None
+            show = lambda: Gio.AppInfo.launch_default_for_uri(GLib.filename_to_uri(folder), None)
+            if copies:
+                part = f" из {len(items)}" if len(copies) < len(items) else ""
+                count = f"{len(copies)}{part}" if part else core.files_text(len(copies))
+                self._tell(f"Скопировано в «{name}»: {count}. Исходные остались на месте.", "Открыть папку", show, 30)
+            else:
+                self._tell("Ничего не скопировано. Исходные остались на месте.", seconds=15)
+            if problems:
+                path, why = problems[0]
+                more = f"\nИ ещё: {len(problems) - 1}" if len(problems) > 1 else ""
+                self.error("Не всё удалось скопировать", f"{os.path.basename(path)}: {why}{more}")
+            if copies and any(core.inside(folder, f) for f in self.lib.folders()):
+                self.rescan()
+
+        def failed(e):
+            self.copying = None
+            self._hide_note()
+            self.error("Не удалось скопировать", e)
+        paths = [i.path for i in items]
+        run_async(lambda: core.copy_files(paths, folder, progress, lambda: stop.is_set() or self.stop), done, failed)
 
     def trash(self, items):
         if not items:
@@ -1726,6 +1817,11 @@ class Window(Gtk.ApplicationWindow):
             if not self.ask("Прервать сохранение?", "Файл ещё сохраняется. Исходный останется как был.", "Прервать"):
                 return True
             self.editor.cancel_event.set()
+        if self.copying:
+            if not self.ask("Прервать копирование?", "Готовые копии останутся в папке, исходные файлы не изменятся.", "Прервать"):
+                return True
+            if self.copying:  # пока спрашивали, могло закончиться
+                self.copying.set()
         self.stop = True
         for watch in self.watches.values():
             watch.cancel()
