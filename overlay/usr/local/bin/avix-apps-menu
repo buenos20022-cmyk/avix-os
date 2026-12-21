@@ -170,6 +170,10 @@ class Clicks:
                 self.done(p.root_x, p.root_y)
         return True
 
+    def held(self):
+        """Кнопка мыши ещё нажата? Док захватывает мышь, и событие «отпустили» до нас не доходит — смотрим состояние."""
+        return bool(self.root.query_pointer().mask & 0x700)
+
 
 class Menu(Gtk.ApplicationWindow):
     def __init__(self, app):
@@ -181,8 +185,10 @@ class Menu(Gtk.ApplicationWindow):
         self.set_default_size(WIDTH, HEIGHT)
         self.set_size_request(WIDTH, HEIGHT)
         self.state = read(STATE, {})
+        self.dock_top = None         # верх дока, точки экрана
         self.shown, self.query, self.rows, self.drag, self.menu = FAV, "", [], None, None
-        self.closed = 0.0
+        self.closed, self.wait = 0.0, 0.35
+        self.on_dock = None          # меню открыто, нажали на док: ждём, не кнопка ли это меню
         self.clicks = Clicks(self.outside)
         self.build()
         self.load()
@@ -477,6 +483,7 @@ class Menu(Gtk.ApplicationWindow):
     # ---------- показать и спрятать
     def open_menu(self):
         p = read(PLACE, {})
+        self.dock_top = dock()[1]
         try:
             self.at = self.fit(int(p["x"]), int(p["y"]))
         except (KeyError, TypeError, ValueError):
@@ -490,8 +497,10 @@ class Menu(Gtk.ApplicationWindow):
         self.entry.grab_focus()
         self.clicks.on = True
 
-    def close_menu(self):
-        self.drag, self.clicks.on = None, False
+    def close_menu(self, wait=0.35):
+        if self.on_dock:
+            GLib.source_remove(self.on_dock)
+        self.drag, self.clicks.on, self.on_dock, self.wait = None, False, None, wait
         self.closed = time.monotonic()
         self.hide()
 
@@ -503,15 +512,33 @@ class Menu(Gtk.ApplicationWindow):
 
     def outside(self, x, y):
         k = self.get_scale_factor()
-        x, y = x // k - self.at[0], y // k - self.at[1]
-        if self.get_visible() and not (0 <= x < WIDTH and 0 <= y < HEIGHT) and not self.drag \
+        inside = 0 <= x // k - self.at[0] < WIDTH and 0 <= y // k - self.at[1] < HEIGHT      # меню можно перенести и на док
+        if self.dock_top and y >= self.dock_top and not inside:
+            # Нажали на док. Если это кнопка меню, док вызовет нас ещё раз, и меню закроет toggle(). Закрыть его сразу
+            # нельзя: вызов приходит, когда кнопку мыши отпустят, и меню открывалось бы снова. Другой значок или долгое
+            # нажатие (его док за щелчок не считает) — закрываем сами через 0,6 с после отпускания.
+            if self.on_dock:
+                GLib.source_remove(self.on_dock)
+            self.dock_ticks = 0
+            self.on_dock = GLib.timeout_add(100, self.dock_wait)
+            return
+        if self.get_visible() and not inside and not self.drag \
                 and not (self.menu and self.menu.get_visible()):
             self.close_menu()
+
+    def dock_wait(self):
+        self.dock_ticks = 0 if self.clicks.held() else self.dock_ticks + 1
+        if self.dock_ticks < 6:
+            return True
+        self.on_dock = None
+        if self.get_visible():
+            self.close_menu(1.0)      # вызов от кнопки мог задержаться: на нагруженной машине он идёт дольше
+        return False
 
     def toggle(self):
         if self.get_visible():
             self.close_menu()
-        elif time.monotonic() - self.closed > 0.35:       # щелчок по кнопке сам только что закрыл меню
+        elif time.monotonic() - self.closed > self.wait:       # щелчок по кнопке сам только что закрыл меню
             self.open_menu()
 
 

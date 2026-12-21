@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""AVIX: окна не бывают больше экрана.
+"""AVIX: окна не бывают больше экрана и открываются в том размере, в каком их оставили.
 
 Программы запоминают размер окна. После смены разрешения (например, при подключении
 удалённо с ноутбука с меньшим экраном) окно открывается выше экрана, и его кнопки
@@ -8,22 +8,29 @@
 ставя их по центру. Окна, которые помещаются, но после смены разрешения оказались за краем
 (заголовок под панелью, кнопку «Закрыть» не достать), сдвигает обратно в рабочую область.
 Развёрнутые и полноэкранные окна не трогает.
+
+Размер окна помнит не каждая программа (kitty, «Мультидиск», Ristretto, калькулятор — нет), поэтому его помнит эта служба
+(просьба владельца, 21.12.2026). Запоминается размер, который выбрал человек, отдельно для каждой программы и вида окна;
+развёрнутое окно в следующий раз откроется развёрнутым. Диалоги и окна постоянного размера не запоминаются, браузеры помнят
+свои окна сами. Уменьшение под маленький экран прежний размер не портит. Файл: ~/.config/avix/window-sizes.json.
 Нужен только python3-xlib; в простое процесс спит в ожидании событий X.
 """
+import json
+import os
 import select
 import sys
 import time
 
-from Xlib import X, Xatom, display, error
+from Xlib import X, Xatom, Xutil, display, error
 from Xlib.protocol import event
 
 d = display.Display()
 root = d.screen().root
 A = {n: d.intern_atom(n) for n in (
     "_NET_CLIENT_LIST", "_NET_WORKAREA", "_NET_CURRENT_DESKTOP", "_NET_FRAME_EXTENTS",
-    "_NET_WM_STATE", "_NET_WM_STATE_MAXIMIZED_VERT", "_NET_WM_STATE_FULLSCREEN",
+    "_NET_WM_STATE", "_NET_WM_STATE_MAXIMIZED_VERT", "_NET_WM_STATE_MAXIMIZED_HORZ", "_NET_WM_STATE_FULLSCREEN",
     "_NET_WM_WINDOW_TYPE", "_NET_WM_WINDOW_TYPE_NORMAL", "_NET_WM_WINDOW_TYPE_DIALOG",
-    "_NET_MOVERESIZE_WINDOW", "_GTK_FRAME_EXTENTS")}
+    "_NET_MOVERESIZE_WINDOW", "_GTK_FRAME_EXTENTS", "WM_WINDOW_ROLE")}
 MARGIN = 8
 
 
@@ -89,13 +96,167 @@ def fit(wid):
         x = wx + (ww - nvw - left - right) // 2
         y = wy + (wh - nvh - top - bottom) // 2
         nw, nh = nvw + gl + gr, nvh + gt + gb
+    if wid in seen:
+        seen[wid].quiet = time.monotonic() + 1.0          # размер меняем мы, а не человек: не запоминать
+    place(win, x - gl, y - gt, nw, nh)
+
+
+def ask(win, kind, data):
+    """Просьба оконному менеджеру."""
+    root.send_event(event.ClientMessage(window=win, client_type=A[kind], data=(32, data)),
+                    event_mask=X.SubstructureRedirectMask | X.SubstructureNotifyMask)
+    d.flush()
+
+
+def place(win, x, y, w, h):
     # _NET_MOVERESIZE_WINDOW: гравитация NorthWest, заданы x, y, ширина, высота; источник — «пейджер».
     # Координаты — угол рамки, а у окна с тенью — угол самого окна вместе с тенью.
-    flags = 1 | (0xF << 8) | (2 << 12)
-    ev = event.ClientMessage(window=win, client_type=A["_NET_MOVERESIZE_WINDOW"],
-                             data=(32, [flags, x - gl, y - gt, nw, nh]))
-    root.send_event(ev, event_mask=X.SubstructureRedirectMask | X.SubstructureNotifyMask)
-    d.flush()
+    ask(win, "_NET_MOVERESIZE_WINDOW", [1 | (0xF << 8) | (2 << 12), x, y, w, h])
+
+
+# ---------------------------------------------------------------- память размеров
+SIZES = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "avix", "window-sizes.json")
+OWN = ("google-chrome", "chromium", "crx_", "avix-apps-menu", "avix-widgets", "xfdesktop", "xfce4-panel", "plank", "wrapper-")
+SETTLE = 1.2          # секунд после появления окно ещё может менять размер само
+KEEP = 300            # столько видов окон помним
+seen = {}             # окно -> Win
+
+
+def load():
+    try:
+        with open(SIZES, encoding="utf-8") as f:
+            got = json.load(f)
+        return {k: v for k, v in got.items() if isinstance(v, dict) and all(type(v.get(i)) is int and 50 <= v[i] <= 20000 for i in "wh")}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def save():
+    try:
+        os.makedirs(os.path.dirname(SIZES), exist_ok=True)
+        with open(SIZES + ".new", "w", encoding="utf-8") as f:
+            json.dump(dict(list(sizes.items())[-KEEP:]), f, ensure_ascii=False, indent=1)
+        os.replace(SIZES + ".new", SIZES)
+    except OSError as e:
+        print("avix-fit-windows:", e, file=sys.stderr)
+
+
+sizes = load()
+
+
+def kind_of(win):
+    """Под каким именем помнить окно; None — не помнить."""
+    try:
+        types = prop(win, "_NET_WM_WINDOW_TYPE", Xatom.ATOM)
+        if types and A["_NET_WM_WINDOW_TYPE_NORMAL"] not in types or win.get_wm_transient_for():
+            return None
+        cls = win.get_wm_class()
+        if not cls or cls[1].lower().startswith(OWN):
+            return None
+        hints = win.get_wm_normal_hints()
+        if hints and hints.flags & Xutil.PMinSize and hints.flags & Xutil.PMaxSize \
+                and (hints.min_width, hints.min_height) == (hints.max_width, hints.max_height):
+            return None                       # размер постоянный
+        role = win.get_full_property(A["WM_WINDOW_ROLE"], X.AnyPropertyType)
+        role = role.value if role else ""
+        role = role.decode("utf-8", "replace") if isinstance(role, bytes) else str(role)
+    except (error.XError, AttributeError, TypeError, ValueError):
+        return None
+    if any(c.isdigit() for c in role):        # у многих программ роль каждый раз новая
+        role = ""
+    return "/".join((cls[1], cls[0], role))
+
+
+def is_big(win):
+    """(развёрнуто, во весь экран)"""
+    state = prop(win, "_NET_WM_STATE", Xatom.ATOM)
+    return (A["_NET_WM_STATE_MAXIMIZED_VERT"] in state and A["_NET_WM_STATE_MAXIMIZED_HORZ"] in state,
+            A["_NET_WM_STATE_FULLSCREEN"] in state)
+
+
+class Win:
+    def __init__(self, wid):
+        self.win = d.create_resource_object("window", wid)
+        self.key = kind_of(self.win)
+        self.quiet = time.monotonic() + SETTLE
+        self.size, self.big, self.due, self.known = None, False, None, False
+        if self.key:
+            self.win.change_attributes(event_mask=X.StructureNotifyMask)
+
+    def restore(self):
+        """Сразу после появления: вернуть размер, который человек выбрал в прошлый раз."""
+        was = sizes.get(self.key)
+        if not was:
+            return
+        try:
+            big, full = is_big(self.win)
+            if big or full:
+                return
+            g, pos = self.win.get_geometry(), root.translate_coords(self.win, 0, 0)
+            left, right, top, bottom = (prop(self.win, "_NET_FRAME_EXTENTS") + [0, 0, 0, 0])[:4]
+            gl, gr, gt, gb = (prop(self.win, "_GTK_FRAME_EXTENTS") + [0, 0, 0, 0])[:4]
+        except error.XError:
+            return
+        wx, wy, ww, wh = workarea()
+        w = min(was["w"], ww - left - right - 2 * MARGIN + gl + gr)
+        h = min(was["h"], wh - top - bottom - 2 * MARGIN + gt + gb)
+        if (w, h) != (g.width, g.height):
+            # середина окна остаётся на месте, но окно не выходит за рабочую область
+            x = pos.x + gl - left + (g.width - w) // 2
+            y = pos.y + gt - top + (g.height - h) // 2
+            x = max(wx, min(x, wx + ww - (w - gl - gr + left + right)))
+            y = max(wy, min(y, wy + wh - (h - gt - gb + top + bottom)))
+            place(self.win, x - gl, y - gt, w, h)
+        if was.get("max"):
+            ask(self.win, "_NET_WM_STATE", [1, A["_NET_WM_STATE_MAXIMIZED_VERT"], A["_NET_WM_STATE_MAXIMIZED_HORZ"], 2, 0])
+        self.big = bool(was.get("max"))
+
+    def learn(self, last=None):
+        """Размер успокоился. last — размер из события, если окно уже закрыто."""
+        self.due = None
+        big = full = False
+        if last is None:
+            try:
+                big, full = is_big(self.win)
+                g = self.win.get_geometry()
+            except error.XError:
+                return
+            size = (g.width, g.height)
+        else:
+            size = last
+        if full:
+            return
+        if not self.known or time.monotonic() < self.quiet:          # начальный размер или меняли мы сами
+            self.known, self.big = True, big
+            if not big:
+                self.size = size
+            return
+        if big == self.big and (big or size == self.size):
+            return
+        old = sizes.get(self.key)
+        if big and not (self.size or old):
+            self.big = big
+            return                                                   # обычный размер этого окна ещё неизвестен
+        w, h = size if not big else self.size or (old["w"], old["h"])
+        sizes.pop(self.key, None)                                    # свежее — в конец списка
+        sizes[self.key] = {"w": w, "h": h, **({"max": True} if big else {})}
+        self.big = big
+        if not big:
+            self.size = size
+        save()
+
+
+def appear(wid):
+    w = seen[wid] = Win(wid)
+    if w.key:
+        w.restore()
+        w.due = time.monotonic() + SETTLE - 0.1          # к этому времени размер установился: это начальный
+
+
+def vanish(wid):
+    w = seen.pop(wid, None)
+    if w and w.key and w.due and w.size and not w.big and getattr(w, "last", None):
+        w.learn(w.last)                                  # растянули и сразу закрыли
 
 
 def fit_all():
@@ -103,37 +264,63 @@ def fit_all():
         fit(wid)
 
 
+def hush():
+    """Сменился экран: размеры окон меняет не человек."""
+    for w in seen.values():
+        w.quiet = time.monotonic() + 2.0
+
+
 def main():
     root.change_attributes(event_mask=X.PropertyChangeMask | X.StructureNotifyMask)
+    d.set_error_handler(lambda *_a: None)       # окно закрылось раньше, чем дошла просьба
     known = set(clients())
+    for wid in known:
+        w = seen[wid] = Win(wid)                # уже открытые окна не трогаем, только запоминаем
+        w.due = time.monotonic() if w.key else None
     fit_all()
     pending, due = set(), 0.0
     while True:
         # окно сообщает размер не сразу после появления: проверяем с небольшой задержкой
-        timeout = max(0.0, due - time.monotonic()) if pending else None
+        now = time.monotonic()
+        for w in list(seen.values()):
+            if w.due and w.due <= now:
+                w.learn()
+        times = [w.due for w in seen.values() if w.due] + ([due] if pending else [])
+        timeout = max(0.0, min(times) - now) if times else None
         if timeout is None:
             ev = d.next_event()
         else:
             if d.pending_events() == 0:
                 r, _, _ = select.select([d.fileno()], [], [], timeout)
                 if not r:
-                    for wid in list(pending):
-                        fit(wid)
-                    pending.clear()
+                    if pending and due <= time.monotonic():
+                        for wid in list(pending):
+                            fit(wid)
+                        pending.clear()
                     continue
             ev = d.next_event()
         if ev.type == X.PropertyNotify and ev.atom in (A["_NET_CLIENT_LIST"], A["_NET_WORKAREA"]):
             now = set(clients())
             new = now - known
+            for wid in known - now:
+                vanish(wid)
+            for wid in new:
+                appear(wid)
             known = now
             if ev.atom == A["_NET_WORKAREA"]:
                 new = now          # сменилось разрешение или панели: проверить все окна
+                hush()
             if new:
                 pending |= new
                 due = time.monotonic() + 0.4
         elif ev.type == X.ConfigureNotify and ev.window == root:
             pending |= set(clients())
             due = time.monotonic() + 0.8
+            hush()
+        elif ev.type == X.ConfigureNotify and ev.window.id in seen:
+            w = seen[ev.window.id]
+            if w.key and (ev.width, ev.height) != getattr(w, "last", None):
+                w.last, w.due = (ev.width, ev.height), time.monotonic() + 0.5
 
 
 if __name__ == "__main__":
