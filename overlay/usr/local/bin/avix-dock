@@ -32,6 +32,7 @@ if [ ! -e "$MARK" ]; then
     add video     org.xfce.Parole.desktop org.xfce.parole.desktop parole.desktop
     add gallery   avix-gallery.desktop
     add manager   avix-manager.desktop
+    add multidisk multidisk.desktop
     add widgets   avix-widgets.desktop
     add settings  xfce-settings-manager.desktop org.xfce.settings.manager.desktop
     add terminal  kitty.desktop xfce4-terminal.desktop org.xfce.terminal.desktop
