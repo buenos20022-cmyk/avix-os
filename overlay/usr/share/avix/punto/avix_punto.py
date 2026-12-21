@@ -400,6 +400,7 @@ class Engine(IBus.Engine):
         self.held = ""            # «z » — одиночная буква с пробелом ждёт следующего слова
         self.last = None          # (исходное, исправленное, граница) — для отмены Backspace-ом
         self.back = None          # слово, только что возвращённое Backspace-ом
+        self.wait = None          # возвращаемый текст: ждёт, пока программа сотрёт исправленное
 
     # ---------- предварительный ввод
     def _show(self):
@@ -451,6 +452,8 @@ class Engine(IBus.Engine):
             if self.buf or self.held:
                 self._flush()
             return False
+        if self.wait is not None and self._while_waiting(keyval):
+            return True
         if keyval in MODIFIERS:
             return False                      # Shift перед большой буквой или знаком слова не кончает
         last, self.last = self.last, None
@@ -493,19 +496,51 @@ class Engine(IBus.Engine):
             self.last = (done[0], done[1], ch, done[2])
         return bool(done and done[3])         # знак уже отдан исправленным
 
+    def _before(self, text):
+        """Программа показала, что перед курсором стоит именно этот текст, — тогда она умеет и удалять его сама.
+        Одному обещанию (SURROUNDING_TEXT) верить нельзя: Chromium и окно Claude его дают, но ничего не удаляют,
+        и рядом с исправленным словом появлялось исходное: «Нужно Ye;yj»."""
+        if not self.caps & IBus.Capabilite.SURROUNDING_TEXT:
+            return False
+        got, cursor, anchor = self.get_surrounding_text()
+        return bool(got) and cursor == anchor and got.get_text()[:cursor].endswith(text)
+
     def _undo(self, last):
         orig, fixed, boundary, word = last
-        n = len(fixed) + len(boundary or "")
-        if self.caps & IBus.Capabilite.SURROUNDING_TEXT:
-            self.delete_surrounding_text(-n, n)
-            self.commit_text(IBus.Text.new_from_string(orig + (boundary or "")))
-        else:
-            for _ in range(n):
-                self.forward_key_event(IBus.KEY_BackSpace, 14, 0)
-                self.forward_key_event(IBus.KEY_BackSpace, 14, M.RELEASE_MASK)
-            GLib.timeout_add(80, lambda: (self.commit_text(IBus.Text.new_from_string(orig + (boundary or ""))), False)[1])
+        gone, text = fixed + (boundary or ""), orig + (boundary or "")
         XKB.switch("ru" if any(is_cyr(c) for c in orig) else "en")
         self.back = word.lower()
+        if self._before(gone):
+            self.delete_surrounding_text(-len(gone), len(gone))
+            self.commit_text(IBus.Text.new_from_string(text))
+            return
+        for _ in gone:
+            self.forward_key_event(IBus.KEY_BackSpace, 14, 0)
+            self.forward_key_event(IBus.KEY_BackSpace, 14, M.RELEASE_MASK)
+        self.wait = text
+        GLib.timeout_add(80, self._restore)
+
+    def _restore(self):
+        text, self.wait = self.wait, None
+        if text:
+            self.commit_text(IBus.Text.new_from_string(text))
+        if self.buf:
+            self._show()
+        return False
+
+    def _while_waiting(self, keyval):
+        """Клавиша нажата, пока исправленное ещё стирается: учесть её, не обгоняя возвращаемый текст."""
+        ch = IBus.keyval_to_unicode(keyval)
+        if keyval == IBus.KEY_BackSpace:
+            if self.buf:
+                self.buf = self.buf[:-1]
+            else:
+                self.wait = self.wait[:-1]
+        elif ch and ch.isalpha():
+            self.buf += ch
+        else:
+            return False
+        return True
 
     def _learn(self, word):
         if word not in self.undone:
@@ -519,8 +554,12 @@ class Engine(IBus.Engine):
     def do_set_capabilities(self, caps):
         self.caps = caps
 
+    def do_enable(self):
+        self.get_surrounding_text()    # просим программы сообщать текст у курсора: он нужен для возврата слова
+
     def do_focus_out(self):
         self.buf = self.held = ""      # предварительный ввод программа сама оставит (режим COMMIT)
+        self.wait = None               # окно сменилось: в чужое поле ничего не вставлять
         self.last = self.back = None
 
     def do_reset(self):
