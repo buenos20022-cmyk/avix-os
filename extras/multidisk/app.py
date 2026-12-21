@@ -573,7 +573,7 @@ class App(Gtk.Window):
         self.list_button.connect("toggled", lambda b: self._switch_view())
         bar.pack_start(self.list_button, False, False, 0)
         self.account_button = Gtk.MenuButton(label="Аккаунт", tooltip_text="Аккаунты этого диска")
-        self.account_button.connect("toggled", lambda b: b.get_active() and self._fill_account_menu())
+        self._fill_account_menu()  # сразу: кнопка без меню в GTK серая и не нажимается
         bar.pack_start(self.account_button, False, False, 0)
         self.bar = bar
 
@@ -910,6 +910,7 @@ class App(Gtk.Window):
         core.save_config(self.cfg)
 
     def _fill_account_menu(self):
+        """Обновлять при каждой смене аккаунта, его имени или диска."""
         entries = []
         found = core.accounts(self.cfg.provider)
         for account in found:
@@ -1033,6 +1034,7 @@ class App(Gtk.Window):
         session = self.session
         self._enable(True)
         self.account_button.set_label("Аккаунт")
+        self._fill_account_menu()
         self.tree.reset()
         self._load_info()
         self.history.clear()
@@ -1070,6 +1072,7 @@ class App(Gtk.Window):
             self.account_button.set_tooltip_text(f"{label}\nАккаунты этого диска, добавить ещё один, выйти")
             if label != self.provider.name and account.label != label:
                 account.remember_name(label)
+                self._fill_account_menu()
                 self._send_menu()
             used, total = info.get("used"), info.get("total")
             if used is None or not total:

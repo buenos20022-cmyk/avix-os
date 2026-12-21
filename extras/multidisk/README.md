@@ -33,7 +33,7 @@
 sudo bash extras/multidisk/install.sh
 ```
 Скрипт собирает пакет во временной папке и ставит его. Только собрать: `python3 extras/multidisk/build_deb.py`,
-пакет `multidisk_1.9.2_all.deb` появится рядом. В сборки AVIX и ISO программа не подключена.
+пакет `multidisk_1.9.3_all.deb` появится рядом. В сборки AVIX и ISO программа не подключена.
 
 ## Тесты
 `python3 extras/multidisk/tests/test_core.py`: в интернет не выходят, настройки берут во временной папке.
