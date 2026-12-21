@@ -57,11 +57,13 @@ if [ -e "$HOME/.config/avix/lite-mode" ]; then
     set_dock zoom-enabled false
 fi
 
-# Сторож дока. Следит за двумя вещами, пока открыт сеанс:
+# Сторож дока. Следит за тремя вещами, пока открыт сеанс:
 #  1) Plank работает. Он может завершиться сам (например, при переподключении по RDP) —
 #     тогда док поднимается заново за несколько секунд.
 #  2) Plank стоит у нижнего края. Смену разрешения (новый монитор, VirtualBox, удалённый
 #     доступ) он не замечает и остаётся посреди экрана или за краем — тогда перезапуск.
+#  3) Кнопка меню («Whisker Menu» или «Приложения») есть в доке. Это здешний «Пуск», а убрать его можно
+#     случайным движением мыши и трудно вернуть. Остальные значки убираются как обычно.
 # Журнал с причинами перезапуска: ~/.cache/avix/dock.log
 LOG="$HOME/.cache/avix/dock.log"; mkdir -p "${LOG%/*}"
 [ "$(stat -c %s "$LOG" 2>/dev/null || echo 0)" -gt 200000 ] && : > "$LOG"
@@ -121,6 +123,49 @@ if [ ! -e "$HOME/.config/avix/lite-mode" ]; then
         sleep 0.5
     done
 fi
+# Без внешних команд: вызывается каждые 3 секунды
+menu_in_dock() {
+    local f line
+    for f in "$DIR"/*.dockitem; do
+        [ -r "$f" ] || continue
+        while IFS= read -r line || [ -n "$line" ]; do
+            case "$line" in
+                Launcher=*/whiskermenu.desktop|Launcher=*/avix-apps.desktop)
+                    line="${line#Launcher=file://}"
+                    [ -f "$line" ] && { MENU="${f##*/}"; MENU_APP="$line"; return 0; } ;;
+            esac
+        done < "$f"
+    done
+    return 1
+}
+MENU=apps.dockitem MENU_APP=/usr/share/applications/avix-apps.desktop
+MENU_AT=-100 MENU_TRIES=0
+menu_back() {
+    local items m
+    # возвращается и тут же пропадает снова (нет места на диске, ярлык не читается) — не дёргать док без конца
+    if [ $((SECONDS - MENU_AT)) -lt 15 ]; then MENU_TRIES=$((MENU_TRIES + 1)); else MENU_TRIES=0; fi
+    MENU_AT=$SECONDS
+    if [ "$MENU_TRIES" -ge 3 ]; then
+        [ "$MENU_TRIES" -eq 3 ] && log "кнопка меню в доке не удерживается, больше не пробую"
+        plank_running || start_plank
+        return 0
+    fi
+    # возвращаем стандартную кнопку: она открывает меню над доком, а ярлык Whisker — у верхней панели
+    [ -f /usr/share/applications/avix-apps.desktop ] && { MENU=apps.dockitem; MENU_APP=/usr/share/applications/avix-apps.desktop; }
+    if [ ! -f "$MENU_APP" ] || [ ! -d "$DIR" ]; then plank_running || start_plank; return 0; fi
+    log "кнопку меню убрали из дока, возвращаю"
+    items="$(gsettings get "$DOCK" dock-items | python3 -I -c '
+import ast, sys
+s = sys.stdin.read().strip()
+old = ast.literal_eval(s[4:] if s.startswith("@as ") else s)
+print([sys.argv[1]] + [i for i in old if i != sys.argv[1]])' "$MENU")" || items="['$MENU']"
+    stop_plank      # работающий док порядок значков из настроек не перечитывает
+    printf '[PlankDockItemPreferences]\nLauncher=file://%s\n' "$MENU_APP" > "$DIR/$MENU"
+    set_dock dock-items "$items"
+    start_plank
+    case "${LANG:-}" in ru*) m="Кнопка меню возвращена в док: без неё не открыть программы" ;; *) m="The menu button is back in the dock" ;; esac
+    notify-send -i avix-apps "AVIX" "$m" 2>/dev/null || true
+}
 start_plank() {
     STARTED=$SECONDS
     ( plank >/dev/null 2>>"$LOG"; log "plank завершился, код $?" ) &
@@ -368,7 +413,7 @@ else
     XEV=$!
 fi
 
-start_plank
+if menu_in_dock; then start_plank; else menu_back; fi
 dock_watch
 FAILS=0
 while :; do
@@ -389,6 +434,7 @@ while :; do
     fi
     if plank_running; then
         [ $((SECONDS - STARTED)) -gt 30 ] && FAILS=0
+        menu_in_dock || { menu_back; FAILS=0; }
         kill -0 "$WATCH" 2>/dev/null || { log "наблюдатель дока завершился, запускаю"; dock_watch; }
         continue
     fi

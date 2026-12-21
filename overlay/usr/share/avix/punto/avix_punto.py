@@ -26,6 +26,7 @@ import math
 import os
 import subprocess
 import sys
+import time
 from collections import Counter
 
 import gi
@@ -206,8 +207,20 @@ class Brain:
         i = word.find(c)
         return len(c) > 1 and word[:i] in ("", '"', "'") and not word[i + len(c):].strip(",.;:'\"")
 
+    def mixed(self, word, never):
+        """«cтало», «lобавляет»: раскладка сменилась посреди слова. Исправляем, только если целиком в одной
+        раскладке это слово из словаря: «USBшный» остаётся как есть."""
+        for table, lang in ((TO_RU, "ru"), (TO_EN, "en")):
+            for end in (len(word.rstrip(",.")), len(word)):
+                w = "".join(table.get(ch, ch) for ch in word[:end])
+                if len(w) > 2 and w.isalpha() and w.lower() not in never and self.known(lang, w):
+                    return w + word[end:]
+        return None
+
     def decide(self, word, never):
         """Вернуть исправленное слово или None."""
+        if any(is_cyr(ch) for ch in word) and any(is_lat(ch) for ch in word):
+            return self.mixed(word, never)
         s = self.side(word)
         c = core(word)
         if not s or len(word) < 2 or word.lower() in never or c.lower() in never:
@@ -278,7 +291,7 @@ class Xkb:
     """Переключить раскладку X11 (группу xkb) на ту, где нужные буквы."""
 
     def __init__(self):
-        self.dpy = None
+        self.dpy = self.watch = None
         try:
             self.x = ctypes.CDLL("libX11.so.6")
             self.x.XOpenDisplay.restype = ctypes.c_void_p
@@ -290,6 +303,8 @@ class Xkb:
             pass
 
     def layouts(self):
+        if self.watch and self.watch.names:       # уже известны: каждая миллисекунда — буквы в старой раскладке
+            return self.watch.names
         try:
             out = subprocess.run(["setxkbmap", "-query"], capture_output=True, text=True, timeout=2).stdout
         except (OSError, subprocess.TimeoutExpired):
@@ -387,6 +402,11 @@ M = IBus.ModifierType
 BOUNDARY_UNDO = {IBus.KEY_space}
 MODIFIERS = {IBus.KEY_Shift_L, IBus.KEY_Shift_R, IBus.KEY_Caps_Lock, IBus.KEY_ISO_Level3_Shift, IBus.KEY_ISO_Next_Group,
              IBus.KEY_ISO_Prev_Group, IBus.KEY_Num_Lock}
+# раскладку меняют и посреди слова («l» — Alt+Shift — «обавляет»): сами по себе эти клавиши слово тоже не кончают
+SWITCHERS = {IBus.KEY_Alt_L, IBus.KEY_Alt_R, IBus.KEY_Super_L, IBus.KEY_Super_R, IBus.KEY_Meta_L, IBus.KEY_Meta_R,
+             IBus.KEY_Control_L, IBus.KEY_Control_R, IBus.KEY_ISO_Next_Group, IBus.KEY_ISO_Prev_Group}
+LETTER_KEYS = {26, 27, 39, 40, 41, 51, 52}      # [ ] ; ' ` , . — по-русски это буквы; кавычка на «2» и точка на «/» — нет
+LATE = 1.5                        # секунд после исправления, когда ещё приходят буквы, нажатые в старой раскладке
 
 
 class Engine(IBus.Engine):
@@ -400,6 +420,8 @@ class Engine(IBus.Engine):
         self.held = ""            # «z » — одиночная буква с пробелом ждёт следующего слова
         self.last = None          # (исходное, исправленное, граница) — для отмены Backspace-ом
         self.back = None          # слово, только что возвращённое Backspace-ом
+        self.redo = None          # исправленное слово начали стирать: набранное заново не трогать
+        self.expect = None        # (язык, до какого времени): раскладку сменили мы, старые буквы ещё в пути
 
     # ---------- предварительный ввод
     def _show(self):
@@ -424,7 +446,11 @@ class Engine(IBus.Engine):
         if fix and word:
             CONFIG.load()
             if CONFIG.enabled:
-                out = BRAIN.decide(word, CONFIG.never)
+                if word.lower() == self.redo:
+                    self._learn(self.redo)
+                else:
+                    out = BRAIN.decide(word, CONFIG.never)
+                self.redo = None
         self.hide_preedit_text()
         if not out:
             self.commit_text(IBus.Text.new_from_string(held + word))
@@ -440,6 +466,7 @@ class Engine(IBus.Engine):
         mark = SIGN[lang].get(sign, "")
         self.commit_text(IBus.Text.new_from_string(fixed + mark))
         XKB.switch(lang)
+        self.expect = (lang, time.monotonic() + LATE)
         return held + word, fixed, word, mark
 
     # ---------- клавиши
@@ -451,6 +478,9 @@ class Engine(IBus.Engine):
             if self.buf or self.held:
                 self._flush()
             return False
+        if keyval in SWITCHERS:
+            self.expect = None                # раскладку меняет сам человек
+            return False
         if keyval in MODIFIERS:
             return False                      # Shift перед большой буквой или знаком слова не кончает
         last, self.last = self.last, None
@@ -459,6 +489,11 @@ class Engine(IBus.Engine):
             self._flush()
             return False
         if keyval == IBus.KEY_BackSpace:
+            if len(self.buf) == 1 and not self.held:
+                # Последнюю букву отдаём текстом, а стирает её сама программа. Если просто убрать предварительный
+                # ввод, редактор окна Claude букву оставляет: «В» стёрли, набрали dock — выходило «Вdock».
+                self._flush()
+                return False
             if self.buf:
                 self.buf = self.buf[:-1]
                 self._show()
@@ -467,13 +502,13 @@ class Engine(IBus.Engine):
                 self.buf, self.held = self.held[0], ""
                 self._show()
                 return True
-            if last:
-                self._undo(last)
+            if last and self._undo(last):
                 return True
+            self.redo = last[3].lower() if last else self.redo
             return False
         if back:
             self._learn(back)                 # вернули и пишут дальше — исправление было не нужно
-        ch = IBus.keyval_to_unicode(keyval)
+        ch = self._late(IBus.keyval_to_unicode(keyval), keycode)
         if ch and (ch.isalpha() or (ch in WORD_PUNCT and self.buf)) and not ch.isdigit():
             self.buf += ch
             self._show()
@@ -493,19 +528,39 @@ class Engine(IBus.Engine):
             self.last = (done[0], done[1], ch, done[2])
         return bool(done and done[3])         # знак уже отдан исправленным
 
+    def _before(self, text):
+        """Программа показала, что перед курсором стоит именно этот текст, — тогда она умеет и удалять его сама.
+        Одному обещанию (SURROUNDING_TEXT) верить нельзя: Chromium и окно Claude его дают, но ничего не удаляют,
+        и рядом с исправленным словом появлялось исходное: «Нужно Ye;yj»."""
+        if not self.caps & IBus.Capabilite.SURROUNDING_TEXT:
+            return False
+        got, cursor, anchor = self.get_surrounding_text()
+        return bool(got) and cursor == anchor and got.get_text()[:cursor].endswith(text)
+
     def _undo(self, last):
+        """Вернуть слово как было. Только там, где программа точно удалит исправленное; в окне Claude и Chromium
+        Backspace просто стирает, а слово, набранное заново, второй раз не исправляется (redo)."""
         orig, fixed, boundary, word = last
-        n = len(fixed) + len(boundary or "")
-        if self.caps & IBus.Capabilite.SURROUNDING_TEXT:
-            self.delete_surrounding_text(-n, n)
-            self.commit_text(IBus.Text.new_from_string(orig + (boundary or "")))
-        else:
-            for _ in range(n):
-                self.forward_key_event(IBus.KEY_BackSpace, 14, 0)
-                self.forward_key_event(IBus.KEY_BackSpace, 14, M.RELEASE_MASK)
-            GLib.timeout_add(80, lambda: (self.commit_text(IBus.Text.new_from_string(orig + (boundary or ""))), False)[1])
+        gone = fixed + (boundary or "")
+        if not self._before(gone):
+            return False
+        self.delete_surrounding_text(-len(gone), len(gone))
+        self.commit_text(IBus.Text.new_from_string(orig + (boundary or "")))
         XKB.switch("ru" if any(is_cyr(c) for c in orig) else "en")
+        self.expect = None
         self.back = word.lower()
+        return True
+
+    def _late(self, ch, keycode):
+        """Буква, нажатая до того, как сменилась раскладка: читаем её уже в новой («оно» + «cтало» — «стало»)."""
+        if not self.expect or not ch:
+            return ch
+        lang, until = self.expect
+        old, table = (is_lat, TO_RU) if lang == "ru" else (is_cyr, TO_EN)
+        if time.monotonic() > until or ch.isalpha() and not old(ch):
+            self.expect = None                # новая раскладка уже действует
+            return ch
+        return table.get(ch, ch) if old(ch) or lang == "ru" and keycode in LETTER_KEYS else ch
 
     def _learn(self, word):
         if word not in self.undone:
@@ -519,8 +574,12 @@ class Engine(IBus.Engine):
     def do_set_capabilities(self, caps):
         self.caps = caps
 
+    def do_enable(self):
+        self.get_surrounding_text()    # просим программы сообщать текст у курсора: он нужен для возврата слова
+
     def do_focus_out(self):
         self.buf = self.held = ""      # предварительный ввод программа сама оставит (режим COMMIT)
+        self.redo = self.expect = None
         self.last = self.back = None
 
     def do_reset(self):
@@ -687,6 +746,7 @@ def main():
                                         icon="", layout="default"))
         bus.register_component(comp)
     tray = Tray()      # держать ссылку, пока работает цикл
+    XKB.watch = tray.layout
     loop.run()
     del tray
 
