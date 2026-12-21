@@ -12,7 +12,7 @@ apt-get source -qq xfdesktop4=4.18.1-1build3 >/dev/null
 cd xfdesktop4-*/
 apt-get build-dep -y -qq . >/dev/null
 python3 /src/avix-widget-areas.py
-DEBFULLNAME="AVIX OS" DEBEMAIL="avix@localhost" dch -l +avix "Новые значки не встают под виджеты AVIX." >/dev/null
+DEBFULLNAME="AVIX OS" DEBEMAIL="avix@localhost" dch -v 4.18.1-1build3+avix2 "Новые значки и вставленные файлы не встают под виджеты AVIX." >/dev/null
 EDITOR=true dpkg-source --commit . avix-widget-areas >/dev/null 2>&1 || true
 DEB_BUILD_OPTIONS=nocheck dpkg-buildpackage -b -uc -us >/build/log.txt 2>&1 || { grep -E 'error' /build/log.txt | head; tail -30 /build/log.txt; exit 1; }
 grep -E 'xfdesktop-icon-view.*warning' /build/log.txt || true

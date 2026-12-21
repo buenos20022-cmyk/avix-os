@@ -191,6 +191,14 @@ echo "--- значки: тема AVIX, мелкие размеры заране�
 A=/usr/share/icons/AVIX
 # значки Gemini (решение владельца 16.12.2026): прежние плитки с теми же именами убрать ДО отрисовки SVG
 sh /usr/lib/avix/avix-icon-aliases "$A"
+# У документов (PDF, книги, LibreOffice) виден значок типа файла, а не страница: на 24 точках она — пустой прямоугольник
+# (владелец, 21.12.2026). Миниатюры фото и видео остаются.
+T=/etc/xdg/tumbler/tumbler.rc
+if [ -f "$T" ]; then
+    sed -i -E '/^\[(Poppler|Odf|Epub)Thumbnailer\]/,/^Disabled=/ s/^Disabled=false/Disabled=true/' "$T"
+fi
+E=/usr/share/thumbnailers/evince.thumbnailer
+dpkg-divert --local --rename --divert "$E.avix-off" --add "$E"
 if command -v rsvg-convert >/dev/null; then
     for ctx in apps categories places; do
         for s in 16 24 32 48; do

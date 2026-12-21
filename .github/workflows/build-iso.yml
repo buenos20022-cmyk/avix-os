@@ -159,7 +159,7 @@ jobs:
           # убраны по решению владельца и не должны вернуться зависимостями
           if grep -E '^(rustdesk|codex-mint|imex|libreoffice-[a-z]+) ' "$tmp/manifest"; then echo 'Removed package is back'; exit 1; fi
           grep -qE '^plank .*avix6' "$tmp/manifest" || { echo 'plank is not the AVIX build'; exit 1; }
-          grep -qE '^xfdesktop4 .*avix1' "$tmp/manifest" || { echo 'xfdesktop is not the AVIX build'; exit 1; }
+          grep -qE '^xfdesktop4 .*avix2' "$tmp/manifest" || { echo 'xfdesktop is not the AVIX build'; exit 1; }
           grep -qE '^multidisk ' "$tmp/manifest" || { echo 'multidisk is missing'; exit 1; }
           grep -qE '^thunar .*avix1' "$tmp/manifest" || { echo 'thunar is not the AVIX build'; exit 1; }
 

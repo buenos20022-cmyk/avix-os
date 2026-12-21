@@ -153,7 +153,7 @@ SHEETS = [
         "unknown application-octet-stream",
         "font-x-generic application-x-font-ttf font-ttf application-x-font-otf",
         "application-epub+zip application-x-mobipocket-ebook",
-        "application-x-cd-image application-x-iso9660-image application-x-raw-disk-image",
+        "application-x-cd-image application-x-iso9660-image application-vnd.efi.iso application-x-raw-disk-image",
         "application-x-deb application-vnd.debian.binary-package application-x-rpm application-vnd.flatpak",
         "application-pkix-cert application-x-x509-ca-cert application-pgp-keys application-x-pem-file application-x-pem-key",
         "application-x-archive application-zip application-x-tar application-x-compressed-tar "
