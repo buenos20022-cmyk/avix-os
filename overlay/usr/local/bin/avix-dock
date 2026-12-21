@@ -150,7 +150,8 @@ menu_back() {
         plank_running || start_plank
         return 0
     fi
-    [ -f "$MENU_APP" ] || { MENU=apps.dockitem; MENU_APP=/usr/share/applications/avix-apps.desktop; }
+    # возвращаем стандартную кнопку: она открывает меню над доком, а ярлык Whisker — у верхней панели
+    [ -f /usr/share/applications/avix-apps.desktop ] && { MENU=apps.dockitem; MENU_APP=/usr/share/applications/avix-apps.desktop; }
     if [ ! -f "$MENU_APP" ] || [ ! -d "$DIR" ]; then plank_running || start_plank; return 0; fi
     log "кнопку меню убрали из дока, возвращаю"
     items="$(gsettings get "$DOCK" dock-items | python3 -I -c '

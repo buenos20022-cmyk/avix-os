@@ -5,6 +5,7 @@
 # его поднимают так, чтобы низ стоял над доком. Док места у окон не отнимает (низ окна уходит под него,
 # как в macOS), поэтому край рабочей области (_NET_WORKAREA) доходит до низа экрана; высоту дока
 # сторож дока (avix-dock) кладёт на корневое окно в _AVIX_DOCK_HEIGHT.
+# Левый край меню — вровень с левым краем дока, где бы ни щёлкнули (владелец, 21.12.2026: как «Пуск» в Windows).
 import subprocess
 import sys
 import time
@@ -45,6 +46,31 @@ def where(w):
     return pos.x, pos.y, g.width, g.height
 
 
+def dock_left():
+    """Левый край дока внизу экрана. Окно Plank шире самого дока, док виден по области, которая ловит мышь.
+    None — док сбоку или его нет: тогда меню остаётся у указателя."""
+    best = None
+    try:
+        from Xlib.ext import shape
+        screen = d.screen().height_in_pixels
+        for w in root.query_tree().children:
+            try:
+                for c in [w] + list(w.query_tree().children):
+                    if "plank" not in [s.lower() for s in (c.get_wm_class() or ())]:
+                        continue
+                    x, y, width, height = where(c)
+                    if width <= height or y + height < screen:      # подпись значка или док сбоку
+                        continue
+                    for r in c.shape_get_rectangles(shape.SK.Input).rectangles:
+                        if r.width > r.height and (best is None or r.width > best[1]):
+                            best = x + r.x, r.width
+            except Exception:
+                continue                                            # окно закрылось, пока смотрели
+    except Exception:
+        pass
+    return best[0] if best else None
+
+
 def lift(wid):
     # Меню само ставит себя на место уже после появления (иногда в два приёма). Ждём, пока
     # положение перестанет меняться, и только тогда поднимаем; если меню вернулось — ещё раз.
@@ -56,6 +82,7 @@ def lift(wid):
     dh = root.get_full_property(A["_AVIX_DOCK_HEIGHT"], Xatom.CARDINAL)
     if dh and dh.value[0]:
         bottom = min(bottom, d.screen().height_in_pixels - dh.value[0])
+    left = dock_left()
     last, tries = None, 0
     end = time.monotonic() + 0.6
     while time.monotonic() < end and tries < 3:
@@ -63,11 +90,12 @@ def lift(wid):
             cur = where(w)
         except Exception:
             return
-        if cur == last and cur[1] + cur[3] > bottom - GAP:
-            # только по вертикали, через оконный менеджер (_NET_MOVERESIZE_WINDOW: y, северо-запад)
-            flags = 1 | (1 << 9) | (2 << 12)
+        want = cur[0] if left is None else max(0, min(left, d.screen().width_in_pixels - cur[2]))
+        if cur == last and (cur[1] + cur[3] > bottom - GAP or cur[0] != want):
+            # через оконный менеджер (_NET_MOVERESIZE_WINDOW: x и y, северо-запад)
+            flags = 1 | (1 << 8) | (1 << 9) | (2 << 12)
             ev = protocol.event.ClientMessage(window=w, client_type=A["_NET_MOVERESIZE_WINDOW"],
-                                              data=(32, [flags, 0, max(top, bottom - GAP - cur[3]), 0, 0]))
+                                              data=(32, [flags, want, max(top, bottom - GAP - cur[3]), 0, 0]))
             root.send_event(ev, event_mask=X.SubstructureRedirectMask | X.SubstructureNotifyMask)
             d.sync()
             tries += 1
