@@ -47,7 +47,7 @@ CACHE = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.join(HOME, ".ca
 # flathub2.json: имя программы из <bundle> (в <id> у части программ «….desktop», flatpak так не ставит)
 INDEX = os.path.join(CACHE, "flathub2.json")
 FLAT = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.join(HOME, ".local", "share"), "flatpak")
-STREAM = os.path.join(FLAT, "appstream", "flathub", "x86_64", "active")
+STREAM = os.path.join(FLAT, "appstream", "flathub", os.uname().machine, "active")      # x86_64 или aarch64
 APPS = os.path.join(HOME, "Applications")
 DATA = os.environ.get("XDG_DATA_HOME") or os.path.join(HOME, ".local", "share")
 MENU = os.path.join(DATA, "applications")
@@ -175,18 +175,24 @@ class Flathub:
         xml_path = os.path.join(STREAM, "appstream.xml")
         gz_path = xml_path + ".gz"
         have = xml_path if os.path.exists(xml_path) else gz_path if os.path.exists(gz_path) else None
-        if not have or time.time() - os.path.getmtime(INDEX if os.path.exists(INDEX) else have) > DAY:
+        checked = False
+        if not have or not os.path.exists(INDEX) or time.time() - os.path.getmtime(INDEX) > DAY:
             if have:
                 say("Обновляю каталог Flathub…")
             code, _o, err = run(["flatpak", "update", "--user", "--appstream", "flathub"], 600)
             if code and not have:
                 raise RuntimeError("Каталог Flathub не скачался: " + last_line(err))
             have = xml_path if os.path.exists(xml_path) else gz_path if os.path.exists(gz_path) else None
+            checked = not code
         self.load()
         stale = self.apps and "cat" not in self.apps[0]          # каталог собран до разделов
-        if have and (stale or not os.path.exists(INDEX) or os.path.getmtime(INDEX) < os.path.getmtime(have)):
+        # Дата самих файлов каталога всегда 1970 год (так их кладёт flatpak), поэтому новый ли каталог, видно по ссылке
+        # active. По дате файла список не обновлялся никогда, а каталог качался при каждом запуске (21.12.2026).
+        if have and (stale or not os.path.exists(INDEX) or os.path.getmtime(INDEX) < os.lstat(STREAM).st_mtime):
             self.build(have)
             self.load()
+        elif checked and os.path.exists(INDEX):
+            os.utime(INDEX)          # нового нет: следующая проверка через сутки
 
     @staticmethod
     def build(path):
@@ -357,9 +363,9 @@ def my_groups():
 
 ADMIN = os.getuid() == 0 or bool(my_groups() & {"sudo", "admin"})
 # «Назначенный администратор» (группа avix-apps): программы Ubuntu ставит и удаляет своим паролем, систему не меняет
-APPS = not ADMIN and "avix-apps" in my_groups()
-HELPER = APT_HELPER + "-apps" if APPS else APT_HELPER
-WHOSE = "ваш пароль" if APPS else "пароль администратора"
+DELEGATE = not ADMIN and "avix-apps" in my_groups()
+HELPER = APT_HELPER + "-apps" if DELEGATE else APT_HELPER
+WHOSE = "ваш пароль" if DELEGATE else "пароль администратора"
 
 
 # Программы Ubuntu (не библиотеки и не дополнения) — из каталога AppStream, который apt кладёт в /var/lib/app-info:
@@ -746,7 +752,7 @@ class Manager(Gtk.ApplicationWindow):
         box.pack_start(line, False, False, 0)
         # Flathub (песочница) — по умолчанию скрыт (решение владельца 17.12.2026): обычный выбор — пакеты Ubuntu
         self.sandbox = Gtk.CheckButton(label="Показать программы-песочницы Flathub (свежие версии, ставятся только вам)")
-        self.sandbox.set_active(not ADMIN and not APPS)       # без прав администратора доступен только Flathub — показываем сразу
+        self.sandbox.set_active(not ADMIN and not DELEGATE)       # без прав администратора доступен только Flathub — показываем сразу
         self.sandbox.connect("toggled", lambda *_a: self.on_search(self.entry))
         # разделы: «Игры», «Офис»… — показывают программы раздела, вместе с поиском сужают его
         self.cat, self.cat_label = None, "Все"
@@ -834,15 +840,15 @@ class Manager(Gtk.ApplicationWindow):
         hidden = 0 if self.sandbox.get_active() else len(hub)
         if hidden:
             hub = []
-        groups = [("Ubuntu — для всех пользователей, " + ("спрошу " + WHOSE if ADMIN or APPS else
+        groups = [("Ubuntu — для всех пользователей, " + ("спрошу " + WHOSE if ADMIN or DELEGATE else
                                                           "нужен пароль администратора"), apps),
                   ("Flathub — свежие версии, в песочнице; ставлю только вам, без пароля", hub)]
-        for title, items in groups if ADMIN or APPS else reversed(groups):     # обычному пользователю сверху то, что он поставит сам
+        for title, items in groups if ADMIN or DELEGATE else reversed(groups):     # обычному пользователю сверху то, что он поставит сам
             if items:
                 self.results.add(self.header(title))
                 for item in items:
                     self.results.add(self.row(item))
-        if APPS:         # назначенному администратору — только программы
+        if DELEGATE:     # назначенному администратору — только программы
             apt = []
         if apt:          # библиотеки, дополнения, программы без ярлыка — ниже всех
             self.results.add(self.header("Другие пакеты Ubuntu — дополнения, библиотеки, программы для терминала"))
@@ -1144,7 +1150,10 @@ class Manager(Gtk.ApplicationWindow):
             for x in r.extra.get_children():
                 x.destroy()
             code = res if isinstance(res, Exception) else res[0]
-            if code in (126, 127):     # окно пароля закрыли или пароль не подошёл
+            if code == 127 and "authentication agent" in res[1]:     # программа запущена вне сеанса рабочего стола
+                self.say("Окно для пароля не открылось, поэтому ничего не менял. Выйдите из системы, войдите снова "
+                         "и повторите.", "error", 10)
+            elif code in (126, 127):   # окно пароля закрыли или пароль не подошёл
                 self.say("Без пароля ничего не менял.", "card", 6)
             elif isinstance(res, Exception) or code:
                 why = str(res) if isinstance(res, Exception) else last_line(res[1])
@@ -1343,7 +1352,7 @@ class Manager(Gtk.ApplicationWindow):
         group("Ваши программы Flatpak — обновлю сам", user)
         group("Flatpak для всех пользователей", system, "sudo flatpak update -y")
         group(f"Программы Ubuntu (список от {apt_date})", apt)
-        if apt and not APPS:      # обновить все — сами, с окном пароля администратора
+        if apt and not DELEGATE:      # обновить все — сами, с окном пароля администратора
             r = Gtk.ListBoxRow(activatable=False, selectable=False)
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, margin=6, spacing=6)
             r.buttons = Gtk.Box(spacing=6)

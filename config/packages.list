@@ -21,7 +21,7 @@ xfce4 xfce4-terminal kitty xfce4-whiskermenu-plugin xfce4-pulseaudio-plugin xfce
 xfce4-power-manager-plugins xfce4-notifyd xfce4-screenshooter xfce4-taskmanager xfce4-xkb-plugin
 simplescreenrecorder
 thunar thunar-archive-plugin thunar-volman gvfs gvfs-backends gvfs-fuse tumbler
-mousepad ristretto file-roller galculator parole gstreamer1.0-plugins-good gstreamer1.0-libav
+mousepad ristretto file-roller galculator parole evince gstreamer1.0-plugins-good gstreamer1.0-libav
 lightdm lightdm-gtk-greeter gnome-keyring libpam-gnome-keyring seahorse
 xdg-user-dirs xdg-user-dirs-gtk xdg-utils desktop-file-utils shared-mime-info at-spi2-core
 greybird-gtk-theme adwaita-icon-theme gnome-themes-extra
