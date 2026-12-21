@@ -241,6 +241,38 @@ class Duplicates(unittest.TestCase):
         self.lib.refresh()
         self.assertEqual(self.lib.duplicates(self.lib.items())[0][0].path, p)
 
+    def test_copy_files(self):
+        a, b = self.put("a.jpg", b"a" * 3000), self.put("x/a.jpg", b"b" * 50)
+        os.utime(a, (1000, 1000))
+        out = self.home / "Куда"
+        out.mkdir()
+        (out / "a.jpg").write_bytes(b"old")
+        copies, problems = core.copy_files([a, b, str(self.home / "нет.jpg")], str(out))
+        self.assertEqual([os.path.basename(c) for c in copies], ["a (1).jpg", "a (2).jpg"])
+        self.assertEqual([os.path.basename(p) for p, _ in problems], ["нет.jpg"])
+        self.assertEqual((out / "a.jpg").read_bytes(), b"old")
+        self.assertEqual((out / "a (1).jpg").read_bytes(), b"a" * 3000)
+        self.assertEqual(os.stat(copies[0]).st_mtime, 1000)
+        self.assertEqual(Path(a).read_bytes(), b"a" * 3000)
+        self.assertEqual(len(os.listdir(out)), 3)
+
+    def test_copy_stop_leaves_nothing(self):
+        a = self.put("a.jpg", b"a" * (3 << 20))
+        out = self.home / "Куда"
+        out.mkdir()
+        calls = iter([False, False, True, True, True])
+        self.assertEqual(core.copy_files([a], str(out), stop=lambda: next(calls)), ([], []))
+        self.assertEqual(os.listdir(out), [])
+
+    def test_copy_no_access(self):
+        a = self.put("a.jpg", b"a")
+        copies, problems = core.copy_files([a], str(self.home / "нет такой"))
+        self.assertEqual((copies, len(problems)), ([], 1))
+
+    def test_files_text(self):
+        self.assertEqual([core.files_text(n) for n in (1, 3, 5, 11, 21, 112)],
+                         ["1 файл", "3 файла", "5 файлов", "11 файлов", "21 файл", "112 файлов"])
+
     def test_digest_cached_and_stop(self):
         self.put("a.jpg", b"k" * 100)
         b = self.put("b.jpg", b"k" * 100)

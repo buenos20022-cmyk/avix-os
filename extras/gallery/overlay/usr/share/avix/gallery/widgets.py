@@ -192,6 +192,7 @@ class Grid(Gtk.Box):
         "open-item": (GObject.SignalFlags.RUN_LAST, None, (object,)),
         "selection": (GObject.SignalFlags.RUN_LAST, None, ()),
         "menu": (GObject.SignalFlags.RUN_LAST, None, (object, object)),
+        "dropped": (GObject.SignalFlags.RUN_LAST, None, (int,)),
     }
     GAP, PAD, HEAD = 4, 12, 42
 
@@ -222,6 +223,8 @@ class Grid(Gtk.Box):
         a.connect("key-press-event", self._key)
         a.connect("query-tooltip", self._tooltip)
         a.connect("drag-data-get", self._drag_data)
+        a.connect("drag-failed", self._drag_fail)
+        a.connect("drag-end", self._drag_end)
 
     def set_groups(self, groups, keep=True):
         paths = {i.path for _, items in groups for i in items}
@@ -442,13 +445,27 @@ class Grid(Gtk.Box):
             self.press = None
             targets = Gtk.TargetList.new([])
             targets.add_uri_targets(0)
-            self.area.drag_begin_with_coordinates(targets, Gdk.DragAction.COPY, 1, e, -1, -1)
+            # Только копирование: переместить исходный файл перетаскиванием нельзя
+            ctx = self.area.drag_begin_with_coordinates(targets, Gdk.DragAction.COPY, 1, e, -1, -1)
+            self.drag_failed = False
+            hint = Gtk.Window(type=Gtk.WindowType.POPUP)
+            hint.add(Gtk.Label(label=f"Скопировать {core.files_text(len(self.drag_items))}", margin=8))
+            hint.show_all()
+            Gtk.drag_set_icon_widget(ctx, hint, -14, -14)
             return True
         self._set_hover(self.hit(e.x, e.y)[0])
         return False
 
     def _drag_data(self, w, ctx, data, info, time):
         data.set_uris([GLib.filename_to_uri(i.path) for i in self.drag_items])
+
+    def _drag_fail(self, w, ctx, result):
+        self.drag_failed = True
+        return False
+
+    def _drag_end(self, w, ctx):
+        if not self.drag_failed:
+            self.emit("dropped", len(self.drag_items))
 
     def chosen(self):
         return [i for i in self.flat if i.path in self.selected]
