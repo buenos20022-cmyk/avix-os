@@ -10,13 +10,14 @@
 # Восьмая, avix-clipboard-dirs.patch: из буфера вставляются и папки целиком. В архиве x86 с 18.12.2026 (заменён только usr/sbin/xrdp-chansrv).
 # Третья, avix-camera.patch: границы сообщений в xrdpapi, нужны программе extras/camera.
 # Четвёртая, avix-audio.patch: звук в AAC (libavcodec60); клиенту без AAC (Windows App на Mac) несжатый 22 кГц, вдвое легче; микрофон 16 кГц моно с усилением ×4 и ограничителем.
+# С 22.12.2026 отставший звук сбрасывается, только если отставание держится около двух секунд, а не при каждой заминке сети.
 # Исходники: github.com/neutrinolabs, сборка — build-xrdp.sh, правка — avix-gfx-32bpp.patch
 # (Windows App на Mac просит H.264, но не ставит флаг 32 бит, и xrdp откатывался на старый способ).
 # Ключей в архиве нет: они свои у каждого компьютера (см. avix-remote-access).
 # Выполняется внутри собираемой системы, пакет xrdp из Ubuntu уже стоит (пользователь xrdp, службы).
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
-SHA256=0211b01834f9e879fe60743162c7caf71b603da31b99659d59fc0e69b53188ae
+SHA256=399bf2d701aa1b3f58a70688bf6512cb98c63e6c86101e0d13bf6d471d752195
 getent passwd xrdp >/dev/null || { echo "нет пользователя xrdp: пакет xrdp не установлен"; exit 1; }
 echo "$SHA256  $HERE/xrdp-0.10.7-avix.tar.xz" | sha256sum -c -
 

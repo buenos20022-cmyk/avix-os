@@ -120,8 +120,8 @@ one skip instead of seconds of broken sound when the client is late.
  
      error = chansrv_drdynvc_open(AUDIN_NAME, AUDIN_FLAGS,
                                   &g_audin_info, /* callback functions */
---- a/sesman/chansrv/sound.c	2026-12-16 04:39:18.665254235 -0600
-+++ b/sesman/chansrv/sound.c	2026-12-16 04:39:18.668254189 -0600
+--- a/sesman/chansrv/sound.c
++++ b/sesman/chansrv/sound.c
 @@ -79,6 +79,7 @@
  int    g_bytes_in_fifo = 0;
  static int    g_time_diff = 0;
@@ -426,7 +426,46 @@ one skip instead of seconds of broken sound when the client is late.
      }
      data_index = 0;
      error = 0;
-@@ -1066,7 +1266,12 @@
+@@ -1017,6 +1217,7 @@
+     int time_diff;
+     int index;
+     int acc;
++    int low;
+ 
+     time = g_time3();
+     if (!s_check_rem_and_log(s, 3, "Parsing SNDWAV_CONFIRM"))
+@@ -1032,6 +1233,7 @@
+         wTimeStamp, cConfirmedBlockNo, time_diff);
+ 
+     acc = 0;
++    low = 0;
+     list_add_item(g_ack_time_diff, time_diff);
+     if (g_ack_time_diff->count >= 50)
+     {
+@@ -1042,6 +1244,10 @@
+         for (index = 0; index < g_ack_time_diff->count; index++)
+         {
+             acc += list_get_item(g_ack_time_diff, index);
++            if (index == 0 || low > list_get_item(g_ack_time_diff, index))
++            {
++                low = list_get_item(g_ack_time_diff, index);
++            }
+         }
+         acc = acc / g_ack_time_diff->count;
+         if ((g_best_time_diff < 1) || (g_best_time_diff > acc))
+@@ -1049,7 +1255,10 @@
+             g_best_time_diff = acc;
+         }
+     }
+-    g_time_diff = acc;
++    /* AVIX: late means that even the quickest of the last 50 answers (about
++     * two seconds) was late. With the average, a hiccup of 0.1 s in the
++     * network threw away 0.25 s of good sound every 15 seconds */
++    g_time_diff = low;
+     return 0;
+ }
+ 
+@@ -1066,7 +1275,12 @@
          case 0:
              if ((g_client_does_fdk_aac || g_client_does_mp3lame) && sending_silence)
              {
@@ -440,7 +479,7 @@ one skip instead of seconds of broken sound when the client is late.
                  {
                      /* do not send data within msec_do_not_send msec after SNDC_CLOSE is sent, to avoid stutter. setting from sesman.ini */
                      return 0;
-@@ -1240,6 +1445,13 @@
+@@ -1240,6 +1454,13 @@
  {
      LOG_DEVEL(LOG_LEVEL_INFO, "sound_init:");
  
