@@ -418,6 +418,17 @@ class Matrix:
             p.drawText(QPointF(w * 0.085, h * 0.585), self.clock_text)
 
 
+def nobody():
+    """Сеанс RDP, к которому никто не подключён. На обычном экране всегда False."""
+    try:
+        name = "/xrdp_display_" + os.environ["DISPLAY"].split(":")[1].split(".")[0]
+        with open("/proc/net/unix") as f:
+            states = [line.split()[5] for line in f if line.rstrip().endswith(name)]
+    except (OSError, KeyError, IndexError):
+        return False
+    return bool(states) and "03" not in states  # 01 — ждёт подключения, 03 — подключён
+
+
 class Saver(QWidget):
     def __init__(self, scene):
         super().__init__()
@@ -431,8 +442,23 @@ class Saver(QWidget):
         # «рывки» заставки (замер 17.12.2026: с точным худший промежуток 53 мс)
         self.timer.setTimerType(Qt.TimerType.PreciseTimer)
         self.timer.start(int(1000 / scene.fps))
+        # никто не смотрит — не рисуем: иначе заставка занимала больше половины ядра сутками (замер 22.12.2026)
+        self.idle = 0
+        self.watch = QTimer(self)
+        self.watch.timeout.connect(self.check)
+        self.watch.start(2000)
         self.stats = os.environ.get("AVIX_SAVER_STATS")      # для проверки: сколько кадров/с выходит
         self.frames, self.t_stat = 0, time.monotonic()
+
+    def check(self):
+        if nobody():
+            if not self.idle:
+                self.idle = time.monotonic()
+                self.timer.stop()
+        elif self.idle:
+            self.t0 += time.monotonic() - self.idle  # картинка продолжается с того же места
+            self.idle = 0
+            self.timer.start()
 
     def paintEvent(self, _):
         if self.stats:

@@ -643,7 +643,7 @@ class Canvas(Gtk.DrawingArea):
     def put(self, surface, message="", keep=False):
         self.surface, self.small, self.message = surface, None, message
         if not keep:
-            self.zoom, self.cx, self.cy = None, 0.5, 0.5
+            self.zoom, self.cx, self.cy, self.ratio = None, 0.5, 0.5, None
             self.emit("zoomed")
         self.queue_draw()
 
@@ -656,6 +656,14 @@ class Canvas(Gtk.DrawingArea):
 
     def scale_now(self):
         return self.zoom or self.fit_scale()
+
+    def room(self, surface):
+        """Размер, в котором кадр видео встанет в окно точка в точку. Пропорции берутся от первого кадра."""
+        w, h = self.ratio = getattr(self, "ratio", None) or (surface.get_width(), surface.get_height())
+        f = self.get_scale_factor()
+        aw, ah = self.get_allocated_width() * f, self.get_allocated_height() * f
+        k = min(aw / w, ah / h)
+        return max(16, round(w * k)), max(16, round(h * k))
 
     def set_zoom(self, value, x=None, y=None):
         if not self.surface or not self.zoomable:
@@ -707,6 +715,14 @@ class Canvas(Gtk.DrawingArea):
             cr.translate(round((w - size[0] / f) / 2), round((h - size[1] / f) / 2))
             cr.scale(1 / f, 1 / f)
             cr.set_source_surface(self.small)
+            cr.paint()
+            return
+        f = self.get_scale_factor()
+        if not self.zoomable and abs(k * f - 1) < 0.002:  # кадр видео уже нужного размера: без пересчёта точек
+            cr.translate(round((w * f - sw) / 2) / f, round((h * f - sh) / 2) / f)
+            cr.scale(1 / f, 1 / f)
+            cr.set_source_surface(self.surface)
+            cr.get_source().set_filter(cairo.FILTER_NEAREST)
             cr.paint()
             return
         cr.translate(w / 2 - self.cx * sw * k, h / 2 - self.cy * sh * k)

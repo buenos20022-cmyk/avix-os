@@ -90,6 +90,14 @@ class Clip:
     """Видео на экране: проигрыватель и таймер, который забирает кадры."""
 
     STUCK = 4  # секунд без первого кадра
+    alive = 0
+
+    @classmethod
+    def _hurry(cls, n):
+        """Соседнее видео открывается сразу после закрытия прежнего: приоритет меняем чуть позже и один раз."""
+        cls.alive += n
+        if cls.alive == max(n, 0):
+            GLib.timeout_add(150, lambda: not core.hurry(cls.alive > 0))
 
     def __init__(self, item, frame, tick, failed):
         self.failed, self.item = failed, item
@@ -98,6 +106,7 @@ class Clip:
         self.started, self.copy = time.monotonic(), None
         self.timer = GLib.timeout_add(12, self._poll)
         self.count = 0
+        self._hurry(1)
 
     def _poll(self):
         surface = self.player.poll()
@@ -142,7 +151,7 @@ class Clip:
                 self.player.error = str(e)
         run_async(lambda: core.plain_video(self.item.path, copy), done, failed)
 
-    loud = 1
+    loud, closed = 1, False
 
     def volume(self, value):
         self.loud = value
@@ -152,6 +161,9 @@ class Clip:
         if self.timer:
             GLib.source_remove(self.timer)
             self.timer = None
+        if not self.closed:
+            self.closed = True
+            self._hurry(-1)
         self.player.close()
         if self.copy:
             core.remove(self.copy)
@@ -183,6 +195,8 @@ class Viewer(Gtk.Box):
         self.canvas = Canvas()
         self.canvas.connect("clicked", lambda c: self.play_pause())
         self.canvas.connect("zoomed", lambda c: self._zoom_text())
+        self.canvas.connect("size-allocate", lambda c, r: self._fit_later())
+        self.fit_timer = None
         overlay = Gtk.Overlay()
         overlay.add(self.canvas)
         self.prev = button("go-previous-symbolic", "Предыдущее (←)", lambda: self.step(-1))
@@ -267,7 +281,9 @@ class Viewer(Gtk.Box):
 
             def frame(surface):
                 self.canvas.put(surface, keep=not first[0])
-                first[0] = False
+                if first[0]:
+                    first[0] = False
+                    self._fit()
             try:
                 self.clip = Clip(item, frame, self._tick, failed)
             except (OSError, RuntimeError) as e:
@@ -289,6 +305,20 @@ class Viewer(Gtk.Box):
             im.thumbnail((8000, 8000))
             return im
         run_async(work, done, failed)
+
+    def _fit_later(self):
+        """Окно тянут мышью — размеров десятки, пересчитываем кадр на последнем."""
+        if self.fit_timer:
+            GLib.source_remove(self.fit_timer)
+        self.fit_timer = GLib.timeout_add(150, self._fit)
+
+    def _fit(self):
+        if self.fit_timer:
+            GLib.source_remove(self.fit_timer)
+            self.fit_timer = None
+        if self.clip and self.canvas.surface:
+            self.clip.player.resize(*self.canvas.room(self.canvas.surface))
+        return False
 
     def _open_animation(self, path):
         try:

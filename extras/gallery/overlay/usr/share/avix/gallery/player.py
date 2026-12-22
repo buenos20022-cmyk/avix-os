@@ -28,7 +28,8 @@ def _load():
     table = {
         gst: {"gst_init": (None, P, P), "gst_element_factory_make": (P, S, S), "gst_object_unref": (None, P),
               "gst_object_ref_sink": (P, P), "gst_parse_bin_from_description": (P, S, I, P),
-              "gst_bin_get_by_name": (P, P, S), "gst_util_set_object_arg": (None, P, S, S),
+              "gst_bin_get_by_name": (P, P, S), "gst_element_get_static_pad": (P, P, S),
+              "gst_pad_get_current_caps": (P, P), "gst_util_set_object_arg": (None, P, S, S),
               "gst_element_set_state": (I, P, I), "gst_element_get_state": (I, P, P, P, U64),
               "gst_element_seek_simple": (I, P, I, I, I64), "gst_element_query_position": (I, P, I, P),
               "gst_element_query_duration": (I, P, I, P), "gst_element_get_bus": (P, P),
@@ -67,12 +68,18 @@ class Player:
         g.gst_object_ref_sink(self.bin)
         sink = g.gst_parse_bin_from_description(
             # Сначала уменьшить, потом поворачивать и переводить в цвета экрана: так точек в разы меньше
-            (f"videoscale ! video/x-raw,width=[1,{max_width}],height=[1,{max_height}],pixel-aspect-ratio=1/1 "
-             f"! videoflip method=automatic ! videoconvert ! video/x-raw,format=BGRx ! appsink name=frames max-buffers=2 drop=true qos=true").encode(), 1, None)
+            ("videoscale ! capsfilter name=first ! videoflip method=automatic "
+             # Точно под окно: иначе каждый кадр растягивает X-сервер, а это втрое дороже
+             "! videoscale add-borders=false ! capsfilter name=fit ! videoconvert ! video/x-raw,format=BGRx ! appsink name=frames max-buffers=2 drop=true qos=true").encode(), 1, None)
         if not sink:
             g.gst_object_unref(self.bin)
             raise RuntimeError("Не установлен GStreamer (gstreamer1.0-plugins-good)")
         self.sink = g.gst_bin_get_by_name(sink, b"frames")
+        self.fit = g.gst_bin_get_by_name(sink, b"fit")
+        self.first = g.gst_bin_get_by_name(sink, b"first")
+        g.gst_util_set_object_arg(self.first, b"caps", f"video/x-raw,width=[1,{max_width}],height=[1,{max_height}],"
+                                  "pixel-aspect-ratio=1/1".encode())
+        self.size = self.frame = None
         g.g_object_set(self.bin, b"video-sink", sink, None)
         g.gst_util_set_object_arg(self.bin, b"uri", Path(path).absolute().as_uri().encode())
         self.bus = g.gst_element_get_bus(self.bin)
@@ -85,6 +92,36 @@ class Player:
             self.seek(0)
         self.playing = on
         self.g.gst_element_set_state(self.bin, PLAYING if on else PAUSED)
+
+    def resize(self, width, height):
+        """Кадры сразу такого размера."""
+        if self.bin and self.frame and self.size != (width, height):
+            if not self.size:
+                self._keep_first()
+            self.size = width, height
+            self.g.gst_util_set_object_arg(self.fit, b"caps", f"video/x-raw,width={width},height={height}".encode())
+            if not self.playing and not self.ended and self.pending is None:  # на паузе новый кадр сам не придёт
+                self.seek(self.position() or 0)
+
+    def _keep_first(self):
+        """Видео с телефона лежит на боку. Без этого первое уменьшение, до поворота, тоже подстроилось бы
+        под окно, не зная о повороте, и сжало бы картинку втрое."""
+        g = self.g
+        pad = g.gst_element_get_static_pad(self.first, b"src")
+        caps = g.gst_pad_get_current_caps(pad)
+        g.gst_object_unref(pad)
+        if caps:
+            w, h = self._dims(caps)
+            g.gst_mini_object_unref(caps)
+            if (w, h) != self.frame:
+                g.gst_util_set_object_arg(self.first, b"caps",
+                                          f"video/x-raw,width={w},height={h},pixel-aspect-ratio=1/1".encode())
+
+    def _dims(self, caps):
+        s, w, h = self.g.gst_caps_get_structure(caps, 0), I(0), I(0)
+        self.g.gst_structure_get_int(s, b"width", C.byref(w))
+        self.g.gst_structure_get_int(s, b"height", C.byref(h))
+        return w.value, h.value
 
     def volume(self, value):
         if self.bin:
@@ -134,21 +171,18 @@ class Player:
         if not sample:
             return None
         try:
-            s = g.gst_caps_get_structure(g.gst_sample_get_caps(sample), 0)
-            w, h = I(0), I(0)
-            g.gst_structure_get_int(s, b"width", C.byref(w))
-            g.gst_structure_get_int(s, b"height", C.byref(h))
-            data = bytearray(w.value * h.value * 4)
+            w, h = self.frame = self._dims(g.gst_sample_get_caps(sample))
+            data = bytearray(w * h * 4)
             raw = (C.c_char * len(data)).from_buffer(data)
             g.gst_buffer_extract(g.gst_sample_get_buffer(sample), 0, raw, len(data))
         finally:
             g.gst_mini_object_unref(sample)
-        return cairo.ImageSurface.create_for_data(data, cairo.FORMAT_RGB24, w.value, h.value, w.value * 4)
+        return cairo.ImageSurface.create_for_data(data, cairo.FORMAT_RGB24, w, h, w * 4)
 
     def close(self):
         if self.bin:
             g = self.g
             g.gst_element_set_state(self.bin, NULL)
-            for o in (self.bus, self.sink, self.bin):
+            for o in (self.bus, self.sink, self.fit, self.first, self.bin):
                 g.gst_object_unref(o)
             self.bin = None

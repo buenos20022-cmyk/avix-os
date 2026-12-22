@@ -48,8 +48,22 @@ def behind():
             return  # из терминала: иначе перестал бы работать Ctrl+C
         os.setsid()
         Path("/proc/self/autogroup").write_text("10")
+        behind.on = True
     except (OSError, AttributeError):
         pass
+
+
+behind.on = False
+
+
+def hurry(video):
+    """Пока играет видео, уступать нельзя: рвутся кадры и звук. True — получилось (ядро не даёт менять чаще 10 раз в секунду)."""
+    try:
+        if behind.on:  # группа своя, рабочий стол не заденет
+            Path("/proc/self/autogroup").write_text("0" if video else "10")
+        return True
+    except OSError:
+        return False
 
 
 class GalleryError(Exception):
