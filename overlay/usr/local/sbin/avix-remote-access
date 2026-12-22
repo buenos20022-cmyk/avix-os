@@ -75,7 +75,7 @@ rdp)
         else
             # стенд в Docker: без systemd запускаем службы сами
             pgrep -x xrdp-sesman >/dev/null || /usr/sbin/xrdp-sesman
-            pgrep -x xrdp >/dev/null || XRDP_GFX_FRAMES_IN_FLIGHT=8 /usr/sbin/xrdp
+            pgrep -x xrdp >/dev/null || XRDP_GFX_FRAMES_IN_FLIGHT=16 /usr/sbin/xrdp
         fi
         ;;
     off)

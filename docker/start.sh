@@ -87,7 +87,7 @@ echo 'bluez_monitor.enabled = false' > /etc/wireplumber/bluetooth.lua.d/90-avix-
 # Удалённый рабочий стол (RDP), если его включили в «Настройки → Удалённый доступ»
 if [ -e /etc/avix/rdp-enabled ] && command -v xrdp >/dev/null; then
     rm -f /var/run/xrdp/*.pid
-    /usr/sbin/xrdp-sesman; XRDP_GFX_FRAMES_IN_FLIGHT=8 /usr/sbin/xrdp
+    /usr/sbin/xrdp-sesman; XRDP_GFX_FRAMES_IN_FLIGHT=16 /usr/sbin/xrdp
 fi
 
 echo "AVIX OS: откройте http://127.0.0.1:6080/vnc.html?autoconnect=1&resize=remote"
