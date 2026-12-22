@@ -209,6 +209,9 @@ class Grid(Gtk.Box):
         self.tile, self.want_tile, self.cols, self.total = 160, 160, 1, 0
         self.selected, self.cursor, self.anchor, self.hover = set(), -1, -1, -1
         self.press = None
+        self.band = None    # рамка выделения: [x, y начала в сетке, x, y курсора в окне, что было выбрано и остаётся]
+        self.band_before = set()  # весь прежний выбор, его возвращает Esc
+        self.band_timer = 0
         self.show_time, self.time_of = False, "taken"
         self.empty = ""
         self.adj.connect("value-changed", lambda a: self._moved())
@@ -233,6 +236,9 @@ class Grid(Gtk.Box):
         self.flat = [i for _, items in groups for i in items]
         self.cursor = next((n for n, i in enumerate(self.flat) if i.path == current), -1) if current else -1
         self.anchor, self.hover = self.cursor, -1
+        if self.band:
+            self.band[4] &= paths
+            self.band_before &= paths
         if self.selected - paths:
             self.selected &= paths
             self.emit("selection")
@@ -242,6 +248,8 @@ class Grid(Gtk.Box):
 
     def _moved(self):
         self.thumbs.moved = time.monotonic()
+        if self.band:
+            self._band_select()
         self.area.queue_draw()
 
     def set_tile(self, size):
@@ -301,6 +309,14 @@ class Grid(Gtk.Box):
                 visible.append(item)
                 self._draw_tile(area, cr, start + c, item, self.PAD + c * (self.tile + self.GAP), y, px)
         self.thumbs.want(visible, px)
+        if self.band:
+            x0, y0, x1, y1 = self._band_rect()
+            cr.rectangle(x0 + 0.5, y0 - top + 0.5, x1 - x0, y1 - y0)
+            cr.set_source_rgba(*BLUE, 0.18)
+            cr.fill_preserve()
+            cr.set_source_rgba(*BLUE, 0.9)
+            cr.set_line_width(1)
+            cr.stroke()
 
     def _draw_tile(self, area, cr, n, item, x, y, px):
         t = self.tile
@@ -401,6 +417,65 @@ class Grid(Gtk.Box):
             self.hover = n
             self.area.queue_draw()
 
+    # ---------- Рамка выделения ----------
+
+    def _band_rect(self):
+        x, y, px, py, _ = self.band
+        py += self.adj.get_value()
+        return min(x, px), min(y, py), max(x, px), max(y, py)
+
+    def _band_select(self):
+        x0, y0, x1, y1 = self._band_rect()
+        step = self.tile + self.GAP
+        first = max(0, math.ceil((x0 - self.PAD - self.tile) / step))
+        last = math.floor((x1 - self.PAD) / step)
+        paths = set(self.band[4])
+        for top, start, _, count in self.rows[max(0, bisect_right(self.tops, y0) - 1):bisect_right(self.tops, y1)]:
+            if start is not None and top + self.tile >= y0:
+                paths.update(i.path for i in self.flat[start + first:start + min(last + 1, count)])
+        self.select(paths)
+
+    def _band_start(self, x, y, state):
+        more = state & (Gdk.ModifierType.SHIFT_MASK | Gdk.ModifierType.CONTROL_MASK)
+        self.band_before = set(self.selected)
+        self.band = [x, y + self.adj.get_value(), x, y, set(self.selected) if more else set()]
+        self.band_timer = GLib.timeout_add(30, self._band_tick)
+        self._set_hover(-1)
+
+    def _band_move(self, x, y, state):
+        if not state & Gdk.ModifierType.BUTTON1_MASK:
+            self.band_end()  # кнопку отпустили за пределами сетки
+        elif [x, y] != self.band[2:4]:
+            self.band[2:4] = x, y
+            self._band_select()
+            self.area.queue_draw()
+
+    def _band_tick(self):
+        """Курсор спрашиваем сами: движение за пределами сетки до неё не доходит.
+        Рамку довели до края — сетка едет, тем быстрее, чем дальше курсор."""
+        win = self.area.get_window()
+        if not win or not self.area.get_mapped():
+            self.band_end()
+            return False
+        _, x, y, state = win.get_device_position(win.get_display().get_default_seat().get_pointer())
+        self._band_move(x, y, state)
+        if not self.band:
+            return False
+        y, height = self.band[3], self.area.get_allocated_height()
+        over = min(y - 16, 0) or max(y - height + 16, 0)
+        if over:
+            self.adj.set_value(self.adj.get_value() + max(-60, min(60, over * 0.6)))
+        return True
+
+    def band_end(self, cancel=False):
+        if not self.band:
+            return
+        self.band = None
+        GLib.source_remove(self.band_timer)
+        if cancel:
+            self.select(self.band_before)
+        self.area.queue_draw()
+
     def _press(self, w, e):
         self.area.grab_focus()
         if e.type != Gdk.EventType.BUTTON_PRESS:
@@ -419,6 +494,9 @@ class Grid(Gtk.Box):
 
     def _release(self, w, e):
         press, self.press = self.press, None
+        if e.button == 1 and self.band:
+            self.band_end()
+            return True
         if e.button != 1 or not press:
             return False
         n, circle = self.hit(e.x, e.y)
@@ -439,10 +517,18 @@ class Grid(Gtk.Box):
         return True
 
     def _motion(self, w, e):
-        if self.press and self.press[0] >= 0 and math.hypot(e.x - self.press[2], e.y - self.press[3]) > 10:
-            item = self.flat[self.press[0]]
-            self.drag_items = self.chosen() if item.path in self.selected else [item]
-            self.press = None
+        if self.band:
+            self._band_move(e.x, e.y, e.state)
+            return True
+        if self.press and math.hypot(e.x - self.press[2], e.y - self.press[3]) > 10:
+            (n, _, x, y, state), self.press = self.press, None
+            # С выделенного файла — вынести копии наружу, с любого другого места — рамка
+            if not (0 <= n < len(self.flat) and self.flat[n].path in self.selected):
+                if self.flat:
+                    self._band_start(x, y, state)
+                    self._band_move(e.x, e.y, e.state)
+                return True
+            self.drag_items = self.chosen()
             targets = Gtk.TargetList.new([])
             targets.add_uri_targets(0)
             # Только копирование: переместить исходный файл перетаскиванием нельзя
@@ -526,7 +612,7 @@ class Grid(Gtk.Box):
 
     def _tooltip(self, w, x, y, keyboard, tip):
         n = self.hit(x, y)[0]
-        if n < 0:
+        if n < 0 or self.band:
             return False
         i = self.flat[n]
         tip.set_text(f"{i.name}\n{core.date_text(i.taken)}\n{core.size_text(i.size)}"

@@ -1801,6 +1801,8 @@ class Window(Gtk.ApplicationWindow):
             self.rescan()
         elif ctrl and code == 41:
             self.search.grab_focus()
+        elif name == "Escape" and self.grid.band:
+            self.grid.band_end(cancel=True)
         elif name == "Escape" and self.search.get_text():
             self.search.set_text("")
         elif name == "Escape" and self.grid.selected:
