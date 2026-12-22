@@ -8,6 +8,7 @@ import shutil
 import sqlite3
 import subprocess
 import threading
+import time
 import uuid
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -821,15 +822,31 @@ def video_filter(edit, width, height):
     return ",".join(chain)
 
 
+def half_cpus():
+    """Половина ядер списком для taskset. На всех сразу кодировщик подвешивает рабочий стол и удалённый экран."""
+    cpus = sorted(os.sched_getaffinity(0))
+    return ",".join(map(str, cpus[len(cpus) // 2:]))
+
+
 def export_video(item, edit, start, end, target, progress, cancel):
     length = max(0.1, end - start)
     vf = video_filter(edit, item.width, item.height)
-    cmd = ["nice", "-n", "10", "ffmpeg", "-v", "error", "-nostdin", "-y", "-ss", f"{start:.3f}", "-i", item.path,
+    cmd = ["nice", "-n", "19", "taskset", "-c", half_cpus(), "ffmpeg", "-v", "error", "-nostdin", "-y", "-ss", f"{start:.3f}", "-i", item.path,
            "-t", f"{length:.3f}", "-map", "0:v:0", "-map", "0:a?", "-map_metadata", "0",
            *(["-vf", vf] if vf else []),
            "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k",
            *([] if target.endswith("mkv") else ["-movflags", "+faststart"]), "-progress", "pipe:1", target]
-    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace") as proc:
+    # Своя группа: пока играет видео, «Галерея» процессор не уступает (hurry), а кодировщик должен уступать всегда
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
+                          start_new_session=True) as proc:
+        for _ in range(5):
+            try:
+                Path(f"/proc/{proc.pid}/autogroup").write_text("19")
+                break
+            except BlockingIOError:  # ядро не даёт менять чаще 10 раз в секунду
+                time.sleep(0.12)
+            except OSError:
+                break
         tail = []
         # Отмена должна сработать, даже если ffmpeg молчит
         watcher_done = threading.Event()
