@@ -426,7 +426,21 @@ one skip instead of seconds of broken sound when the client is late.
      }
      data_index = 0;
      error = 0;
-@@ -1017,6 +1217,7 @@
+@@ -975,7 +1175,13 @@
+ 
+     LOG_DEVEL(LOG_LEVEL_DEBUG, "sound_send_close:");
+ 
++    /* AVIX: forget the lateness together with the norm. Otherwise the usual
++     * 0.3 s of the last sound looked late against a norm of zero, and every
++     * new sound lost its first 0.3 s */
+     g_best_time_diff = 0;
++    g_time_diff = 0;
++    g_skip_bytes = 0;
++    list_clear(g_ack_time_diff);
+     g_buf_index = 0;
+ 
+     /* send close msg */
+@@ -1017,6 +1223,7 @@
      int time_diff;
      int index;
      int acc;
@@ -434,7 +448,7 @@ one skip instead of seconds of broken sound when the client is late.
  
      time = g_time3();
      if (!s_check_rem_and_log(s, 3, "Parsing SNDWAV_CONFIRM"))
-@@ -1032,6 +1233,7 @@
+@@ -1032,6 +1239,7 @@
          wTimeStamp, cConfirmedBlockNo, time_diff);
  
      acc = 0;
@@ -442,7 +456,7 @@ one skip instead of seconds of broken sound when the client is late.
      list_add_item(g_ack_time_diff, time_diff);
      if (g_ack_time_diff->count >= 50)
      {
-@@ -1042,6 +1244,10 @@
+@@ -1042,6 +1250,10 @@
          for (index = 0; index < g_ack_time_diff->count; index++)
          {
              acc += list_get_item(g_ack_time_diff, index);
@@ -453,7 +467,7 @@ one skip instead of seconds of broken sound when the client is late.
          }
          acc = acc / g_ack_time_diff->count;
          if ((g_best_time_diff < 1) || (g_best_time_diff > acc))
-@@ -1049,7 +1255,10 @@
+@@ -1049,7 +1261,10 @@
              g_best_time_diff = acc;
          }
      }
@@ -465,7 +479,7 @@ one skip instead of seconds of broken sound when the client is late.
      return 0;
  }
  
-@@ -1066,7 +1275,12 @@
+@@ -1066,7 +1281,12 @@
          case 0:
              if ((g_client_does_fdk_aac || g_client_does_mp3lame) && sending_silence)
              {
@@ -479,7 +493,7 @@ one skip instead of seconds of broken sound when the client is late.
                  {
                      /* do not send data within msec_do_not_send msec after SNDC_CLOSE is sent, to avoid stutter. setting from sesman.ini */
                      return 0;
-@@ -1240,6 +1454,13 @@
+@@ -1240,6 +1460,13 @@
  {
      LOG_DEVEL(LOG_LEVEL_INFO, "sound_init:");
  
