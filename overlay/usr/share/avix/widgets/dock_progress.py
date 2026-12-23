@@ -4,14 +4,23 @@
 com.canonical.Unity.LauncherEntry, но Thunar такого не посылает. Готовую долю (сразу по всем файлам) берём из полоски
 в окне Thunar «Действия над файлами» через шину специальных возможностей AT-SPI: рисунок экрана и сами файлы не читаются.
 Пока таких окон нет, поток спит в ожидании событий X и ничего не опрашивает.
+
+Нажатие на значок во время операции док передаёт сюда (org.avix.DockProgress.Show, правка avix-progress.py в Plank):
+поднимаем окно операции. Закрытое окно Thunar прячет, не останавливая работу, и сам покажет только вместе со следующей
+операцией. Поэтому просим у него крошечную: ярлык во временной папке сеанса.
 """
+import os
+import shutil
 import sys
+import tempfile
 import threading
 import time
 
 from gi.repository import Gio, GLib
 
 APP = "application://thunar.desktop"
+FACE = """<node><interface name="org.avix.DockProgress"><method name="Show">
+<arg type="s" direction="in"/><arg type="u" direction="in"/><arg type="b" direction="out"/></method></interface></node>"""
 SPI = "org.a11y.atspi."
 BAR = 42                # роль «полоска хода» в AT-SPI
 DEFUNCT = 6             # состояние «предмета больше нет»
@@ -26,7 +35,7 @@ class Reader:
         address = session.call_sync("org.a11y.Bus", "/org/a11y/bus", "org.a11y.Bus", "GetAddress", None, None, 0, 3000, None).unpack()[0]
         flags = Gio.DBusConnectionFlags
         self.bus = Gio.DBusConnection.new_for_address_sync(address, flags.AUTHENTICATION_CLIENT | flags.MESSAGE_BUS_CONNECTION, None, None)
-        self.bars, self.looked = {}, 0.0
+        self.bars, self.looked, self.titles = {}, 0.0, set()
 
     def call(self, where, face, method, args=None):
         return self.bus.call_sync(*where, face, method, args, None, 0, 1000, None).unpack()
@@ -37,12 +46,15 @@ class Reader:
     def children(self, where):
         return self.call(where, SPI + "Accessible", "GetChildren")[0]
 
-    def look(self, where, depth=0):
+    def look(self, where, depth=0, title=None):
         for child in self.children(where):
+            if depth == 0:
+                title = self.get(child, "Accessible", "Name")
             if self.call(child, SPI + "Accessible", "GetRole")[0] == BAR:
                 self.bars.setdefault(child, 0)
+                self.titles.add(title)
             elif depth < 12:
-                self.look(child, depth + 1)
+                self.look(child, depth + 1, title)
 
     def read(self):
         """Общая доля от 0 до 1; None — файловых операций нет."""
@@ -78,7 +90,8 @@ class Reader:
 
 class DockProgress:
     def __init__(self):
-        self.shown, self.sent = None, 0.0
+        self.shown, self.sent, self.reader = None, 0.0, None
+        Gio.bus_own_name(Gio.BusType.SESSION, "org.avix.DockProgress", Gio.BusNameOwnerFlags.NONE, self.serve, None, None)
         threading.Thread(target=self.run, daemon=True).start()
 
     def show(self, part):
@@ -110,6 +123,64 @@ class DockProgress:
         except Exception as e:
             print("avix-widgets: ход копирования в доке не показывается:", e, file=sys.stderr, flush=True)
 
+    # --- нажатие на значок в доке
+    def serve(self, bus, _name):
+        bus.register_object("/org/avix/DockProgress", Gio.DBusNodeInfo.new_for_xml(FACE).interfaces[0], self.asked, None, None)
+
+    def asked(self, _bus, _sender, _path, _face, _method, args, answer):
+        launcher, when = args.unpack()
+
+        def work():
+            ok = False
+            try:
+                ok = os.path.basename(launcher) == os.path.basename(APP) and self.reader is not None and (self.raise_window(when) or self.bring_back())
+            except Exception as e:
+                print("avix-widgets: окно копирования не показано:", e, file=sys.stderr, flush=True)
+            answer.return_value(GLib.Variant("(b)", (bool(ok),)))
+        threading.Thread(target=work, daemon=True).start()
+
+    def bring_back(self):
+        """Окно закрыли: Thunar снова покажет его через 0,75 с после начала новой операции."""
+        home = tempfile.mkdtemp(prefix="avix-progress-", dir=os.environ.get("XDG_RUNTIME_DIR") or None)
+        try:
+            os.mkdir(home + "/to")
+            open(home + "/mark", "w").close()
+            uri = GLib.filename_to_uri
+            self.session.call_sync("org.xfce.FileManager", "/org/xfce/FileManager", "org.xfce.FileManager", "LinkInto",
+                                   GLib.Variant("(sassss)", (home, [uri(home + "/mark")], uri(home + "/to"), os.environ.get("DISPLAY", ""), "")),
+                                   None, 0, 3000, None)
+            for _ in range(12):
+                time.sleep(0.15)
+                if self.raise_window(0):
+                    return True
+            return False
+        finally:
+            shutil.rmtree(home, ignore_errors=True)
+
+    def raise_window(self, when):
+        """Своё соединение с X: основной поток занят опросом."""
+        from Xlib import X, display, error
+        from Xlib.protocol import event
+        titles = set(self.reader.titles)
+        d = display.Display()
+        try:
+            a, root = d.intern_atom, d.screen().root
+            found = root.get_full_property(a("_NET_CLIENT_LIST_STACKING"), 0)
+            for i in found.value if found else ():
+                w = d.create_resource_object("window", i)
+                try:
+                    names, name = w.get_wm_class(), w.get_full_property(a("_NET_WM_NAME"), 0)
+                except error.XError:
+                    continue
+                if names and names[1].lower() == "thunar" and name and name.value.decode("utf-8", "replace") in titles:
+                    root.send_event(event.ClientMessage(window=w, client_type=a("_NET_ACTIVE_WINDOW"), data=(32, [2, when, 0, 0, 0])),
+                                    event_mask=X.SubstructureRedirectMask | X.SubstructureNotifyMask)
+                    d.sync()
+                    return True
+        finally:
+            d.close()
+        return False
+
     def dialogs(self):
         """Есть ли у Thunar открытые окна-диалоги."""
         from Xlib import error
@@ -128,7 +199,7 @@ class DockProgress:
         """Опрашивать, пока есть диалог или пока идёт сама операция: окно могли закрыть, а копирование продолжается."""
         reader = None
         try:
-            reader = Reader(self.session)
+            reader = self.reader = Reader(self.session)
             while True:
                 part = reader.read()
                 if part is None or part >= 0:
@@ -139,6 +210,7 @@ class DockProgress:
         except GLib.Error as e:
             print("avix-widgets: ход копирования не прочитан:", e.message, file=sys.stderr, flush=True)
         finally:
+            self.reader = None
             self.show(None)
             if reader:
                 reader.close()

@@ -16,12 +16,14 @@ python3 /src/avix-dock-30fps.py
 python3 /src/avix-tooltip-delay.py
 python3 /src/avix-zoom-speed.py
 python3 /src/avix-desktop-shortcut.py
+python3 /src/avix-progress.py
 for text in "Затухающий отскок значков (как у мяча) вместо одинаковых прыжков по синусоиде." \
             "Увеличение значков волной на три соседа, движение по долям пикселя." \
             "Док перерисовывается не чаще такта часов (60 раз в секунду): через RDP каждая перерисовка — кадр видео." \
             "Подпись значка — после 1 секунды на нём." \
             "Рост увеличения за 100 мс, как у macOS (было 200)." \
-            "В меню значка — «Добавить ярлык на рабочий стол»."; do
+            "В меню значка — «Добавить ярлык на рабочий стол»." \
+            "Ход операции на значке толще и зелёный, нажатие показывает её окно."; do
     DEBFULLNAME="AVIX OS" DEBEMAIL="avix@localhost" dch -l +avix "$text" >/dev/null
 done
 EDITOR=true dpkg-source --commit . avix-dock >/dev/null 2>&1 || true
