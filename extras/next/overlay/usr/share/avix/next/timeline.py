@@ -1,6 +1,7 @@
 """Монтажная лента: титры сверху, клипы посередине, звук внизу. Рисуется только видимая часть."""
 import json
 import math
+import time
 
 import cairo
 import gi
@@ -15,14 +16,19 @@ PAD, RULER, TITLE_H, CLIP_H, SOUND_H, GAP = 14, 24, 26, 78, 40, 5
 EDGE, SNAP = 10, 8  # точек: ширина края для протяжки, притяжение
 TARGET = "application/x-avix-next"
 BG, LANE, TEXT, DIM = (0.098, 0.098, 0.114), (0.129, 0.129, 0.149), (0.93, 0.93, 0.95), (0.55, 0.55, 0.6)
-ACCENT, ORANGE = (0.62, 0.43, 1.0), (1.0, 0.55, 0.26)
-TITLE_C, SOUND_C, LINK_C = (0.49, 0.36, 0.86), (0.12, 0.52, 0.42), (0.16, 0.42, 0.66)
+ACCENT, SELECT = (0.62, 0.43, 1.0), (0.24, 0.62, 0.42)  # выделение — спокойный зелёный
+TITLE_C, SOUND_C, LINK_C = (0.49, 0.36, 0.86), (0.10, 0.40, 0.46), (0.16, 0.42, 0.66)
 
 
 def clock(seconds, tenths=False):
     s = max(0, seconds)
     text = f"{int(s) // 60}:{int(s) % 60:02}" if s < 3600 else f"{int(s) // 3600}:{int(s) // 60 % 60:02}:{int(s) % 60:02}"
     return text + (f",{int(s * 10) % 10}" if tenths else "")
+
+
+def ease(p):
+    p = max(0.0, min(1.0, p))
+    return 1 - (1 - p) ** 3
 
 
 def rounded(cr, x, y, w, h, r):
@@ -79,6 +85,9 @@ class Timeline(Gtk.Box):
         self.project, self.pps, self.head, self.selected = None, 60.0, 0, None
         self.drag = self.hover = self.insert = self.guide = None
         self.shift = 0  # сдвиг картинки, пока тянут левый край клипа
+        # Анимация: где что стоит (target), откуда едет (moves), что исчезает. Места — в секундах, чтобы не мешал масштаб
+        self.target, self.objects, self.moves, self.lift = {}, {}, None, None
+        self.push = 0
         self.assets = Assets(lambda: self.area.queue_draw())
         self.area = Gtk.DrawingArea(can_focus=True)
         M = Gdk.EventMask
@@ -102,9 +111,12 @@ class Timeline(Gtk.Box):
         self._font = Pango.FontDescription("Sans 8")
 
     # --- размеры ---
-    def rebuild(self):
-        """После любой правки проекта."""
+    def rebuild(self, animate=False):
+        """После любой правки проекта. animate — показать, что изменилось, движением."""
         p = self.project
+        old = {id: self._where(id) for id in self.target} if animate else {}
+        old, gone = {id: (x + self.push, w) for id, (x, w, _) in old.items()}, self.objects
+        self.push = 0
         self.places = p.layout()
         self.total = p.total()
         self.title_rows = self._rows([(t, t["start"], t["dur"]) for t in p.titles])
@@ -115,7 +127,79 @@ class Timeline(Gtk.Box):
         self.y_sound = self.y_clip + CLIP_H + GAP
         self.area.set_size_request(-1, self.y_sound + self.ns * (SOUND_H + 3) + 2)
         self._range()
+        self.objects = {q.clip["id"]: ("clips", q, 0) for q in self.places}
+        self.objects.update({t["id"]: ("titles", t, self.title_y(t)) for t in p.titles})
+        self.objects.update({x["id"]: ("sounds", x, self.sound_y(x)) for x in p.sounds})
+        self.lift, self.target = None, self._targets()
+        self.moves = None
+        if old:
+            self._animate(old, [(gone[id], old[id]) for id in old if id not in self.target])
         self.area.queue_draw()
+
+    # --- движение ---
+    def _targets(self):
+        """Где всё должно стоять. Пока клип держат мышью, соседи расступаются под него."""
+        p, fps = self.project, self.project.fps
+        out = {t["id"]: (t["start"], t["dur"]) for t in p.titles}
+        out.update({x["id"]: (x["start"], x["out"] - x["in"]) for x in p.sounds})
+        lifted = next((i for i, q in enumerate(self.places) if self.lift and q.clip["id"] == self.lift["id"]), None)
+        order = 0
+        for i, q in enumerate(self.places):
+            at = q.at
+            if lifted is not None and i != lifted:
+                held = self.places[lifted]
+                span = self.places[lifted + 1].at - held.at if lifted + 1 < len(self.places) else held.n
+                at += (span if order >= self.lift["to"] else 0) - (span if i > lifted else 0)
+                order += 1
+            out[q.clip["id"]] = at / fps, q.n / fps
+        return out
+
+    def _where(self, id):
+        """Где предмет сейчас: начало и длина в секундах, видимость."""
+        if self.lift and id == self.lift["id"]:
+            return self.lift["at"], self.target[id][1], 1.0
+        x, w = self.target[id]
+        m = self.moves
+        if not m:
+            return x, w, 1.0
+        p = self._progress()
+        slide = ease((p - 0.35) / 0.65) if m["gone"] else ease(p)  # сначала растворится лишнее, потом сомкнётся лента
+        if id not in m["old"]:
+            return x, w, slide
+        a, b = m["old"][id]
+        x, w = a + (x - a) * slide, b + (w - b) * slide
+        if id in m["cut"]:  # половинки расходятся от разреза и встают на место
+            gap = min(w * 0.4, math.sin(math.pi * p) * 11 / self.pps)
+            x, w = x + (gap if id == m["cut"][1] else 0), w - gap
+        return x, w, 1.0
+
+    def _progress(self):
+        m = self.moves
+        if m["began"] is None:
+            return 0.0
+        return min(1.0, (time.monotonic() - m["began"]) / m["time"])
+
+    def _animate(self, old, gone=()):
+        cut = ()
+        for id, (x, w) in self.target.items():
+            if id not in old:
+                for k, (a, b) in self.target.items():
+                    if k in old and self.objects[k][0] == self.objects[id][0] and abs(a + b - x) < 0.05 and x + w <= sum(old[k]) + 0.05:
+                        cut, old[id], old[k] = (k, id), (x, w), (a, b)
+                        break
+        near = lambda a, b: abs(a[0] - b[0]) + abs(a[1] - b[1]) < 1e-3  # noqa: E731
+        if not gone and not cut and all(id in old and near(old[id], t) for id, t in self.target.items()):
+            return
+        self.moves = move = {"old": old, "gone": list(gone), "cut": cut, "began": None, "time": 0.38 if gone or cut else 0.2}
+
+        def step():
+            if self.moves is not move:
+                return False
+            if move["began"] is not None and self._progress() >= 1:
+                self.moves = None
+            self.area.queue_draw()
+            return self.moves is move
+        GLib.timeout_add(33, step)
 
     @staticmethod
     def _rows(items):
@@ -196,18 +280,31 @@ class Timeline(Gtk.Box):
         cr.rectangle(0, self.y_clip, width, CLIP_H)
         cr.fill()
         self._ruler(cr, left, right)
-        for t in self.project.titles:
-            self._title(cr, t, left, right)
-        for p in self.places:
-            x, w = self.x(p.at), p.n / self.project.fps * self.pps
-            if x < right and x + w > left:
-                self._clip(cr, p, x, w, left, right)
-        for i, p in enumerate(self.places[:-1]):
-            x = self.x(self.places[i + 1].at + p.tout / 2)
-            if left - 20 < x < right + 20:
-                self._joint(cr, p, x)
-        for s in self.project.sounds:
-            self._sound(cr, s, left, right)
+        if self.moves and self.moves["began"] is None:
+            self.moves["began"] = time.monotonic()  # отсчёт с первого кадра: подготовка не съедает движение
+        for kind in ("titles", "clips", "sounds"):
+            for id, (k, item, y) in sorted(self.objects.items(), key=lambda o: o[0] == self.selected):  # выделенный поверх соседей
+                if k == kind and not (self.lift and self.lift["id"] == id):
+                    self._item(cr, k, item, y, self._where(id), left, right)
+        if self.moves:
+            fade = 1 - ease(self._progress() / 0.6)
+            for (k, item, y), (at, length) in self.moves["gone"]:
+                self._item(cr, k, item, y, (at, length, fade), left, right)
+            if cut := self.moves["cut"]:
+                kind, _, y = self.objects[cut[1]]
+                x = self.x(self.target[cut[1]][0] * self.project.fps)
+                y, h = (self.y_clip - 5, CLIP_H + 10) if kind == "clips" else (y - 2, (TITLE_H if kind == "titles" else SOUND_H) + 4)
+                cr.set_source_rgba(1, 1, 1, 1 - self._progress())
+                cr.rectangle(x - 1, y, 2, h)
+                cr.fill()
+        if not self.lift:
+            for i, p in enumerate(self.places[:-1]):
+                x = self.x((self._where(self.places[i + 1].clip["id"])[0]) * self.project.fps + p.tout / 2)
+                if left - 20 < x < right + 20:
+                    self._joint(cr, p, x)
+        else:
+            k, item, y = self.objects[self.lift["id"]]
+            self._item(cr, k, item, y, (*self._where(self.lift["id"])[:2], 0.88), left, right, rise=7)
         if not self.places:
             self._text(cr, "Перетащите сюда видео и фото или нажмите «+» в медиатеке", PAD + 8, self.y_clip + 31, width, DIM)
         if not self.project.sounds:
@@ -215,11 +312,11 @@ class Timeline(Gtk.Box):
         if not self.project.titles:
             self._text(cr, "T  Титры", PAD + 8, RULER + GAP + 6, 200, (0.36, 0.36, 0.41))
         if self.insert is not None:
-            cr.set_source_rgb(*ORANGE)
+            cr.set_source_rgb(*SELECT)
             cr.rectangle(self.insert - 2, self.y_clip - 4, 4, CLIP_H + 8)
             cr.fill()
         if self.guide is not None:
-            cr.set_source_rgb(*ORANGE)
+            cr.set_source_rgb(*SELECT)
             cr.rectangle(self.x(self.guide), RULER, 1, height)
             cr.fill()
         x = self.x(self.head)
@@ -228,6 +325,32 @@ class Timeline(Gtk.Box):
         cr.fill()
         rounded(cr, round(x) - 6, 3, 12, 12, 4)
         cr.fill()
+
+    def _item(self, cr, kind, item, y, where, left, right, rise=0):
+        """Нарисовать предмет там, где он сейчас. rise — насколько приподнят над лентой."""
+        at, length, alpha = where
+        x, w = self.x(at * self.project.fps), length * self.pps
+        if x > right or x + w < left or alpha <= 0:
+            return
+        if rise:
+            for k in (6, 3):  # тень под поднятым клипом
+                rounded(cr, x - k + 2, self.y_clip - k + 3, w + k * 2, CLIP_H + k * 2, 9)
+                cr.set_source_rgba(0, 0, 0, 0.28)
+                cr.fill()
+        cr.save()
+        cr.translate(0, -rise)
+        if alpha < 1:
+            cr.push_group()
+        if kind == "clips":
+            self._clip(cr, item, x, w, left, right)
+        elif kind == "titles":
+            self._title(cr, item, x, w - 1, y)
+        else:
+            self._sound(cr, item, x, w - 1, y, left, right)
+        if alpha < 1:
+            cr.pop_group_to_source()
+            cr.paint_with_alpha(alpha)
+        cr.restore()
 
     def _ruler(self, cr, left, right):
         step = next((s for s in (0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800) if s * self.pps >= 64), 3600)
@@ -246,28 +369,29 @@ class Timeline(Gtk.Box):
         """Выделение: толстая рамка с ручками по бокам, за которые тянут край."""
         if id != self.selected:
             return
-        handle = min(EDGE, w / 4)
+        handle = min(7, w / 4)
         cr.save()
         rounded(cr, x, y, w, h, r)
         cr.clip()
-        cr.set_source_rgb(*ORANGE)
-        cr.rectangle(x, y, w, 4)
-        cr.rectangle(x, y + h - 4, w, 4)
+        cr.set_source_rgb(*SELECT)
+        cr.rectangle(x, y, w, 2.5)
+        cr.rectangle(x, y + h - 2.5, w, 2.5)
         cr.rectangle(x, y, handle, h)
         cr.rectangle(x + w - handle, y, handle, h)
         cr.fill()
-        cr.set_source_rgba(0, 0, 0, 0.75)  # тёмная кромка внутри: рамка видна и на оранжевом, и на светлом кадре
-        cr.set_line_width(1.5)
-        cr.rectangle(x + handle + 0.75, y + 4.75, max(0, w - handle * 2 - 1.5), h - 9.5)
+        cr.set_source_rgba(0, 0, 0, 0.6)  # тёмная кромка внутри: рамка видна и на зелёном, и на светлом кадре
+        cr.set_line_width(1)
+        cr.rectangle(x + handle + 0.5, y + 3, max(0, w - handle * 2 - 1), h - 6)
         cr.stroke()
         if w > 30:
             for hx in (x + handle / 2 - 1, x + w - handle / 2 - 1):
                 rounded(cr, hx, y + h * 0.3, 2, h * 0.4, 1)
-            cr.set_source_rgb(0.2, 0.08, 0)
+            cr.set_source_rgb(1, 1, 1)
             cr.fill()
         cr.restore()
-        rounded(cr, x - 1, y - 1, w + 2, h + 2, r + 1)
-        cr.set_source_rgb(1, 1, 1)
+        rounded(cr, x - 0.5, y - 0.5, w + 1, h + 1, r + 0.5)
+        cr.set_source_rgba(1, 1, 1, 0.85)
+        cr.set_line_width(1)
         cr.stroke()
 
     def _clip(self, cr, p, x, w, left, right):
@@ -322,10 +446,6 @@ class Timeline(Gtk.Box):
             cr.fill()
             self._text(cr, text, x + 20, y + 9, w - 38)
         cr.restore()
-        if self.drag and self.drag["part"] == "body" and self.drag["id"] == c["id"] and self.insert is not None:
-            cr.set_source_rgba(*BG, 0.6)
-            rounded(cr, x, y, w, CLIP_H, 6)
-            cr.fill()
         self._frame_line(cr, c["id"], x, y, w, CLIP_H)
 
     def _wave(self, cr, waves, a, b, x, start, speed, base, height, volume):
@@ -353,7 +473,7 @@ class Timeline(Gtk.Box):
         r = 11 if on or hot or chosen else 6
         cr.new_path()
         cr.arc(x, y, r, 0, 7)
-        cr.set_source_rgb(*(ORANGE if chosen else ACCENT if on else (0.24, 0.24, 0.28)))
+        cr.set_source_rgb(*(SELECT if chosen else ACCENT if on else (0.24, 0.24, 0.28)))
         cr.fill_preserve()
         cr.set_source_rgb(*BG)
         cr.set_line_width(2)
@@ -363,22 +483,14 @@ class Timeline(Gtk.Box):
             Gdk.cairo_set_source_pixbuf(cr, pb, x - 6, y - 6)
             cr.paint()
 
-    def _title(self, cr, t, left, right):
-        x, w = self.x(t["start"] * self.project.fps), t["dur"] * self.pps - 1
-        if x > right or x + w < left:
-            return
-        y = self.title_y(t)
+    def _title(self, cr, t, x, w, y):
         rounded(cr, x, y, w, TITLE_H, 6)
         cr.set_source_rgb(*TITLE_C)
         cr.fill()
         self._text(cr, "T  " + t["text"], x + 15, y + 6, w - 28)
         self._frame_line(cr, t["id"], x, y, w, TITLE_H)
 
-    def _sound(self, cr, s, left, right):
-        x, w = self.x(s["start"] * self.project.fps), (s["out"] - s["in"]) * self.pps - 1
-        if x > right or x + w < left:
-            return
-        y = self.sound_y(s)
+    def _sound(self, cr, s, x, w, y, left, right):
         cr.save()
         rounded(cr, x, y, w, SOUND_H, 6)
         cr.clip()
@@ -479,7 +591,16 @@ class Timeline(Gtk.Box):
             return True
         d["moved"] = True
         if d["kind"] == "clips" and d["part"] == "body":
-            self._set_insert(e.x)
+            to, i = self.place_at(e.x), self.project.find(d["id"])[1]
+            to, held = to - (to > i), self.lift
+            at = self.places[i].at / self.project.fps + dx / self.pps
+            if not held or held["to"] != to:  # соседи расступаются на новом месте
+                old = {id: self._where(id)[:2] for id in self.target}
+                self.lift = {"id": d["id"], "at": at, "to": to}
+                self.target = self._targets()
+                self._animate(old)
+            self.lift["at"] = at
+            area.queue_draw()
             return True
         self.project.begin()
         item = self.project.find(d["id"])[2]
@@ -569,16 +690,15 @@ class Timeline(Gtk.Box):
             return True
         if d["kind"] == "clips" and d["part"] == "body":
             to, i = self.place_at(e.x), self.project.find(d["id"])[1]
-            self._set_insert(None)
             to -= to > i
             if to != i:
                 clips = self.project.clips
                 self.project.edit(lambda: clips.insert(to, clips.pop(i)), ripple=True)
                 self.on.changed()
             else:
-                area.queue_draw()
+                self.rebuild(True)
             return True
-        self.shift = 0
+        self.push, self.shift = self.shift / self.pps, 0
         if d["kind"] == "clips":
             self.project.ripple()
         self.project.commit()

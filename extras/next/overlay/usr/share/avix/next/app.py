@@ -526,7 +526,7 @@ class Window(Gtk.ApplicationWindow):
         self.stop()
         if self.selected and not self.project.find(self.selected.removeprefix("trans:"))[2]:
             self.selected = self.line.selected = None
-        self.line.rebuild()
+        self.line.rebuild(True)
         self.head = max(0, min(self.head, self.line.total - 1))
         self.line.set_head(self.head)
         self.refresh()
@@ -779,8 +779,8 @@ class Window(Gtk.ApplicationWindow):
                     cr.restore()
                 else:
                     g = cairo.LinearGradient(0, 0, w, h)
-                    g.add_color_stop_rgb(0, 0.13, 0.55, 0.45)
-                    g.add_color_stop_rgb(1, 0.08, 0.27, 0.3)
+                    g.add_color_stop_rgb(0, 0.12, 0.47, 0.54)
+                    g.add_color_stop_rgb(1, 0.07, 0.23, 0.3)
                     cr.set_source(g)
                     cr.paint()
                     Gdk.cairo_set_source_pixbuf(cr, icon("music", 26), w / 2 - 13, h / 2 - 13)
@@ -1183,7 +1183,7 @@ class Window(Gtk.ApplicationWindow):
             picture(self.surface, cr, w, h)
             cr.restore()
             if self.grab and self.grab["moved"]:
-                cr.set_source_rgba(1, 0.55, 0.26, 0.8)
+                cr.set_source_rgba(0.24, 0.62, 0.42, 0.9)
                 cr.rectangle(w / 2, 0, 1, h)
                 cr.rectangle(0, h / 2, w, 1)
                 cr.fill()
