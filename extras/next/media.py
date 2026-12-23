@@ -1,0 +1,234 @@
+"""Исходные файлы: сведения, миниатюры, киноплёнка для ленты, форма звука. Всё складывается в ~/.cache/avix-next."""
+import array
+import hashlib
+import json
+import os
+import subprocess
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+VIDEO = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v", ".3gp", ".mts", ".m2ts", ".ts", ".mpg", ".mpeg", ".wmv", ".flv", ".ogv", ".gif"}
+PHOTO = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff", ".heic", ".heif", ".avif"}
+SOUND = {".mp3", ".m4a", ".aac", ".wav", ".ogg", ".oga", ".opus", ".flac", ".wma", ".aif", ".aiff"}
+STRIP_H = 72  # высота киноплёнки
+PEAKS = 50  # отметок громкости в секунду
+FFMPEG = ["ffmpeg", "-v", "error", "-nostdin"]
+_info, _lock = {}, threading.Lock()
+pool = ThreadPoolExecutor(2)  # не больше двух фоновых задач, чтобы не мешать просмотру
+
+
+def low():
+    """Фоновые процессы уступают просмотру и рабочему столу."""
+    os.nice(15)
+
+
+def kind_of(path):
+    ext = Path(path).suffix.lower()
+    return "video" if ext in VIDEO else "photo" if ext in PHOTO else "sound" if ext in SOUND else None
+
+
+def cache(path, tail):
+    s = os.stat(path)
+    name = hashlib.sha1(f"{os.path.abspath(path)}|{s.st_mtime_ns}|{s.st_size}".encode()).hexdigest()
+    folder = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "avix-next"
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return folder / f"{name}{tail}"
+
+
+def _make(path, tail, build):
+    """Готовый файл из кэша. Пишется рядом и переименовывается: обрыв не оставит битый файл."""
+    out = cache(path, tail)
+    if not out.exists():
+        temp = out.with_name(f"{out.stem}-{os.getpid()}-{threading.get_ident()}{out.suffix}")
+        try:
+            build(temp)
+            os.replace(temp, out)
+        finally:
+            temp.unlink(missing_ok=True)
+    return str(out)
+
+
+def _rate(text):
+    try:
+        a, b = text.split("/")
+        return float(a) / float(b)
+    except (ValueError, ZeroDivisionError, AttributeError):
+        return 0.0
+
+
+def probe(path):
+    """Сведения о файле. ValueError, если открыть нельзя."""
+    path = str(path)
+    try:
+        s = os.stat(path)
+    except OSError:
+        raise ValueError("Файл не найден") from None
+    key = path, s.st_mtime_ns, s.st_size
+    with _lock:
+        if key in _info:
+            return _info[key]
+    kind = kind_of(path)
+    if kind == "photo":
+        w, h = photo_size(path)
+        info = {"kind": "photo", "dur": 0.0, "w": w, "h": h, "audio": False}
+    else:
+        r = subprocess.run(["ffprobe", "-v", "error", "-of", "json", "-show_streams", "-show_format", "file:" + path],
+                           capture_output=True, timeout=60)
+        data = json.loads(r.stdout or b"{}")
+        streams = data.get("streams") or []
+        video = next((x for x in streams if x.get("codec_type") == "video" and not x.get("disposition", {}).get("attached_pic")), None)
+        audio = any(x.get("codec_type") == "audio" for x in streams)
+        if not video and not audio:
+            raise ValueError("Не удалось прочитать файл")
+        dur = float(data.get("format", {}).get("duration") or 0)
+        if video:
+            # Кадры кончаются раньше звука: конец клипа — по картинке
+            dur = float(video.get("duration") or 0) or dur
+            w, h = int(video["width"]), int(video["height"])
+            turn = next((int(x["rotation"]) for x in video.get("side_data_list", []) if "rotation" in x), 0)
+            if turn % 180:
+                w, h = h, w
+            info = {"kind": "video", "dur": dur, "w": w, "h": h, "audio": audio, "fps": _rate(video.get("avg_frame_rate")),
+                    "codec": video.get("codec_name"),
+                    "matrix": video.get("color_space"), "hdr": video.get("color_transfer") in ("arib-std-b67", "smpte2084")}
+        else:
+            info = {"kind": "sound", "dur": dur, "w": 0, "h": 0, "audio": True}
+        if dur <= 0:
+            raise ValueError("Не удалось узнать длину файла")
+    with _lock:
+        _info[key] = info
+    return info
+
+
+HDR = "zscale=t=linear:npl=203,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p"
+
+
+def heavy(info):
+    """Процессору тяжело показывать такое видео на лету."""
+    return info["kind"] == "video" and (info["codec"] in ("hevc", "av1", "vp9") or info["w"] * info["h"] * (info["fps"] or 30) > 1300 * 740 * 31)
+
+
+def light(path):
+    """Готовая лёгкая копия для просмотра или None."""
+    try:
+        out = cache(path, "-light.mp4")
+        return str(out) if out.exists() else None
+    except OSError:
+        return None
+
+
+def make_light(path):
+    """Лёгкая копия без звука: 540 точек по короткой стороне, частые опорные кадры. Экспорт её не использует."""
+    info = probe(path)
+
+    def build(out):
+        source = "" if info.get("matrix") or info["h"] < 720 else ":in_color_matrix=bt709"
+        size = "scale=-2:'min(540,ih)'" if info["w"] >= info["h"] else "scale='min(540,iw)':-2"
+        chain = f"{size}{source}," + (HDR + "," if info["hdr"] else "") + "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p"
+        _run([*FFMPEG, "-threads", "2", "-i", "file:" + path, "-an", "-sn", "-dn", "-map_metadata", "-1", "-vf", chain, "-fps_mode", "passthrough",
+              "-c:v", "libx264", "-preset", "ultrafast", "-crf", "24", "-g", "15", "-threads", "2", "-colorspace", "bt709", "-color_range", "tv",
+              "-y", "file:" + str(out)])
+    return _make(path, "-light.mp4", build)
+
+
+def tidy(days=45):
+    """Убрать из кэша то, чем давно не пользовались."""
+    import time
+    folder = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "avix-next"
+    for f in folder.glob("*-*.*"):
+        try:
+            s = f.stat()
+            if max(s.st_atime, s.st_mtime) < time.time() - days * 86400:
+                f.unlink()
+        except OSError:
+            pass
+
+
+def _photo(path):
+    import gi
+    gi.require_version("GdkPixbuf", "2.0")
+    from gi.repository import GdkPixbuf, GLib
+    try:  # через GdkPixbuf открываются и HEIC, и повёрнутые снимки
+        w, h = GdkPixbuf.Pixbuf.get_file_info(path)[1:]
+        if max(w, h) > 4096:
+            pb = GdkPixbuf.Pixbuf.new_from_file_at_size(path, 4096, 4096)
+        else:
+            pb = GdkPixbuf.Pixbuf.new_from_file(path)
+        return pb.apply_embedded_orientation()
+    except GLib.Error as e:
+        raise ValueError(f"Не удалось открыть фото: {e.message}") from None
+
+
+def photo_size(path):
+    from PIL import Image
+    try:
+        with Image.open(path) as im:
+            w, h = im.size
+            return (h, w) if im.getexif().get(0x0112, 1) >= 5 else (w, h)
+    except Exception:
+        pb = _photo(path)
+        return pb.get_width(), pb.get_height()
+
+
+def photo_file(path):
+    """Фото в виде PNG, понятном ffmpeg: повёрнутое как надо, не больше 4096 точек."""
+    return _make(path, "-photo.png", lambda out: _photo(path).savev(str(out), "png", ["compression"], ["1"]))
+
+
+def _run(args, **kw):
+    r = subprocess.run(args, capture_output=True, preexec_fn=low, **kw)
+    if r.returncode:
+        raise ValueError(r.stderr.decode("utf-8", "replace").strip()[-300:] or "ffmpeg не справился")
+    return r.stdout
+
+
+def thumb(path):
+    info = probe(path)
+    if info["kind"] == "sound":
+        return None
+
+    def build(out):
+        source = photo_file(path) if info["kind"] == "photo" else path
+        seek = [] if info["kind"] == "photo" else ["-ss", f"{min(1.0, info['dur'] * 0.2):.2f}"]
+        _run([*FFMPEG, *seek, "-i", "file:" + source, "-frames:v", "1", "-vf", "scale=320:240:force_original_aspect_ratio=decrease",
+              "-q:v", "4", "-update", "1", "-y", "file:" + str(out)], timeout=60)
+    return _make(path, "-thumb.jpg", build)
+
+
+def strip_plan(info):
+    """Сколько кадров в киноплёнке, их ширина и шаг в секундах."""
+    width = max(16, min(240, round(STRIP_H * info["w"] / max(1, info["h"]) / 2) * 2))
+    n = max(1, min(120, 30000 // width, int(info["dur"]) + 1))
+    return n, width, info["dur"] / n
+
+
+def strip(path):
+    """Киноплёнка: один длинный снимок, кадры подряд. Читаются только опорные кадры, поэтому быстро."""
+    info = probe(path)
+
+    def build(out):
+        if info["kind"] == "photo":
+            source, n, args = photo_file(path), 1, []
+            width = max(16, min(240, round(STRIP_H * info["w"] / max(1, info["h"]) / 2) * 2))
+            vf = f"scale={width}:{STRIP_H}"
+        else:
+            source, args = path, (["-skip_frame", "nokey"] if info["dur"] > 20 else [])
+            n, width, step = strip_plan(info)
+            vf = f"fps={1 / step:.6f}:start_time=0:round=up,scale={width}:{STRIP_H},tpad=stop=-1:stop_mode=clone,tile={n}x1"
+        _run([*FFMPEG, "-threads", "2", *args, "-i", "file:" + source, "-an", "-vf", vf, "-frames:v", "1", "-q:v", "4", "-update", "1",
+              "-y", "file:" + str(out)], timeout=900)
+    return _make(path, "-strip.jpg", build)
+
+
+def peaks(path):
+    """Громкость по времени, байт на 1/50 секунды."""
+    def build(out):
+        rate, step = PEAKS * 80, 80
+        p = subprocess.Popen([*FFMPEG, "-i", "file:" + path, "-vn", "-ac", "1", "-ar", str(rate), "-f", "s16le", "-"],
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, preexec_fn=low)
+        with open(out, "wb") as f, p:
+            while data := p.stdout.read(step * 2 * 500):
+                a = array.array("h", data[:len(data) // 2 * 2])
+                f.write(bytes(min(255, max(max(a[i:i + step]), -min(a[i:i + step])) >> 7) for i in range(0, len(a), step)))
+    return Path(_make(path, "-peaks.bin", build)).read_bytes()
