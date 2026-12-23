@@ -11,7 +11,7 @@ from pathlib import Path
 
 ROOT = tempfile.TemporaryDirectory()
 os.environ["XDG_CACHE_HOME"], os.environ["XDG_DATA_HOME"] = ROOT.name + "/cache", ROOT.name + "/data"
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "overlay/usr/share/avix/next"))
 import media  # noqa: E402
 import render  # noqa: E402
 from model import CLIP, SOUND, TITLE, Project, make, projects  # noqa: E402

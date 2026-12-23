@@ -2,7 +2,7 @@
 """Значки AVIX NEXT: один лист 6×4 у OpenAI (низкое качество) и нарезка на файлы.
 
 make-icons.py order   — заказать лист (платно, один запрос), ключ берётся из настроек «Галереи»
-make-icons.py cut     — нарезать icons/sheet.webp
+make-icons.py cut     — нарезать tools/sheet.webp
 """
 import base64
 import io
@@ -14,8 +14,9 @@ from pathlib import Path
 
 from PIL import Image, ImageChops, ImageDraw
 
-ICONS = Path(__file__).resolve().parent.parent / "icons"
-SHEET = ICONS / "sheet.webp"
+HERE = Path(__file__).resolve().parent
+SHARE = HERE.parent / "overlay/usr/share"
+ICONS, SHEET = SHARE / "avix/next/icons", HERE / "sheet.webp"
 NAMES = """app media music title transition background
 play pause split undo redo trash
 sound mute speed crop wand sliders
@@ -68,7 +69,7 @@ def cut():
                 pad = max(1, size // 16)
                 out = Image.new("RGBA", (size, size))
                 out.paste(big.resize((size - 2 * pad,) * 2, Image.LANCZOS), (pad, pad))
-                out.save(ICONS / f"{size}.png")
+                out.save(SHARE / f"icons/hicolor/{size}x{size}/apps/avix-next.png")
         else:
             side *= 1.06
             mask = light.crop(tuple(round(v) for v in (mx - side / 2, my - side / 2, mx + side / 2, my + side / 2)))

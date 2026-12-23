@@ -7,7 +7,7 @@ camera/    — камера компьютера, с которого подкл
 picom/     — композитор picom v13: анимации окон (сборка: build-picom.sh).
 plank/     — док Plank из Ubuntu с затухающим отскоком значков (сборка: build-plank.sh).
 gallery/   — «Галерея»: фото и видео пользователя, просмотр и правка (Ubuntu 24.04, x86 и arm64).
-next/      — AVIX NEXT: лёгкий видеоредактор, ставится в домашнюю папку (install.sh), в сборку не входит.
+next/      — AVIX NEXT: лёгкий видеоредактор (Ubuntu 24.04, x86 и arm64). Только себе, без root — install-user.sh.
 multidisk/ — «Мультидиск»: Яндекс Диск, Google Диск и OneDrive в одном окне (Ubuntu 24.04, x86 и arm64).
 Пакеты xrdp, xorgxrdp и Plank закреплены (apt-mark hold): обновления безопасности для них
 нужно переносить пересборкой.

@@ -1,0 +1,3 @@
+#!/bin/sh
+# AVIX NEXT: лёгкий видеоредактор. Можно передать файлы: avix-next видео.mp4 музыка.mp3
+exec /usr/bin/python3 -I /usr/share/avix/next/app.py "$@"

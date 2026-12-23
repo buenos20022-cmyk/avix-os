@@ -1,13 +1,18 @@
 # AVIX NEXT
 
-Лёгкий видеоредактор по образцу iMovie: GTK 3, cairo и ffmpeg, без новых пакетов. Установка для текущего пользователя: `./install.sh`.
+Лёгкий видеоредактор по образцу iMovie: GTK 3, cairo и ffmpeg, без новых пакетов. Входит в сборку ISO.
+
+Установка для всех: `sudo bash extras/next/install.sh`, код ляжет в `/usr/share/avix/next`, запуск — `avix-next`.
+Только себе и без пароля: `./install-user.sh`. Домашняя копия важнее системной: её ярлык заслоняет общий.
+
+Код — в `overlay/usr/share/avix/next`:
 
 - `model.py` — проект: клипы встык, титры, звук, отмена, сохранение. Без окон и ffmpeg.
 - `media.py` — сведения о файлах, миниатюры, киноплёнка, громкость, лёгкие копии для просмотра.
 - `render.py` — кадры и звук фильма, титры, переходы, экспорт. Один код для просмотра и готового файла.
 - `player.py` — просмотр: звук в PulseAudio (ctypes), картинка подстраивается под звук.
 - `timeline.py` — монтажная лента. `app.py` — окно.
-- `tools/make-icons.py` — значки: один лист OpenAI (`icons/sheet.webp`) и нарезка.
+- `tools/make-icons.py` — значки: один лист OpenAI (`tools/sheet.webp`) и нарезка.
 
 Тесты: `python3 extras/next/tests/test_core.py` (ролики делает сам ffmpeg, окна не открываются).
 

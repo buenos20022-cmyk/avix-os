@@ -10,6 +10,7 @@ for f in \
   /opt/multidisk/player.py /opt/multidisk/sendto.py /opt/multidisk/views.py \
   /usr/share/avix/gallery/ai.py /usr/share/avix/gallery/app.py /usr/share/avix/gallery/core.py \
   /usr/share/avix/gallery/heif.py /usr/share/avix/gallery/player.py /usr/share/avix/gallery/widgets.py \
+  /usr/share/avix/next/app.py /usr/share/avix/next/render.py /usr/share/avix/next/timeline.py \
   /usr/local/bin/avix-dock /usr/local/bin/avix-apps-menu /usr/share/avix/punto/avix_punto.py
 do
   if [ -f "$f" ]; then printf '%s  %s  %s\n' "$(sha256sum "$f" | cut -c1-16)" "$(stat -c '%U %a' "$f")" "$f"

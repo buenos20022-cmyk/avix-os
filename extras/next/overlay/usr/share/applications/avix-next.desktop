@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=AVIX NEXT
+Comment=Light video editor
+Comment[ru]=Лёгкий видеоредактор: склейка, титры, переходы, музыка
+Exec=avix-next %F
+Icon=avix-next
+Terminal=false
+StartupNotify=true
+StartupWMClass=avix-next
+Categories=AudioVideo;Video;AudioVideoEditing;
+Keywords=video;editor;montage;movie;видео;монтаж;редактор;фильм;ролик;титры;imovie;

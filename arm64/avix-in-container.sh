@@ -72,6 +72,9 @@ for f in /usr/local/bin/picom /usr/lib/avix/thunar-avix.so; do ! ldd "$f" | grep
 log "Галерея"
 bash "$A/extras/gallery/install.sh"
 
+log "AVIX NEXT"
+bash "$A/extras/next/install.sh"
+
 log "Мультидиск"
 bash "$A/extras/multidisk/install.sh"
 
