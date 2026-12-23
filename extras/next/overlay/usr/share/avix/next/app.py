@@ -226,6 +226,10 @@ class Window(Gtk.ApplicationWindow):
         self.screen.connect("button-press-event", self._screen_press)
         self.screen.connect("motion-notify-event", self._screen_move)
         self.screen.connect("button-release-event", self._screen_release)
+        # Файл можно бросить и на экран просмотра: он встанет в конец фильма
+        self.screen.drag_dest_set(Gtk.DestDefaults.ALL, [Gtk.TargetEntry.new("text/uri-list", 0, 1)], Gdk.DragAction.COPY)
+        self.screen.connect("drag-data-received", lambda w, c, x, y, data, *a: self.add_files(self._paths(data.get_uris()),
+                                                                                            (self.line.total, len(self.project.clips))))
         self.grab = None
         view.pack_start(self.screen, True, True, 0)
         view.pack_start(self._transport(), False, False, 0)
@@ -1023,8 +1027,8 @@ class Window(Gtk.ApplicationWindow):
     def _inspector(self):
         place = self.selected, self.tab
         old = self.right.get_children()
-        keep = old[0].get_vadjustment().get_value() if old and getattr(self, "_place", None) == place else 0
-        self._place = place
+        keep = old[0].get_vadjustment().get_value() if old and getattr(self, "_shown", None) == place else 0
+        self._shown = place
         for w in old:
             w.destroy()
         self.__dict__.pop("text", None)

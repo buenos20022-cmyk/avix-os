@@ -242,6 +242,16 @@ class Core(unittest.TestCase):
         for tone in render.TONES:
             self.assertGreater(out(eq=tone, denoise=0.5), -70, tone)
 
+    def test_names(self):
+        """Поле с именем метода затирает метод: так однажды перестали вставать клипы на ленту."""
+        import ast
+        for name in ("app", "timeline", "player", "render", "model"):
+            for c in [n for n in ast.walk(ast.parse(Path(render.__file__).with_name(name + ".py").read_text())) if isinstance(n, ast.ClassDef)]:
+                methods = {n.name for n in c.body if isinstance(n, ast.FunctionDef)}
+                fields = {n.attr for n in ast.walk(c) if isinstance(n, ast.Attribute) and isinstance(n.ctx, ast.Store)
+                          and isinstance(n.value, ast.Name) and n.value.id == "self"}
+                self.assertFalse(methods & fields, f"{name}.{c.name}")
+
     def test_export(self):
         p = self.project(clip(self.red, 0, 2, speed=2.0), clip(self.blue, mute=True), clip(self.tall, fit="blur"),
                          sounds=[make(SOUND, path=self.red, start=4.5, out=2.0)], titles=[make(TITLE, dur=1.0)])
