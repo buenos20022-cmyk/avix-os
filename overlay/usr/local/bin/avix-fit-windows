@@ -33,6 +33,7 @@ A = {n: d.intern_atom(n) for n in (
     "_NET_WM_WINDOW_TYPE", "_NET_WM_WINDOW_TYPE_NORMAL", "_NET_WM_WINDOW_TYPE_DIALOG",
     "_NET_MOVERESIZE_WINDOW", "_GTK_FRAME_EXTENTS", "WM_WINDOW_ROLE")}
 MARGIN = 8
+GRIP = 120             # столько точек окна по ширине должно остаться на экране, чтобы его можно было взять мышью
 
 
 def prop(win, name, kind=Xatom.CARDINAL):
@@ -79,6 +80,8 @@ def fit(wid):
     max_w = ww - left - right - 2 * MARGIN
     max_h = wh - top - bottom - 2 * MARGIN
     if vw <= max_w and vh <= max_h:
+        if wid in seen and seen[wid].placed:
+            return
         # размер подходит, но после смены разрешения окно может остаться за краем экрана
         # (заголовок с кнопками под верхней панелью или выше экрана): вернуть его в рабочую область
         try:
@@ -195,6 +198,7 @@ class Win:
         # pos — левый верхний угол видимой части вместе с рамкой, edge — его отступ от угла самого окна
         self.size, self.pos, self.edge, self.big, self.due, self.known = None, None, (0, 0), False, None, False
         self.last, self.last_at = None, None
+        self.placed = False            # место вернули мы: в рабочую область не втягивать, пока экран прежний
         if self.key:
             self.win.change_attributes(event_mask=X.StructureNotifyMask)
 
@@ -233,9 +237,15 @@ class Win:
                 x, y = x + 32, y + 32
         else:                                     # место ещё неизвестно: середина окна остаётся там же
             x, y = pos[0] + (size[0] - w) // 2, pos[1] + (size[1] - h) // 2
-        # за рабочую область окно не выходит
-        x = max(wx, min(x, wx + ww - (w - gl - gr + left + right)))
-        y = max(wy, min(y, wy + wh - (h - gt - gb + top + bottom)))
+        fw = w - gl - gr + left + right
+        if type(was.get("x")) is int and type(was.get("y")) is int:
+            # Человек мог сам задвинуть окно за край: так и вернуть, лишь бы заголовок остался под рукой
+            x = max(wx + min(GRIP, fw) - fw, min(x, wx + ww - min(GRIP, fw)))
+            y = max(wy, min(y, wy + wh - 40))
+            self.placed = True
+        else:
+            x = max(wx, min(x, wx + ww - fw))
+            y = max(wy, min(y, wy + wh - (h - gt - gb + top + bottom)))
         if (w, h) != size or not near((x, y), pos):
             place(self.win, x - gl, y - gt, w, h)
         self.pos = x, y
@@ -304,7 +314,7 @@ def fit_all():
 def hush():
     """Сменился экран: размеры окон меняет не человек."""
     for w in seen.values():
-        w.quiet = time.monotonic() + 2.0
+        w.quiet, w.placed = time.monotonic() + 2.0, False
 
 
 def main():

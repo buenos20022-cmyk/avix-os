@@ -265,11 +265,11 @@ class Window(Gtk.ApplicationWindow):
         areas = [display.get_monitor(i).get_workarea() for i in range(display.get_n_monitors())]
         if areas:  # экран мог стать меньше: по RDP он каждый раз свой
             home = next((a for a in areas if p["x"] is not None and p["y"] is not None
-                         and a.x <= p["x"] + 60 < a.x + a.width and a.y <= p["y"] + 10 < a.y + a.height), None)
+                         and p["x"] + p["w"] - 120 >= a.x and p["x"] + 120 <= a.x + a.width and a.y <= p["y"] + 10 < a.y + a.height), None)
             a = home or areas[0]
             p["w"], p["h"] = max(400, min(p["w"], a.width)), max(300, min(p["h"], a.height))
             if home:
-                self.move(max(a.x, min(p["x"], a.x + a.width - p["w"])), max(a.y, min(p["y"], a.y + a.height - p["h"])))
+                self.move(p["x"], max(a.y, p["y"]))  # как оставили, даже если часть окна за краем
         self.set_default_size(p["w"], p["h"])
         if p["max"]:
             self.maximize()
