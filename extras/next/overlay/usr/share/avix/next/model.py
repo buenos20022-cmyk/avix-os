@@ -6,6 +6,7 @@
 import copy
 import json
 import os
+import re
 import time
 import uuid
 from pathlib import Path
@@ -33,6 +34,41 @@ def data_home():
     return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "avix-next"
 
 
+def documents():
+    """Папка «Документы» пользователя."""
+    config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "user-dirs.dirs"
+    try:
+        found = re.search(r'^XDG_DOCUMENTS_DIR="(.+)"', config.read_text(encoding="utf-8"), re.M)
+        if found:
+            return Path(found[1].replace("$HOME", str(Path.home())))
+    except OSError:
+        pass
+    return Path.home() / "Documents"
+
+
+FILE, MEDIA = "Проект.json", "Медиа"  # что лежит в папке проекта
+
+
+def library():
+    """Где лежат папки проектов."""
+    return Path(os.environ.get("AVIX_NEXT_HOME") or documents() / "AVIX NEXT")
+
+
+def free_name(folder, name, tail=""):
+    """Свободное имя: «Отпуск», «Отпуск 2»…"""
+    out, n = folder / (name + tail), 2
+    while out.exists():
+        out, n = folder / f"{name} {n}{tail}", n + 1
+    return out
+
+
+def folder_name(name):
+    name = re.sub(r'[/\\:*?"<>|\s]+', " ", name).strip(" .")
+    while len(name.encode()) > 120:
+        name = name[:-1]
+    return name.strip() or "Фильм"
+
+
 class Placed:
     """Место клипа на ленте: первый кадр, число кадров, сколько кадров занимает переход в начале и в конце."""
     __slots__ = ("clip", "at", "n", "tin", "tout")
@@ -53,6 +89,11 @@ class Project:
             for key, base in (("clips", CLIP), ("titles", TITLE), ("sounds", SOUND)):
                 self.data[key] = [{**copy.deepcopy(base), **item} for item in self.data[key]]
         self.file = Path(file) if file else None
+        self.gone, self.lost = False, set()  # убран в корзину; файлы, которые не скопировались
+        self.old, self.dropped = None, set()  # прежний файл без папки; убранное из списка, но ещё нужное отмене
+        for item in self._files():
+            if item[1] and not os.path.isabs(item[1]) and self.folder:
+                item[0][item[2]] = str(self.folder / item[1])
         self.undos, self.redos, self.saved = [], [], None
         self._mark = None
 
@@ -161,7 +202,9 @@ class Project:
         if not source or self._mark is not None:
             return False
         target.append(self.snapshot())
-        self.data = json.loads(source.pop())
+        media = self.data["media"]
+        self.data = json.loads(source.pop())  # список файлов отмена не трогает, только возвращает нужное ленте
+        self.data["media"] = list(dict.fromkeys(media + [x["path"] for x in self.clips + self.sounds if x["path"]]))
         return True
 
     def undo(self):
@@ -224,12 +267,70 @@ class Project:
         return self.edit(work)
 
     # --- файлы ---
+    @property
+    def folder(self):
+        """Папка проекта. Её нет у нового проекта и у проектов первых версий."""
+        return self.file.parent if self.file and self.file.name == FILE else None
+
+    def _files(self, data=None):
+        """Все места, где записан путь к файлу: (где, путь, ключ)."""
+        data = data or self.data
+        out = [(data["media"], p, i) for i, p in enumerate(data["media"])]
+        return out + [(x, x["path"], "path") for x in data["clips"] + data["sounds"]]
+
+    def settle(self):
+        """Завести папку проекта, если её ещё нет."""
+        if not self.folder:
+            home = library()
+            home.mkdir(parents=True, exist_ok=True)
+            folder = free_name(home, folder_name(self.data["name"]))
+            (folder / MEDIA).mkdir(parents=True)
+            self.old, self.file, self.saved = self.file, folder / FILE, None
+        return self.folder
+
+    def owns(self, path):
+        return bool(self.folder) and str(path).startswith(f"{self.folder}/")
+
+    def strangers(self):
+        """Файлы фильма, которые лежат вне папки проекта."""
+        return [p for p in dict.fromkeys(x[1] for x in self._files()) if p and not self.owns(p)]
+
+    def swap(self, old, new):
+        """Файл теперь читается с нового места — и в истории отмены тоже."""
+        for where, path, key in self._files():
+            if path == old:
+                where[key] = new
+        self.data["media"][:] = dict.fromkeys(self.data["media"])
+        a, b = json.dumps(old, ensure_ascii=False), json.dumps(new, ensure_ascii=False)
+        self.undos[:], self.redos[:] = [x.replace(a, b) for x in self.undos], [x.replace(a, b) for x in self.redos]
+        if self._mark is not None:
+            self._mark = self._mark.replace(a, b)
+
+    def uses(self, path):
+        return any(p == path for _, p, _ in self._files())
+
+    def spare(self):
+        """Копии, которые убрали из проекта: их пора в корзину. Чужого, положенного в папку руками, здесь нет."""
+        return [p for p in self.dropped if self.owns(p) and not self.uses(p) and os.path.exists(p)]
+
+    def rename_folder(self):
+        """Папка называется так же, как фильм. Только когда проект закрывают: пока он открыт, файлы читаются."""
+        if not self.folder or re.fullmatch(re.escape(folder_name(self.data["name"])) + r"( \d+)?", self.folder.name):
+            return
+        old, new = self.folder, free_name(self.folder.parent, folder_name(self.data["name"]))
+        os.rename(old, new)
+        self.file = new / FILE
+        for where, path, key in self._files():
+            if path.startswith(f"{old}/"):
+                where[key] = str(new) + path[len(str(old)):]
+
     def save(self):
-        if not self.file:
-            folder = data_home() / "projects"
-            folder.mkdir(parents=True, exist_ok=True)
-            self.file = folder / f"{time.strftime('%Y%m%d-%H%M%S')}-{new_id()[:4]}.json"
-        text = json.dumps(self.data, ensure_ascii=False, indent=1)
+        self.settle()
+        data = copy.deepcopy(self.data)
+        for where, path, key in self._files(data):  # внутри папки — без полного пути: её можно перенести
+            if self.owns(path):
+                where[key] = path[len(str(self.folder)) + 1:]
+        text = json.dumps(data, ensure_ascii=False, indent=1)
         if text == self.saved and self.file.exists():
             return
         temp = self.file.with_suffix(".tmp")
@@ -239,6 +340,9 @@ class Project:
             os.fsync(f.fileno())
         os.replace(temp, self.file)
         self.saved = text
+        if self.old:  # проект первых версий переехал в свою папку
+            self.old.rename(self.old.with_suffix(".json.old"))
+            self.old = None
 
     @classmethod
     def load(cls, file):
@@ -251,7 +355,7 @@ class Project:
 def projects():
     """Сохранённые проекты, свежие первыми: (файл, имя, время)."""
     out = []
-    for f in (data_home() / "projects").glob("*.json"):
+    for f in [*library().glob(f"*/{FILE}"), *(data_home() / "projects").glob("*.json")]:
         try:
             out.append((f, json.loads(f.read_text(encoding="utf-8")).get("name") or "Без имени", f.stat().st_mtime))
         except (OSError, ValueError, AttributeError):

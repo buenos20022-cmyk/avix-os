@@ -11,6 +11,7 @@ from pathlib import Path
 
 ROOT = tempfile.TemporaryDirectory()
 os.environ["XDG_CACHE_HOME"], os.environ["XDG_DATA_HOME"] = ROOT.name + "/cache", ROOT.name + "/data"
+os.environ["AVIX_NEXT_HOME"] = ROOT.name + "/films"
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "overlay/usr/share/avix/next"))
 import media  # noqa: E402
 import render  # noqa: E402
@@ -323,6 +324,81 @@ class Core(unittest.TestCase):
         old = json.loads(p.snapshot())
         del old["clips"][0]["look"]  # проект из прежней версии
         self.assertEqual(Project(old).clips[0]["look"], "none")
+
+    def test_project_folder(self):
+        """Файлы копируются в проект, исходник можно удалить, отмена и перенос папки работают."""
+        import shutil
+        source = str(DIR / "стол" / 'мой "клип" [1].mp4')
+        os.makedirs(os.path.dirname(source))
+        shutil.copy2(self.red, source)
+        p = self.project(clip(source), media=[source], name="Море: 2026")
+        p.edit(lambda: p.clips.append(clip(source, 0.5, 1.0)))
+        p.save()
+        self.assertEqual((p.folder.name, p.strangers()), ("Море 2026", [source]))
+        shares = []
+        new = media.bring(source, p.folder / "Медиа", shares.append)
+        self.assertEqual((shares[-1], media.bring(source, p.folder / "Медиа")), (1.0, new))  # второй раз не копируется
+        self.assertEqual(media.cache(source, ""), media.cache(new, ""))  # готовое в кэше годится и копии
+        p.swap(source, new)
+        os.remove(source)
+        self.assertEqual(p.strangers(), [])
+        self.assertTrue(p.undo() and len(p.clips) == 1 and p.clips[0]["path"] == new and p.redo())
+        p.save()
+        self.assertNotIn(str(DIR), p.file.read_text(encoding="utf-8"))  # внутри папки путей снаружи нет
+        p.data["name"] = "Горы"
+        p.rename_folder()
+        p.save()
+        self.assertEqual(p.folder.name, "Горы")
+        moved = p.folder.rename(DIR / "films" / "Перенесли")
+        q = Project.load(moved / "Проект.json")
+        self.assertTrue(all(os.path.exists(c["path"]) for c in q.clips) and q.clips[1]["start"] == 0.5)
+        q.data["media"].clear(), q.clips.clear(), q.dropped.add(str(moved / "Медиа" / os.path.basename(new)))
+        self.assertEqual(len(q.spare()), 1)
+
+    def test_bring_stops(self):
+        folder, stop = DIR / "стоп", threading.Event()
+        stop.set()
+        with self.assertRaises(media.Stopped):
+            media.bring(self.red, folder, stop=stop)
+        self.assertEqual(list(folder.iterdir()), [])
+        (folder / ".abc.part").write_bytes(b"1")
+        (folder / "red.mp4").write_bytes(b"other")  # чужой файл с тем же именем не затирается
+        self.assertEqual(os.path.basename(media.bring(self.red, folder)), "red 2.mp4")
+        self.assertEqual(sorted(f.name for f in folder.iterdir()), ["red 2.mp4", "red.mp4"])
+
+    def test_old_project_moves(self):
+        folder = DIR / "data/avix-next/projects"
+        folder.mkdir(parents=True, exist_ok=True)
+        f = folder / "20260101-000000-abcd.json"
+        f.write_text(json.dumps({"name": "Старый", "clips": [clip(self.red)], "media": [self.red]}), encoding="utf-8")
+        self.assertIn(f, [x[0] for x in projects()])
+        p = Project.load(f)
+        p.save()
+        self.assertEqual((p.folder.name, f.exists(), f.with_suffix(".json.old").exists()), ("Старый", False, True))
+        self.assertEqual([x[0] for x in projects() if x[1] == "Старый"], [p.file])
+
+    def test_piece(self):
+        """Клип с ленты отдельным файлом."""
+        p = self.project(clip(self.blue, trans={"kind": "fade", "dur": 0.5}), clip(self.red, 0.5, 1.5, speed=2.0, look="bw"), titles=[make(TITLE)])
+        self.assertEqual(render.piece("clips", p.clips[0]), (os.path.basename(self.blue), self.blue))
+        whole, part, sound = DIR / "целый.mp4", DIR / "кусок.mp4", DIR / "звук.m4a"
+        render.save_piece(p, "clips", p.clips[0], whole)
+        self.assertEqual(whole.read_bytes(), Path(self.blue).read_bytes())
+        self.assertEqual(render.piece("clips", p.clips[1]), ("red.mp4", None))
+        render.save_piece(p, "clips", p.clips[1], part)
+        v = info(part)["video"]
+        self.assertEqual((int(v["nb_read_frames"]), v["width"], v["height"]), (15, 640, 360))
+        r, g, b = pixel(render.still(self.project(clip(str(part), 0, 0.5)), 5, 320, 180))
+        self.assertLess(max(r, g, b) - min(r, g, b), 12)
+        self.assertGreater(loud(part, 0.1), -40)
+        tall = self.project(clip(self.red), clip(self.tall, 0.5, 1.0, fit="blur"))
+        render.save_piece(tall, "clips", tall.clips[1], part)  # вертикальный клип остаётся вертикальным
+        self.assertEqual([info(part)["video"][k] for k in ("width", "height")], [360, 640])
+        s = make(SOUND, path=self.red, **{"in": 0.5}, out=1.5)
+        self.assertEqual(render.piece("sounds", s), ("red.m4a", None))
+        render.save_piece(p, "sounds", s, sound)
+        self.assertAlmostEqual(float(info(sound)["audio"]["duration"]), 1.0, delta=0.06)
+        self.assertFalse([f for f in DIR.iterdir() if f.name.startswith(".")])
 
 
 if __name__ == "__main__":

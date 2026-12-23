@@ -3,6 +3,7 @@ import array
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -30,7 +31,8 @@ def kind_of(path):
 
 def cache(path, tail):
     s = os.stat(path)
-    name = hashlib.sha1(f"{os.path.abspath(path)}|{s.st_mtime_ns}|{s.st_size}".encode()).hexdigest()
+    # Без папки: копия в проекте — тот же файл, и готовое для неё пересчитывать не нужно
+    name = hashlib.sha1(f"{os.path.basename(path)}|{s.st_mtime_ns}|{s.st_size}".encode()).hexdigest()
     folder = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "avix-next"
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     return folder / f"{name}{tail}"
@@ -107,6 +109,61 @@ HDR = "zscale=t=linear:npl=203,format=gbrpf32le,zscale=p=bt709,tonemap=hable:des
 def heavy(info):
     """Процессору тяжело показывать такое видео на лету."""
     return info["kind"] == "video" and (info["codec"] in ("hevc", "av1", "vp9") or info["w"] * info["h"] * (info["fps"] or 30) > 1300 * 740 * 31)
+
+
+def bring(source, folder, progress=lambda part: None, stop=None):
+    """Скопировать файл в папку проекта. Под своим именем он появляется, только когда записан целиком."""
+    from model import free_name
+    folder, name = Path(folder), Path(source)
+    folder.mkdir(parents=True, exist_ok=True)
+    with open(source, "rb") as src:  # открытый файл дочитается, даже если его сейчас удалят
+        s = os.fstat(src.fileno())
+        for same in folder.iterdir():
+            t = same.stat()
+            if same.name.startswith(".") and same.suffix == ".part":  # след прерванного копирования: пишем по одному
+                same.unlink()
+            elif same.suffix == name.suffix and same.name.startswith(name.stem) and (t.st_size, t.st_mtime_ns) == (s.st_size, s.st_mtime_ns):
+                return str(same)  # уже скопирован
+        if shutil.disk_usage(folder).free < s.st_size + 300 * 2 ** 20:
+            raise ValueError("на диске не хватает места")
+        part = folder / f".{new_part()}.part"
+        try:
+            with open(part, "wb") as out:
+                done = 0
+                while data := src.read(4 * 2 ** 20):
+                    if stop and stop.is_set():
+                        raise Stopped
+                    out.write(data)
+                    done += len(data)
+                    progress(done / max(1, s.st_size))
+                out.flush()
+                os.fsync(out.fileno())
+            if done < s.st_size:
+                raise ValueError("файл прочитался не до конца")
+            os.utime(part, ns=(s.st_atime_ns, s.st_mtime_ns))
+            out = free_name(folder, name.stem, name.suffix)
+            os.rename(part, out)
+            return str(out)
+        finally:
+            part.unlink(missing_ok=True)
+
+
+def clips_folder():
+    """Новая папка для клипа, скопированного с ленты. Прошлые живут сутки: вдруг их ещё вставляют."""
+    import time
+    root = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "avix-next" / "clips"
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    for old in root.iterdir():
+        if old.stat().st_mtime < time.time() - 86400:
+            shutil.rmtree(old, ignore_errors=True)
+    out = root / new_part()
+    out.mkdir()
+    return out
+
+
+def new_part():
+    import uuid
+    return uuid.uuid4().hex[:12]
 
 
 def light(path):

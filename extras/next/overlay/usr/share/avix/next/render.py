@@ -20,7 +20,7 @@ gi.require_version("PangoCairo", "1.0")
 from gi.repository import Pango, PangoCairo  # noqa: E402
 
 import media  # noqa: E402
-from model import ASPECTS  # noqa: E402
+from model import ASPECTS, CLIP, SOUND, Project  # noqa: E402
 
 BURNS = 1.2  # запас размера фото, по которому едет камера
 LOOKS = {  # фильтр: (название, цепочка ffmpeg)
@@ -758,10 +758,10 @@ class Cancelled(Exception):
 QUALITY = {"small": ("Компактный файл", 27, "96k"), "good": ("Хорошее", 22, "160k"), "best": ("Отличное", 17, "256k")}
 
 
-def export(project, out, short=1080, quality="good", progress=lambda done, total: None, stop=None):
+def export(project, out, short=1080, quality="good", progress=lambda done, total: None, stop=None, size=None):
     """Собрать фильм в MP4 (H.264 + AAC). Пишется во временный файл, готовый появляется под своим именем."""
     stop = stop or threading.Event()
-    w, h = size_of(project, short)
+    w, h = size or size_of(project, short)
     total, fps = project.total(), project.fps
     if not total:
         raise ValueError("Фильм пустой")
@@ -844,3 +844,64 @@ def export(project, out, short=1080, quality="good", progress=lambda done, total
         listen.join(5)
         proc.stderr.close()
         part.unlink(missing_ok=True)
+
+
+# --- один предмет с ленты отдельным файлом ---
+def piece(kind, item):
+    """(имя файла, готовый файл или None). Нетронутый клип — это сам исходник, пересобирать его незачем."""
+    path = item.get("path") or ""
+    stem, tail = os.path.splitext(os.path.basename(path))
+    if item.get("kind") == "color":
+        return "Фон.mp4", None
+    free = {"id", "path", "kind", "start", "end", "in", "out", "trans", "fit", "burns", "link", "fade_out", "colors"}
+    base = SOUND if kind == "sounds" else CLIP
+    same = all(item[k] == base[k] for k in base if k not in free)
+    if kind == "clips" and (item["fit"] in ("move", "fill")):
+        same = False
+    if item.get("kind") == "photo":
+        return (os.path.basename(path), path) if same else (stem + ".png", None)
+    a, b = (item["in"], item["out"]) if kind == "sounds" else (item["start"], item["end"])
+    if same and a < 0.05 and b > media.probe(path)["dur"] - 0.05 and (kind == "clips") == (media.kind_of(path) == "video"):
+        return os.path.basename(path), path
+    return (stem + ".m4a" if kind == "sounds" else stem + ".mp4"), None
+
+
+def save_piece(project, kind, item, out, progress=lambda done, total: None, stop=None):
+    """Клип таким, каков он на ленте: обрезан, с эффектами, скоростью и звуком, но без титров и соседей."""
+    out, ready = Path(out), piece(kind, item)[1]
+    if ready:
+        made = media.bring(ready, out.parent / f".{media.new_part()}", lambda part: progress(part, 1), stop)
+        try:
+            os.replace(made, out)
+        finally:
+            os.rmdir(os.path.dirname(made))
+        return
+    if kind == "sounds":
+        length = item["out"] - item["in"]
+        steps = _tone(item) + [f"volume={item['volume'] * item['gain']:.3f}", f"afade=t=in:st=0:d={item['fade_in'] or 0.008:.3f}",
+                               f"afade=t=out:st={length - (item['fade_out'] or 0.008):.3f}:d={item['fade_out'] or 0.008:.3f}", "alimiter=limit=0.97:level=disabled"]
+        part = out.with_name(f".{media.new_part()}.m4a")
+        try:
+            media._run([*media.FFMPEG, "-ss", f"{item['in']:.3f}", "-t", f"{length:.3f}", "-i", "file:" + item["path"], "-vn", "-af", ",".join(steps),
+                        "-c:a", "aac", "-b:a", "256k", "-y", "file:" + str(part)], timeout=900)
+            os.replace(part, out)
+        finally:
+            part.unlink(missing_ok=True)
+        return
+    single = Project({**project.data, "media": [], "clips": [{**item, "trans": None}], "titles": [], "sounds": []})
+    size = size_of(project, 1080)
+    if item["kind"] != "color" and item["fit"] in ("fit", "blur") and not item["crop"]:  # форма исходника: без полей по краям
+        sw, sh = turned(media.probe(item["path"]), item)
+        k = min(1.0, 1920 / max(sw, sh))
+        size = max(2, round(sw * k / 2) * 2), max(2, round(sh * k / 2) * 2)
+        single.clips[0]["fit"] = "fit"
+    if item["kind"] == "photo":
+        single.clips[0]["burns"] = False
+        part = out.with_name(f".{media.new_part()}.png")
+        try:
+            still(single, 0, *size).write_to_png(str(part))
+            os.replace(part, out)
+        finally:
+            part.unlink(missing_ok=True)
+        return
+    export(single, out, progress=progress, stop=stop, size=size)

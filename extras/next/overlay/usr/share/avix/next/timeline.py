@@ -586,6 +586,12 @@ class Timeline(Gtk.Box):
         if d["part"] == "head":
             self.on.seek(min(self.frame(e.x), max(0, self.total - 1)))
             return True
+        if d["part"] == "body" and d["kind"] != "titles" and self._outside(e):
+            self.drag, self.lift, self.guide = None, None, None
+            self.project.cancel()
+            self.rebuild(True)
+            self.on.pull(d["id"], e)
+            return True
         dx = e.x - d["x"] + (self.adj.get_value() - d["scroll"])
         if not d["moved"] and abs(dx) < 4:
             return True
@@ -607,6 +613,12 @@ class Timeline(Gtk.Box):
         (self._trim if d["kind"] == "clips" else self._move)(item, d, dx / self.pps)
         self.rebuild()
         return True
+
+    def _outside(self, e, far=24):
+        """Клип вытащили за окно. Небольшой промах мимо края не в счёт."""
+        window = self.get_toplevel().get_window()
+        _, x, y = window.get_origin()
+        return not (-far < e.x_root - x < window.get_width() + far and -far < e.y_root - y < window.get_height() + far)
 
     def _trim(self, c, d, move):
         was, speed = d["was"], c["speed"]

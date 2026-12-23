@@ -1,5 +1,6 @@
 #!/usr/bin/python3
 """AVIX NEXT: лёгкий видеоредактор (GTK 3 + ffmpeg)."""
+import copy
 import json
 import os
 import sys
@@ -20,13 +21,16 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
 import media  # noqa: E402
 import render  # noqa: E402
-from model import ASPECTS, CLIP, SOUND, TITLE, Project, data_home, make, projects  # noqa: E402
+from model import ASPECTS, CLIP, FILE, MEDIA, SOUND, TITLE, Project, data_home, free_name, library, make, projects  # noqa: E402
 from player import Playback  # noqa: E402
 from timeline import TARGET, Timeline, clock  # noqa: E402
 
 APP_ID, PRG = "ru.avix.Next", "avix-next"
+XDS = "XdndDirectSave0"  # «брось файл, а запишу я его сам»: так в папку попадает то, чего на диске ещё нет
 CSS = b"""
 window, dialog, .base { background: #1a1a1e; color: #ededf2; }
+messagedialog, messagedialog box, messagedialog .dialog-action-area { background: #232328; color: #ededf2; }
+messagedialog .dialog-action-area button { border-radius: 8px; margin: 6px; }
 label { color: #ededf2; }
 .dim, .dim label { color: #9a9aa5; }
 .head { font-weight: bold; font-size: 90%; color: #9a9aa5; }
@@ -198,11 +202,38 @@ class Tile(Gtk.EventBox):
         self.paint(cr, w, h) if self.now is None else self.paint(cr, w, h, now=self.now)
 
 
+class XProperty:
+    """Свойство XdndDirectSave0 на окне перетаскивания: туда кладут имя файла, оттуда берут, куда его писать."""
+    x = None  # одна связь с экраном на всю программу
+
+    def __init__(self, xid):
+        from Xlib import display
+        XProperty.x = XProperty.x or display.Display()
+        self.window = self.x.create_resource_object("window", xid)
+        self.name, self.kind = self.x.intern_atom(XDS), self.x.intern_atom("text/plain")
+
+    def write(self, text):
+        self.window.change_property(self.name, self.kind, 8, text.encode())
+        self.x.sync()
+
+    def read(self):
+        found = self.window.get_full_property(self.name, 0)
+        return bytes(found.value).decode("utf-8", "replace") if found else ""
+
+
 class Window(Gtk.ApplicationWindow):
     def __init__(self, app):
         super().__init__(application=app, title="AVIX NEXT", icon_name=PRG)
         self._restore_window()
         self.project = Project()
+        self.filling, self.copying, self.moved = [], None, {}  # проекты, которым копируют файлы; что копируется; старое место → новое
+        self.pieces, self.piece_lock, self.closing = [], threading.Lock(), False
+        self.held = self.pulled = self.copied = self.clip_uri = None
+        self.clip_owner = Gtk.Invisible()
+        for target, info in (("x-special/gnome-copied-files", 1), ("text/uri-list", 2)):
+            Gtk.selection_add_target(self.clip_owner, Gdk.SELECTION_CLIPBOARD, Gdk.Atom.intern(target, False), info)
+        self.clip_owner.connect("selection-get", lambda w, data, info, t: data.set(data.get_target(), 8, (
+            f"copy\n{self.clip_uri}" if info == 1 else f"{self.clip_uri}\r\n").encode()))
         self.selected, self.head, self.play, self.surface = None, 0, None, None
         self.still_job, self.still_busy, self.save_timer, self.edit_timer = None, False, 0, 0
         self.volume, self.full, self.exporting, self.loading = 1.0, False, None, set()
@@ -239,7 +270,7 @@ class Window(Gtk.ApplicationWindow):
         root.pack_start(middle, True, True, 0)
         self.tools = self._tools()
         root.pack_start(self.tools, False, False, 0)
-        self.line = Timeline(SimpleNamespace(seek=self.seek, select=self.select, changed=self.changed, drop=self.drop, menu=self.menu,
+        self.line = Timeline(SimpleNamespace(seek=self.seek, select=self.select, changed=self.changed, drop=self.drop, pull=self.pull, menu=self.menu,
                                              zoomed=self._zoomed), icon)
         self.line.set_size_request(-1, 216)
         root.pack_start(self.line, False, False, 0)
@@ -247,6 +278,7 @@ class Window(Gtk.ApplicationWindow):
         overlay.add(root)
         self.note = Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.NONE, halign=Gtk.Align.CENTER, valign=Gtk.Align.START, margin_top=52)
         self.note.add(css(Gtk.Label(wrap=True, max_width_chars=70), "note"))
+        self.line.area.connect("drag-data-get", self._pulled)
         overlay.add_overlay(self.note)
         self.add(overlay)
         self.connect("key-press-event", self._key)
@@ -315,7 +347,7 @@ class Window(Gtk.ApplicationWindow):
     # --- панели ---
     def _top(self):
         bar = css(Gtk.Box(spacing=6, border_width=6), "bar")
-        self.projects_button = button("folder", "Проекты", self._projects_menu, "Проекты")
+        self.projects_button = button("folder", "Все проекты", self.projects_window, "Проекты")
         bar.pack_start(self.projects_button, False, False, 0)
         self.name = Gtk.Entry(width_chars=22, tooltip_text="Название фильма. Проект сохраняется сам")
         self.name.connect("changed", self._renamed)
@@ -475,6 +507,9 @@ class Window(Gtk.ApplicationWindow):
             bar.pack_start(b, False, False, 0)
         self.light_note = label("", "dim", margin_start=10)
         bar.pack_start(self.light_note, False, False, 0)
+        self.copy_note, self.piece_note = label("", "dim", margin_start=10), label("", "dim", margin_start=10)
+        bar.pack_start(self.copy_note, False, False, 0)
+        bar.pack_start(self.piece_note, False, False, 0)
         self.zoom = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 1, 0.01)
         self.zoom.set_draw_value(False), self.zoom.set_size_request(130, -1), self.zoom.set_can_focus(False)
         self.zoom.set_tooltip_text("Масштаб ленты (Ctrl и колесо)")
@@ -505,7 +540,10 @@ class Window(Gtk.ApplicationWindow):
     # --- проекты ---
     def open_project(self, project):
         self.stop()
-        self.project = self.line.project = project
+        before, self.project = self.project, project
+        self.line.project = project
+        self.moved = {}
+        project.lost.clear()
         self.selected = self.line.selected = None
         self.head = self.line.head = 0
         self.surface = self.whole = None
@@ -521,24 +559,86 @@ class Window(Gtk.ApplicationWindow):
             self._load(path)
         self.refresh()
         self._lighten()
+        if before is not project:
+            self._leave(before)
+        if project.strangers():
+            self._gather()
         GLib.idle_add(lambda: self.fit() and False)
 
-    def _projects_menu(self):
-        m = Gtk.Menu()
+    def projects_window(self):
+        """Все проекты: открыть или убрать в корзину вместе с папкой."""
+        self._finish_edit()
+        self.save()
+        d = Gtk.Dialog(title="Проекты", transient_for=self, modal=True)
+        d.set_default_size(560, 460)
+        css(d, "base")
+        box = d.get_content_area()
+        box.set_border_width(14)
+        box.set_spacing(10)
+        top = Gtk.Box(spacing=8)
 
-        def item(text, f, sensitive=True):
-            i = Gtk.MenuItem(label=text, sensitive=sensitive)
-            i.connect("activate", lambda w: f())
-            m.append(i)
-        item("Новый проект", self.new_project)
-        item("Удалить этот проект…", self.delete_project, bool(self.project.file))
-        found = [p for p in projects() if p[0] != self.project.file][:15]
-        if found:
-            m.append(Gtk.SeparatorMenuItem())
-        for file, name, when in found:
-            item(f"{name}   —   {time.strftime('%d.%m.%Y %H:%M', time.localtime(when))}", lambda f=file: self.load_project(f))
-        m.show_all()
-        m.popup_at_widget(self.projects_button, Gdk.Gravity.SOUTH_WEST, Gdk.Gravity.NORTH_WEST, None)
+        def leave(f):
+            d.destroy()
+            f()
+        top.pack_start(button("plus", None, lambda: leave(self.new_project), "Новый проект", cls=("main",)), False, False, 0)
+        if library().is_dir():
+            top.pack_end(button("folder", None, lambda: self._open(library()), "Открыть папку"), False, False, 0)
+        rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True)
+        scroll.add(rows)
+        box.pack_start(top, False, False, 0)
+        box.pack_start(scroll, True, True, 0)
+
+        def fill():
+            for w in rows.get_children():
+                w.destroy()
+            found = projects()
+            for file, name, when in found:
+                rows.add(row(file, name, when))
+            if not found:
+                rows.add(label("Проектов пока нет", "dim", xalign=0.5, margin_top=40))
+            rows.show_all()
+
+        def row(file, name, when):
+            line = Gtk.Box(spacing=10)
+            inner = Gtk.Box(spacing=12, border_width=4)
+            image = Gtk.Image.new_from_pixbuf(icon("media", 26))
+            image.set_size_request(80, 46)
+            inner.add(image)
+            text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, valign=Gtk.Align.CENTER)
+            text.add(label(name + ("   (открыт)" if file == self.project.file else ""), ellipsize=Pango.EllipsizeMode.END, max_width_chars=36))
+            about = label(time.strftime("%d.%m.%Y %H:%M", time.localtime(when)), "dim")
+            text.add(about)
+            inner.add(text)
+            pick = css(Gtk.Button(), "flat")
+            pick.add(inner)
+            pick.connect("clicked", lambda w: leave(lambda: file != self.project.file and self.load_project(file)))
+            line.pack_start(pick, True, True, 0)
+            line.pack_end(button("trash", "Убрать проект в корзину", lambda: self.delete_project(file, name, d) and fill(), cls=("flat",)), False, False, 0)
+
+            def look():
+                size = sum(f.stat().st_size for f in file.parent.rglob("*") if f.is_file()) if file.name == FILE else 0
+                shot = None
+                for path in Project.load(file).data["media"]:
+                    try:
+                        if shot := media.thumb(path):
+                            break
+                    except (ValueError, OSError):
+                        pass
+                return size, shot and GdkPixbuf.Pixbuf.new_from_file_at_size(shot, 80, 46)
+
+            def show(result):
+                if about.get_toplevel() is d:
+                    if result[0]:
+                        size = result[0] / 1e6
+                        about.set_text(about.get_text() + "   ·   " + (f"{size / 1000:.1f} ГБ".replace(".", ",") if size > 999 else f"{max(1, size):.0f} МБ"))
+                    if result[1]:
+                        image.set_from_pixbuf(result[1])
+            later(look, show)
+            return line
+        fill()
+        d.show_all()
+        d.connect("response", lambda *a: d.destroy())
 
     def new_project(self):
         self.save()
@@ -547,23 +647,39 @@ class Window(Gtk.ApplicationWindow):
     def load_project(self, file):
         self.save()
         try:
-            self.open_project(Project.load(file))
+            self.open_project(next((p for p in self.filling if p.file == file), None) or Project.load(file))
         except (OSError, ValueError) as e:
             self.say(f"Проект не открылся: {e}")
 
-    def delete_project(self):
-        d = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.QUESTION,
-                              text=f"Убрать проект «{self.project.data['name']}» в корзину?")
-        d.format_secondary_text("Исходные видео, фото и готовые фильмы останутся на месте.")
-        d.add_buttons("Отмена", Gtk.ResponseType.CANCEL, "В корзину", Gtk.ResponseType.YES)
-        answer = d.run()
-        d.destroy()
-        if answer == Gtk.ResponseType.YES:
-            try:
-                Gio.File.new_for_path(str(self.project.file)).trash(None)
-            except GLib.Error as e:
-                return self.say(f"Не удалось убрать проект: {e.message}")
+    def delete_project(self, file, name, parent):
+        """Убрать проект в корзину вместе с папкой. True — убран."""
+        whole = file.name == FILE
+        if not self._alert(parent, f"Убрать проект «{name}» в корзину?", "Вместе с его папкой: копиями видео, фото и звука. Место на диске "
+                           "освободится, когда вы очистите корзину. Файлы там, откуда вы их добавляли, останутся." if whole else
+                           "Видео, фото и звук этого проекта лежат в своих папках и останутся на месте.", "В корзину"):
+            return False
+        if self.exporting or self.pieces:
+            self.say("Сначала дождитесь, пока сохранится фильм")
+            return False
+        current = file == self.project.file
+        mine = [p for p in {id(p): p for p in [self.project, *self.filling]}.values() if p.file == file]
+        for p in mine:
+            p.gone = True
+            if self.copying and self.copying[0] is p:
+                self.copying[1].set()  # копирование прервётся само, его папка уже в корзине
+        self.filling = [p for p in self.filling if p not in mine]
+        if current:
+            self.stop()
+        try:
+            Gio.File.new_for_path(str(file.parent if whole else file)).trash(None)
+        except GLib.Error as e:
+            for p in mine:
+                p.gone = False
+            self.say(f"Не удалось убрать проект: {e.message}", 12)
+            return False
+        if current:
             self.open_project(Project())
+        return True
 
     def _renamed(self, entry):
         self.project.data["name"] = entry.get_text().strip() or "Новый фильм"
@@ -580,6 +696,8 @@ class Window(Gtk.ApplicationWindow):
             self.save_timer = 0
         self._finish_edit()
         d = self.project.data
+        if self.project.gone:
+            return False
         if self.project.file or d["media"] or d["clips"] or d["titles"] or d["sounds"]:
             try:
                 self.project.save()
@@ -762,6 +880,9 @@ class Window(Gtk.ApplicationWindow):
         if not trans:
             add("Разрезать под указателем", self.split)
             add("Дублировать", self.duplicate)
+            add("Копировать", self.copy)
+            if kind in ("clips", "sounds"):
+                add("Сохранить файлом на рабочий стол", self.to_desktop)
             if kind == "clips" and item["kind"] == "video":
                 add("Отделить звук", self.detach, not item["mute"])
         add("Убрать переход" if trans else "Удалить", self.delete)
@@ -821,13 +942,14 @@ class Window(Gtk.ApplicationWindow):
         if good:
             self.stack.set_visible_child_name("sound" if all(media.kind_of(p) == "sound" for p in good) else "media")
             self._save_soon()
+            self._gather()
         if place and good:
             project = self.project
 
             def ready(infos):
                 if project is self.project:
                     self._finish_edit()
-                    self._place([p for p, i in zip(good, infos) if i], *place)
+                    self._place([self.moved.get(p, p) for p, i in zip(good, infos) if i], *place)
 
             def look():
                 out = []
@@ -839,10 +961,245 @@ class Window(Gtk.ApplicationWindow):
                 return out
             later(look, ready)
 
+    # --- копии в папке проекта ---
+    def _gather(self):
+        """Скопировать в папку проекта всё, что лежит снаружи, по одному файлу. Монтировать можно сразу."""
+        if self.project not in self.filling:
+            self.filling.append(self.project)
+        if self.copying:
+            return
+        for project in list(self.filling):
+            todo = [p for p in project.strangers() if p not in project.lost]
+            if todo:
+                break
+            self.filling.remove(project)
+            if project is not self.project:
+                self._leave(project)
+        else:
+            self.copy_note.set_text("")
+            return self._idle()
+        path, stop, last = todo[0], threading.Event(), [0.0]
+        try:
+            project.save()
+        except OSError as e:
+            self.filling.remove(project)
+            return self.say(f"Папка проекта не создалась: {e.strerror}", 15)
+        folder = project.folder / MEDIA
+
+        def progress(share):
+            if time.monotonic() - last[0] > 0.2:
+                last[0] = time.monotonic()
+                more = f", осталось файлов: {len(todo)}" if len(todo) > 1 else ""
+                GLib.idle_add(lambda: self.copying and self.copy_note.set_text(f"Копирую в проект: {share * 100:.0f}%{more}") and False)
+
+        def work():
+            media.probe(path)  # негодный файл копировать незачем
+            new = media.bring(path, folder, progress, stop)
+            media.probe(new)
+            return new
+
+        def done(new):
+            self.copying = None
+            if not project.gone:
+                project.swap(path, new)
+                if not project.uses(new):
+                    project.dropped.add(new)
+                if project is self.project:
+                    self._relocated(path, new)
+                else:
+                    self._store(project)
+            self._gather()
+
+        def failed(e):
+            self.copying = None
+            project.lost.add(path)
+            if not project.gone and os.path.exists(path):
+                self.say(f"«{os.path.basename(path)}» не скопировался в проект: {getattr(e, 'strerror', None) or e}", 12)
+            self._gather()
+        self.copying = project, stop
+        later(work, done, failed, True)
+
+    def _relocated(self, old, new):
+        """Файл открытого проекта теперь читается из папки проекта."""
+        self.moved[old] = new
+        if old in self.tiles:
+            tile = self.tiles.pop(old)
+            if new in self.tiles:
+                tile.get_parent().destroy()
+            else:
+                tile.place(new)
+                self.tiles[new] = tile
+        elif old not in self.loading:
+            self._load(new)
+        ready = self.line.assets.ready
+        for what in ("strip", "peaks"):
+            if ready.get((what, old)):
+                ready[what, new] = ready[what, old]
+        self.line.area.queue_draw()
+        self._save_soon()
+        self._lighten()
+
+    def _store(self, project):
+        try:
+            project.save()
+        except OSError as e:
+            self.say(f"Проект не сохранился: {e.strerror}", 15)
+
+    def _leave(self, project):
+        """Проект больше не открыт: лишние копии в корзину, папку назвать по фильму."""
+        if project.gone or not project.folder or project in self.filling or self.exporting or self.pieces:
+            return
+        for path in project.spare():
+            try:
+                Gio.File.new_for_path(path).trash(None)
+            except GLib.Error as e:
+                print("Не ушло в корзину:", e.message, file=sys.stderr)
+        project.dropped.clear()
+        try:
+            project.rename_folder()
+        except OSError as e:
+            print("Папка не переименовалась:", e, file=sys.stderr)
+        self._store(project)
+
+    def _idle(self):
+        """Окно закрыли, пока шло копирование: теперь можно выйти."""
+        if self.closing and not self.copying and not self.pieces:
+            self._close()
+            self.destroy()
+
+    # --- клип с ленты отдельным файлом ---
+    def _piece(self, id=None):
+        """(вид, предмет, имя файла, готовый файл или None) или None, если это не клип и не звук."""
+        kind, _, item = self.project.find(id or self.selected or "")
+        if kind not in ("clips", "sounds"):
+            return None
+        try:
+            return kind, copy.deepcopy(item), *render.piece(kind, item)
+        except ValueError as e:
+            return self.say(str(e))
+
+    def _save_piece(self, piece, out, done):
+        """Записать клип в файл out. Проект берётся таким, каков он сейчас, дальше можно монтировать."""
+        kind, item, *_ = piece
+        project, last = Project(json.loads(self.project.snapshot())), [0.0]
+        stop = threading.Event()
+        self.pieces.append(stop)
+
+        def progress(now, total):
+            if time.monotonic() - last[0] > 0.2:
+                last[0] = time.monotonic()
+                GLib.idle_add(lambda: self.pieces and self.piece_note.set_text(f"Клип в файл: {now / total * 100:.0f}%") and False)
+
+        def work():
+            with self.piece_lock:
+                render.save_piece(project, kind, item, out, progress, stop)
+
+        def end(error=None):
+            self.pieces.remove(stop)
+            self.piece_note.set_text("")
+            if error:
+                self.say(f"Клип не сохранился: {getattr(error, 'strerror', None) or error}", 12)
+            else:
+                done()
+            self._idle()
+        self.piece_note.set_text("Клип в файл…")
+        later(work, lambda r: end(), end, True)
+
+    def copy(self):
+        """Ctrl+C: клип можно вставить и здесь, и в любой папке."""
+        self._finish_edit()
+        kind, _, item = self.project.find(self.selected or "")
+        if not item:
+            return
+        self.held = kind, copy.deepcopy(item)
+        if not (piece := self._piece()):
+            return
+        self.copied = token = object()
+
+        def offer(path):
+            if self.copied is token:
+                self.clip_uri = Path(path).as_uri()
+                Gtk.selection_owner_set(self.clip_owner, Gdk.SELECTION_CLIPBOARD, Gdk.CURRENT_TIME)
+                self.say("Клип скопирован: его можно вставить здесь или в любую папку")
+        if piece[3]:
+            return offer(piece[3])
+        folder = media.clips_folder()
+        out = folder / piece[2]
+        self._save_piece(piece, out, lambda: offer(out))
+
+    def paste(self):
+        if not self.held:
+            return
+        self._finish_edit()
+        kind, item = self.held
+        new = make(item)
+        if new.get("path"):
+            new["path"] = self.moved.get(new["path"], new["path"])
+            if not os.path.exists(new["path"]):
+                return self.say("Файла этого клипа больше нет")
+            if new["path"] not in self.project.data["media"]:
+                self.project.data["media"].append(new["path"])
+                self._load(new["path"])
+        index = len(self.project.clips)
+        if kind == "clips":
+            new["trans"] = None
+            index = next((i + (self.head >= (p.at + p.end) / 2) for i, p in enumerate(self.line.places) if p.at <= self.head < p.end), index)
+        else:
+            new["start"] = self.head / self.project.fps
+        self.project.edit(lambda: self.project.data[kind].insert(index if kind == "clips" else len(self.project.data[kind]), new), ripple=kind == "clips")
+        self.selected = self.line.selected = new["id"]
+        self.changed()
+        self._gather()
+
+    def to_desktop(self):
+        """Клип файлом на рабочий стол."""
+        self._finish_edit()
+        if piece := self._piece():
+            self._drop_piece(piece, GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DESKTOP) or str(Path.home()))
+
+    def _drop_piece(self, piece, folder):
+        stem, tail = os.path.splitext(piece[2])
+        out = free_name(Path(folder), stem, tail)
+        self._save_piece(piece, out, lambda: self.say(f"Готово: «{out.name}», папка {out.parent.name}", 8))
+
+    def pull(self, id, event):
+        """Клип вытащили мышью за окно: папка, на которую его бросят, скажет, куда писать файл (протокол XDS)."""
+        if not (piece := self._piece(id)):
+            return
+        area = self.line.area
+        context = area.drag_begin_with_coordinates(Gtk.TargetList.new([Gtk.TargetEntry.new(XDS, 0, 7)]), Gdk.DragAction.COPY, 1, event, -1, -1)
+        if not context:
+            return
+        try:
+            shot = piece[1].get("path") and media.kind_of(piece[1]["path"]) != "sound" and media.thumb(piece[1]["path"])
+            pb = GdkPixbuf.Pixbuf.new_from_file_at_size(shot, 128, 96) if shot else icon("music" if piece[0] == "sounds" else "background", 48)
+            Gtk.drag_set_icon_pixbuf(context, pb, 10, 10)
+        except (GLib.Error, ValueError, OSError):
+            pass
+        self.get_display().sync()
+        self.pulled = piece, XProperty(context.get_source_window().get_xid())
+        self.pulled[1].write(piece[2])
+
+    def _pulled(self, area, context, data, info, when):
+        if info != 7 or not self.pulled:
+            return
+        piece, prop = self.pulled
+        if not (where := prop.read()).startswith("file:"):
+            return  # ещё только водят над столом: места назначения нет
+        self.pulled = None
+        folder = os.path.dirname(unquote(urlparse(where).path))
+        ok = os.path.isabs(folder) and os.path.isdir(folder) and os.access(folder, os.W_OK)
+        data.set(data.get_target(), 8, b"S" if ok else b"E")
+        if ok:
+            self._drop_piece(piece, folder)
+        else:
+            self.say("Сюда клип не сохранить. Вытащите его на рабочий стол или в папку")
+
     def _load(self, path):
         if path in self.tiles or path in self.loading:
             return
         self.loading.add(path)
+        source = path
         project = self.project
 
         def work():
@@ -851,9 +1208,10 @@ class Window(Gtk.ApplicationWindow):
             return info, file and GdkPixbuf.Pixbuf.new_from_file(file)
 
         def done(result):
-            self.loading.discard(path)
+            self.loading.discard(source)
             if project is not self.project:
-                return self._load(path) if path in self.project.data["media"] else None
+                return self._load(source) if source in self.project.data["media"] else None
+            path = self.moved.get(source, source)
             info, pb = result
             sound = info["kind"] == "sound"
             shot = pb and Gdk.cairo_surface_create_from_pixbuf(pb, 1, None)
@@ -886,16 +1244,22 @@ class Window(Gtk.ApplicationWindow):
                     cr.set_source_rgb(1, 1, 1)
                     cr.move_to(w - tw - 7, h - 7)
                     cr.show_text(text)
-            tile = Tile(os.path.basename(path), {"files": [Path(path).as_uri()]}, lambda: self._tile_clicked(path), paint)
-            tile.set_tooltip_text(f"{path}\nНажмите, чтобы добавить в фильм. Правая кнопка — убрать из списка")
-            tile.connect("button-press-event", lambda w, e: e.button == 3 and self._forget(path))
-            tile.path = path
+            files = {}
+            tile = Tile(os.path.basename(path), files, lambda: self._tile_clicked(tile.path), paint)
+            tile.connect("button-press-event", lambda w, e: e.button == 3 and self._forget(tile.path))
+
+            def place(path):
+                tile.path, files["files"] = path, [Path(path).as_uri()]
+                tile.set_tooltip_text(f"{path}\nНажмите, чтобы добавить в фильм. Правая кнопка — убрать из списка")
+            tile.place = place
+            place(path)
             self.tiles[path] = tile
             (self.flow_sound if sound else self.flow_media).add(tile)
             tile.get_parent().show_all()
 
         def failed(e):
-            self.loading.discard(path)
+            self.loading.discard(source)
+            path = self.moved.get(source, source)
             self.say(f"{os.path.basename(path)}: {e}", 8)
             if project is self.project and path in project.data["media"] and os.path.exists(path):
                 project.data["media"].remove(path)
@@ -906,6 +1270,7 @@ class Window(Gtk.ApplicationWindow):
         if used:
             return self.say("Этот файл стоит в фильме. Сначала удалите его с ленты")
         self.project.data["media"].remove(path)
+        self.project.dropped.add(path)  # копия уйдёт в корзину, когда проект закроют: до того её может вернуть отмена
         self.tiles.pop(path).get_parent().destroy()
         self._save_soon()
 
@@ -1111,7 +1476,7 @@ class Window(Gtk.ApplicationWindow):
         self._combo(box, "Кадров в секунду", {f: str(f) for f in sorted({24, 25, 30, 50, 60} | {d["fps"]})}, d["fps"], lambda v: self._film(fps=int(v)))
         self._section(box, "Подсказка")
         box.add(label("Нажмите на клип, титр или звук на ленте: здесь появятся его настройки.\n\nКружок между клипами — переход.\n\n"
-                      "Пробел — смотреть, S — разрезать, Delete — убрать, стрелки — по кадру, Ctrl+Z — отменить.", "dim", wrap=True, max_width_chars=28))
+                      "Пробел — смотреть, S — разрезать, Delete — убрать, стрелки — по кадру, Ctrl+Z — отменить.\n\nКлип можно вытащить с ленты на рабочий стол или скопировать: Ctrl+C.", "dim", wrap=True, max_width_chars=28))
 
     def _film(self, **values):
         self._finish_edit()
@@ -1736,7 +2101,7 @@ class Window(Gtk.ApplicationWindow):
             self._frame_mode(False)
             self._inspector()
         actions = {"z": lambda: self.step("redo" if shift else "undo"), "y": lambda: self.step("redo"), "e": self.export_dialog, "b": self.split,
-                   "d": self.duplicate, "o": self.import_dialog, "i": self.import_dialog, "n": self.new_project, "s": self.save} if ctrl else {
+                   "d": self.duplicate, "c": self.copy, "v": self.paste, "o": self.import_dialog, "i": self.import_dialog, "n": self.new_project, "s": self.save} if ctrl else {
                    "z": self.fit if shift else None, "s": self.split, "f": self.toggle_full, "space": self.toggle, "Delete": self.delete, "BackSpace": self.delete,
                    "Left": lambda: self.seek(self.head - (10 if shift else 1), True), "Right": lambda: self.seek(self.head + (10 if shift else 1), True),
                    "Home": lambda: self.seek(0, True), "End": lambda: self.seek(self.line.total - 1, True),
@@ -1895,11 +2260,18 @@ class Window(Gtk.ApplicationWindow):
             self.export_stop.set()
             self.export_thread.join(5)  # чтобы не осталось недописанного файла
         self._remember_window()
+        if self.copying or self.pieces:  # окно прячется, а файлы дописываются до конца
+            self.closing = True
+            self.stop()
+            self.save()
+            self.hide()
+            return True
         self.steady_stop.set()
         if self.light_busy and self.light_busy[0] == "stable":
             self.light_thread.join(2)  # иначе ffmpeg останется работать один
         self.stop()
         self.save()
+        self._leave(self.project)
         return False
 
 
@@ -1920,6 +2292,7 @@ def main():
             media.pool.submit(media.tidy)
             for file, *_ in projects()[:1]:
                 windows[0].load_project(file)
+        windows[0].closing = False
         windows[0].present()
         GLib.idle_add(lambda: (windows[0].name.select_region(0, 0), windows[0].screen.grab_focus()) and False)
         return windows[0]
