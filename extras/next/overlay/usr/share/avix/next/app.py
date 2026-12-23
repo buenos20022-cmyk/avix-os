@@ -20,7 +20,7 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
 import media  # noqa: E402
 import render  # noqa: E402
-from model import ASPECTS, CLIP, SOUND, TITLE, Project, make, projects  # noqa: E402
+from model import ASPECTS, CLIP, SOUND, TITLE, Project, data_home, make, projects  # noqa: E402
 from player import Playback  # noqa: E402
 from timeline import TARGET, Timeline, clock  # noqa: E402
 
@@ -201,7 +201,7 @@ class Tile(Gtk.EventBox):
 class Window(Gtk.ApplicationWindow):
     def __init__(self, app):
         super().__init__(application=app, title="AVIX NEXT", icon_name=PRG)
-        self.set_default_size(1240, 690)
+        self._restore_window()
         self.project = Project()
         self.selected, self.head, self.play, self.surface = None, 0, None, None
         self.still_job, self.still_busy, self.save_timer, self.edit_timer = None, False, 0, 0
@@ -250,6 +250,63 @@ class Window(Gtk.ApplicationWindow):
         self.open_project(self.project)
         self.show_all()
         self.set_focus(self.screen)
+
+    # --- окно ---
+    def _restore_window(self):
+        """Размер, место и разворот окна — как в прошлый раз."""
+        self.place_file, self.place_timer, self.maximized = data_home() / "window.json", 0, False
+        self.place = {"w": 1240, "h": 690, "x": None, "y": None, "max": False}
+        try:
+            saved = json.loads(self.place_file.read_text())
+            self.place.update({k: int(saved[k]) for k in ("w", "h", "x", "y") if saved.get(k) is not None}, max=bool(saved.get("max")))
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+        p, display = self.place, Gdk.Display.get_default()
+        areas = [display.get_monitor(i).get_workarea() for i in range(display.get_n_monitors())]
+        if areas:  # экран мог стать меньше: по RDP он каждый раз свой
+            home = next((a for a in areas if p["x"] is not None and p["y"] is not None
+                         and a.x <= p["x"] + 60 < a.x + a.width and a.y <= p["y"] + 10 < a.y + a.height), None)
+            a = home or areas[0]
+            p["w"], p["h"] = max(400, min(p["w"], a.width)), max(300, min(p["h"], a.height))
+            if home:
+                self.move(max(a.x, min(p["x"], a.x + a.width - p["w"])), max(a.y, min(p["y"], a.y + a.height - p["h"])))
+        self.set_default_size(p["w"], p["h"])
+        if p["max"]:
+            self.maximize()
+        self.connect("configure-event", self._moved)
+        self.connect("window-state-event", self._stated)
+
+    def _stated(self, w, e):
+        self.maximized = bool(e.new_window_state & Gdk.WindowState.MAXIMIZED)
+        self._moved()
+        return False
+
+    def _moved(self, *a):
+        if self.place_timer:
+            GLib.source_remove(self.place_timer)
+        self.place_timer = GLib.timeout_add(500, self._remember_window)
+        return False
+
+    def _remember_window(self):
+        """Записать сразу, а не при закрытии: сеанс может оборваться."""
+        if self.place_timer:
+            GLib.source_remove(self.place_timer)
+            self.place_timer = 0
+        if self.full or not self.get_window():
+            return False
+        now = {**self.place, "max": self.maximized}
+        if not self.maximized:  # размер до разворота пригодится, когда его снимут
+            (now["w"], now["h"]), (now["x"], now["y"]) = self.get_size(), self.get_position()
+        if now != self.place or not self.place_file.exists():
+            self.place = now
+            try:
+                self.place_file.parent.mkdir(parents=True, exist_ok=True)
+                temp = self.place_file.with_suffix(".tmp")
+                temp.write_text(json.dumps(now))
+                os.replace(temp, self.place_file)
+            except OSError as e:
+                print("Размер окна не записан:", e, file=sys.stderr)
+        return False
 
     # --- панели ---
     def _top(self):
@@ -1833,6 +1890,7 @@ class Window(Gtk.ApplicationWindow):
                 return True
             self.export_stop.set()
             self.export_thread.join(5)  # чтобы не осталось недописанного файла
+        self._remember_window()
         self.steady_stop.set()
         if self.light_busy and self.light_busy[0] == "stable":
             self.light_thread.join(2)  # иначе ffmpeg останется работать один

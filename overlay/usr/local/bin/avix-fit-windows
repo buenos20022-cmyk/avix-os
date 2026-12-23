@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""AVIX: окна не бывают больше экрана и открываются в том размере, в каком их оставили.
+"""AVIX: окна не бывают больше экрана и открываются там и в том размере, где их оставили.
 
 Программы запоминают размер окна. После смены разрешения (например, при подключении
 удалённо с ноутбука с меньшим экраном) окно открывается выше экрана, и его кнопки
@@ -11,8 +11,9 @@
 
 Размер окна помнит не каждая программа (kitty, «Мультидиск», Ristretto, калькулятор — нет), поэтому его помнит эта служба
 (просьба владельца, 21.12.2026). Запоминается размер, который выбрал человек, отдельно для каждой программы и вида окна;
-развёрнутое окно в следующий раз откроется развёрнутым. Диалоги и окна постоянного размера не запоминаются, браузеры помнят
-свои окна сами. Уменьшение под маленький экран прежний размер не портит. Файл: ~/.config/avix/window-sizes.json.
+развёрнутое окно в следующий раз откроется развёрнутым. Вместе с размером помнится место на экране (просьба владельца, 23.12.2026);
+у окон постоянного размера — только место. Второе окно той же программы ложится лесенкой. Диалоги не запоминаются, браузеры
+помнят свои окна сами. Уменьшение под маленький экран прежний размер не портит. Файл: ~/.config/avix/window-sizes.json.
 Нужен только python3-xlib; в простое процесс спит в ожидании событий X.
 """
 import json
@@ -103,6 +104,8 @@ def fit(wid):
 
 def ask(win, kind, data):
     """Просьба оконному менеджеру."""
+    # У окна с тенью угол бывает левее или выше экрана, а поле в сообщении беззнаковое: на отрицательном числе служба падала
+    data = [v & 0xFFFFFFFF for v in data]
     root.send_event(event.ClientMessage(window=win, client_type=A[kind], data=(32, data)),
                     event_mask=X.SubstructureRedirectMask | X.SubstructureNotifyMask)
     d.flush()
@@ -153,10 +156,6 @@ def kind_of(win):
         cls = win.get_wm_class()
         if not cls or cls[1].lower().startswith(OWN):
             return None
-        hints = win.get_wm_normal_hints()
-        if hints and hints.flags & Xutil.PMinSize and hints.flags & Xutil.PMaxSize \
-                and (hints.min_width, hints.min_height) == (hints.max_width, hints.max_height):
-            return None                       # размер постоянный
         role = win.get_full_property(A["WM_WINDOW_ROLE"], X.AnyPropertyType)
         role = role.value if role else ""
         role = role.decode("utf-8", "replace") if isinstance(role, bytes) else str(role)
@@ -165,6 +164,20 @@ def kind_of(win):
     if any(c.isdigit() for c in role):        # у многих программ роль каждый раз новая
         role = ""
     return "/".join((cls[1], cls[0], role))
+
+
+def is_fixed(win):
+    """Размер постоянный: помним только место."""
+    try:
+        hints = win.get_wm_normal_hints()
+        return bool(hints and hints.flags & Xutil.PMinSize and hints.flags & Xutil.PMaxSize
+                    and (hints.min_width, hints.min_height) == (hints.max_width, hints.max_height))
+    except (error.XError, AttributeError, TypeError, ValueError):
+        return False
+
+
+def near(a, b):
+    return bool(a and b) and abs(a[0] - b[0]) <= 2 and abs(a[1] - b[1]) <= 2
 
 
 def is_big(win):
@@ -179,12 +192,22 @@ class Win:
         self.win = d.create_resource_object("window", wid)
         self.key = kind_of(self.win)
         self.quiet = time.monotonic() + SETTLE
-        self.size, self.big, self.due, self.known = None, False, None, False
+        # pos — левый верхний угол видимой части вместе с рамкой, edge — его отступ от угла самого окна
+        self.size, self.pos, self.edge, self.big, self.due, self.known = None, None, (0, 0), False, None, False
+        self.last, self.last_at = None, None
         if self.key:
             self.win.change_attributes(event_mask=X.StructureNotifyMask)
 
+    def look(self):
+        """Где окно сейчас: размер, место, рамка и тень."""
+        g, at = self.win.get_geometry(), root.translate_coords(self.win, 0, 0)
+        frame = (prop(self.win, "_NET_FRAME_EXTENTS") + [0, 0, 0, 0])[:4]
+        shade = (prop(self.win, "_GTK_FRAME_EXTENTS") + [0, 0, 0, 0])[:4]
+        self.edge = shade[0] - frame[0], shade[2] - frame[2]
+        return (g.width, g.height), (at.x + self.edge[0], at.y + self.edge[1]), frame, shade
+
     def restore(self):
-        """Сразу после появления: вернуть размер, который человек выбрал в прошлый раз."""
+        """Сразу после появления: вернуть размер и место, которые человек выбрал в прошлый раз."""
         was = sizes.get(self.key)
         if not was:
             return
@@ -192,57 +215,71 @@ class Win:
             big, full = is_big(self.win)
             if big or full:
                 return
-            g, pos = self.win.get_geometry(), root.translate_coords(self.win, 0, 0)
-            left, right, top, bottom = (prop(self.win, "_NET_FRAME_EXTENTS") + [0, 0, 0, 0])[:4]
-            gl, gr, gt, gb = (prop(self.win, "_GTK_FRAME_EXTENTS") + [0, 0, 0, 0])[:4]
+            size, pos, (left, right, top, bottom), (gl, gr, gt, gb) = self.look()
         except error.XError:
             return
         wx, wy, ww, wh = workarea()
-        w = min(was["w"], ww - left - right - 2 * MARGIN + gl + gr)
-        h = min(was["h"], wh - top - bottom - 2 * MARGIN + gt + gb)
-        if (w, h) != (g.width, g.height):
-            # середина окна остаётся на месте, но окно не выходит за рабочую область
-            x = pos.x + gl - left + (g.width - w) // 2
-            y = pos.y + gt - top + (g.height - h) // 2
-            x = max(wx, min(x, wx + ww - (w - gl - gr + left + right)))
-            y = max(wy, min(y, wy + wh - (h - gt - gb + top + bottom)))
+        if is_fixed(self.win):
+            w, h = size
+        else:
+            w = min(was["w"], ww - left - right - 2 * MARGIN + gl + gr)
+            h = min(was["h"], wh - top - bottom - 2 * MARGIN + gt + gb)
+        if type(was.get("x")) is int and type(was.get("y")) is int:
+            x, y = was["x"], was["y"]
+            others = [o.pos for o in seen.values() if o is not self and o.key == self.key and o.pos]
+            for _ in range(10):                   # второе окно той же программы — лесенкой, а не поверх первого
+                if not any(abs(x - a) < 16 and abs(y - b) < 16 for a, b in others):
+                    break
+                x, y = x + 32, y + 32
+        else:                                     # место ещё неизвестно: середина окна остаётся там же
+            x, y = pos[0] + (size[0] - w) // 2, pos[1] + (size[1] - h) // 2
+        # за рабочую область окно не выходит
+        x = max(wx, min(x, wx + ww - (w - gl - gr + left + right)))
+        y = max(wy, min(y, wy + wh - (h - gt - gb + top + bottom)))
+        if (w, h) != size or not near((x, y), pos):
             place(self.win, x - gl, y - gt, w, h)
+        self.pos = x, y
         if was.get("max"):
             ask(self.win, "_NET_WM_STATE", [1, A["_NET_WM_STATE_MAXIMIZED_VERT"], A["_NET_WM_STATE_MAXIMIZED_HORZ"], 2, 0])
         self.big = bool(was.get("max"))
 
-    def learn(self, last=None):
-        """Размер успокоился. last — размер из события, если окно уже закрыто."""
+    def learn(self, closed=False):
+        """Окно успокоилось. closed — его уже закрыли, известны только последние события."""
         self.due = None
         big = full = False
-        if last is None:
+        if closed:
+            size = self.last or self.size
+            pos = (self.last_at[0] + self.edge[0], self.last_at[1] + self.edge[1]) if self.last_at else self.pos
+        else:
             try:
                 big, full = is_big(self.win)
-                g = self.win.get_geometry()
+                size, pos = self.look()[:2]
             except error.XError:
                 return
-            size = (g.width, g.height)
-        else:
-            size = last
         if full:
             return
-        if not self.known or time.monotonic() < self.quiet:          # начальный размер или меняли мы сами
+        if not self.known or time.monotonic() < self.quiet:          # начальный вид или меняли мы сами
             self.known, self.big = True, big
             if not big:
-                self.size = size
+                self.size, self.pos = size, pos
             return
-        if big == self.big and (big or size == self.size):
+        resized, moved = size != self.size, not near(pos, self.pos)
+        if big == self.big and (big or not (resized or moved)):
             return
-        old = sizes.get(self.key)
+        old = sizes.get(self.key) or {}
         if big and not (self.size or old):
             self.big = big
             return                                                   # обычный размер этого окна ещё неизвестен
-        w, h = size if not big else self.size or (old["w"], old["h"])
+        if big:
+            size, pos = self.size or (old["w"], old["h"]), self.pos or (old.get("x"), old.get("y"))
+        elif old and not resized and not self.big:                   # только передвинули: размер, ужатый под малый экран, не запоминать
+            size = old["w"], old["h"]
         sizes.pop(self.key, None)                                    # свежее — в конец списка
-        sizes[self.key] = {"w": w, "h": h, **({"max": True} if big else {})}
+        sizes[self.key] = {"w": size[0], "h": size[1], **({"x": pos[0], "y": pos[1]} if pos and pos[0] is not None else {}),
+                           **({"max": True} if big else {})}
         self.big = big
         if not big:
-            self.size = size
+            self.size, self.pos = (self.last if closed and self.last else size) if resized else self.size, pos
         save()
 
 
@@ -255,8 +292,8 @@ def appear(wid):
 
 def vanish(wid):
     w = seen.pop(wid, None)
-    if w and w.key and w.due and w.size and not w.big and getattr(w, "last", None):
-        w.learn(w.last)                                  # растянули и сразу закрыли
+    if w and w.key and w.due and w.size and not w.big:
+        w.learn(closed=True)                             # растянули или передвинули и сразу закрыли
 
 
 def fit_all():
@@ -319,8 +356,10 @@ def main():
             hush()
         elif ev.type == X.ConfigureNotify and ev.window.id in seen:
             w = seen[ev.window.id]
-            if w.key and (ev.width, ev.height) != getattr(w, "last", None):
+            if w.key:
                 w.last, w.due = (ev.width, ev.height), time.monotonic() + 0.5
+                if ev.send_event:                        # место на экране есть только в сообщениях оконного менеджера
+                    w.last_at = ev.x, ev.y
 
 
 if __name__ == "__main__":
