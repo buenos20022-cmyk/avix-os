@@ -158,6 +158,18 @@ class Core(unittest.TestCase):
             clean = bytes(render.still(self.project(p.clips[1]), 60, 320, 180).get_data())
             self.assertNotEqual(bytes(render.still(p, 180, 320, 180).get_data()), clean, style)
 
+    def test_title_motion(self):
+        """Каждый вид в любой момент рисуется, посередине виден, а короткий и длинный текст ничего не ломает."""
+        import cairo
+        for style in render.STYLES:
+            for text, dur in (("Привет, мир\nдва", 4.0), ("Ж", 0.3), ("Оченьдлинноесловобезпробелов " * 6 + "😀", 3.0)):
+                t = make(TITLE, style=style, text=text, dur=dur)
+                for part in (0, 0.03, 0.1, 0.2, 0.5, 0.8, 0.97, 1):
+                    s = cairo.ImageSurface(cairo.FORMAT_ARGB32, 320, 180)
+                    render.draw_title(cairo.Context(s), t, 320, 180, dur * part)
+                    if part == 0.5:
+                        self.assertTrue(any(s.get_data()), style)
+
     def test_export(self):
         p = self.project(clip(self.red, 0, 2, speed=2.0), clip(self.blue, mute=True), clip(self.tall, fit="blur"),
                          sounds=[make(SOUND, path=self.red, start=4.5, out=2.0)], titles=[make(TITLE, dur=1.0)])

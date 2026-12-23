@@ -7,6 +7,7 @@ import fcntl
 import math
 import os
 import queue
+import re
 import subprocess
 import threading
 from pathlib import Path
@@ -39,8 +40,10 @@ TRANSITIONS = {
     "wipe": "Шторка", "zoom": "Наезд", "circle": "Круг",
 }
 STYLES = {
-    "title": "Заголовок", "lower": "Плашка снизу", "sub": "Субтитры", "box": "На подложке", "bold": "Крупно",
-    "neon": "Неон", "type": "Печать", "slide": "Вылет", "credits": "Титры вверх",
+    "title": "Заголовок", "focus": "Фокус", "dissolve": "Растворение", "zoom": "Приближение", "spread": "Разлёт", "words": "По словам",
+    "wave": "Волна", "reveal": "Проявление", "line": "Из-под черты", "slide": "Вылет", "type": "Печать", "glitch": "Помехи",
+    "gradient": "Градиент", "outline": "Контур", "neon": "Неон", "bold": "Крупно", "lower": "Плашка снизу", "sub": "Субтитры",
+    "box": "На подложке", "ticker": "Бегущая строка", "credits": "Титры вверх",
 }
 
 
@@ -331,107 +334,253 @@ def _round(cr, x, y, w, h, r):
     cr.close_path()
 
 
-def draw_title(cr, t, w, h, second, quiet=False):
-    """Титр в момент second от его начала. quiet — без анимации, для образцов."""
+FONTS = {  # вид: (шрифт, размер от короткой стороны кадра); остальные — как у заголовка
+    "dissolve": ("Noto Sans Light", 0.11), "spread": ("Noto Sans Medium", 0.075), "words": ("Noto Sans Black", 0.105),
+    "wave": ("Noto Sans Black", 0.11), "reveal": ("Noto Sans Medium", 0.1), "line": ("Noto Sans Bold", 0.09),
+    "slide": ("Noto Sans Black Italic", 0.12), "type": ("DejaVu Sans Mono Bold", 0.06), "glitch": ("DejaVu Sans Mono Bold", 0.1),
+    "gradient": ("Noto Sans Black", 0.13), "outline": ("Noto Sans Black", 0.15), "neon": ("Noto Sans Medium", 0.11),
+    "bold": ("Noto Sans Black", 0.17), "lower": ("Noto Sans Bold", 0.052), "sub": ("Noto Sans Semi-Bold", 0.05),
+    "box": ("Noto Sans Bold", 0.062), "ticker": ("Noto Sans Semi-Bold", 0.05), "credits": ("Noto Sans Medium", 0.055),
+}
+SLOW = {"focus": 0.9, "dissolve": 1.2, "reveal": 0.9, "zoom": 0.7, "spread": 0.8, "line": 0.8}  # сколько длится появление, секунды
+
+
+def _blurred(cr, draw, radius, w, h):
+    """Нарисовать не в фокусе: уменьшенная картинка, сложенная со сдвигами по кругу."""
+    k = max(1.0, radius / 3)
+    sw, sh = int(w / k) + 1, int(h / k) + 1
+    small = cairo.ImageSurface(cairo.FORMAT_ARGB32, sw, sh)
+    c = cairo.Context(small)
+    c.scale(1 / k, 1 / k)
+    draw(c)
+    soft = cairo.ImageSurface(cairo.FORMAT_ARGB32, sw, sh)
+    c = cairo.Context(soft)
+    c.set_operator(cairo.OPERATOR_ADD)
+    spots = [(0, 0)] + [(q * radius / k * math.cos(a), q * radius / k * math.sin(a))
+                        for q, n in ((0.5, 6), (1.0, 12)) for a in (2 * math.pi * i / n for i in range(n))]
+    for x, y in spots:
+        c.set_source_surface(small, x, y)
+        c.paint_with_alpha(1 / len(spots))
+    cr.save()
+    cr.scale(k, k)
+    cr.set_source_surface(soft, 0, 0)
+    cr.paint()
+    cr.restore()
+
+
+def _pieces(lay, text, letters):
+    """Места слов или букв в строке: (x, y, ширина, высота) в точках."""
+    out, at = [], 0
+    for part in (list(text) if letters else re.split(r"(\s+)", text)):
+        end = at + len(part.encode())
+        if part.strip():
+            a, b = lay.index_to_pos(at), lay.index_to_pos(end - len(part[-1].encode()))
+            x, right = a.x / Pango.SCALE, (b.x + b.width) / Pango.SCALE
+            if b.y != a.y:  # длинное слово перенесено: берём обе строки целиком
+                x, right = 0, lay.get_width() / Pango.SCALE
+            out.append((x, a.y / Pango.SCALE, right - x, (b.y + b.height - a.y) / Pango.SCALE))
+        at = end
+    return out
+
+
+def draw_title(cr, t, w, h, second):
+    """Титр в момент second от его начала."""
     style, unit = t["style"], min(w, h) * t["size"]
     text, dur = t["text"], t["dur"]
     if not text.strip():
         return
-    edge = min(0.5, dur / 4)
-    into = 1.0 if quiet else _ease(second / edge)
-    out = 1.0 if quiet else _ease((dur - second) / edge)
-    alpha = 1.0 if style in ("type", "credits") else min(into, out)
+    edge = min(SLOW.get(style, 0.5), dur / 3)
+    into, out = _ease(second / edge), _ease((dur - second) / edge)
+    alpha = {"type": out, "words": out, "wave": out, "glitch": 1.0, "credits": 1.0, "ticker": 1.0,
+             "focus": min(1.0, 1.8 * min(into, out))}.get(style, min(into, out))
     if style == "type":
-        alpha = out
-        if not quiet:
-            text = text[:max(0, math.ceil(second / min(dur * 0.6, len(text) * 0.07 + 0.01) * len(text)))]
-            if not text:
-                return
-    ox, oy = t["x"] * w, t["y"] * h
+        text = text[:max(0, math.ceil(second / min(dur * 0.6, len(text) * 0.07 + 0.01) * len(text)))]
+        if not text:
+            return
+    elif style in ("bold", "outline"):
+        text = text.upper()
+    elif style == "ticker":
+        text = "   •   ".join(x.strip() for x in text.splitlines() if x.strip())
     color, width = _hex(t["color"]), w * 0.86
-    font, size, align, shade = "Noto Sans Bold", 0.1, Pango.Alignment.CENTER, 0.55
-    if style == "lower":
-        size, align = 0.052, Pango.Alignment.LEFT
-    elif style == "sub":
-        font, size = "Noto Sans Semi-Bold", 0.05
-    elif style == "box":
-        size = 0.062
-    elif style == "bold":
-        font, size, text = "Noto Sans Black", 0.17, text.upper()
-    elif style == "neon":
-        font, size = "Noto Sans Medium", 0.11
-    elif style == "type":
-        font, size = "DejaVu Sans Mono Bold", 0.06
-    elif style == "slide":
-        font, size = "Noto Sans Black Italic", 0.12
-    elif style == "credits":
-        font, size = "Noto Sans Medium", 0.055
-    lay = _layout(cr, text, font, size * unit, width, align)
+    font, size = FONTS.get(style, ("Noto Sans Bold", 0.1))
+    em = size * unit
+    lay = _layout(cr, text, font, em, width, Pango.Alignment.LEFT if style == "lower" else Pango.Alignment.CENTER)
     if style == "credits":
-        lay.set_spacing(int(size * unit * 0.45 * Pango.SCALE))
+        lay.set_spacing(int(em * 0.45 * Pango.SCALE))
+    elif style == "ticker":
+        lay.set_width(-1)
+    elif style == "spread":
+        def space(v):
+            attrs = Pango.AttrList()
+            attrs.insert(Pango.attr_letter_spacing_new(int(em * v * Pango.SCALE)))
+            lay.set_attributes(attrs)
+        # Строки разбиваются один раз, по самому широкому виду: иначе слова прыгали бы по ходу движения
+        space(0.42)
+        raw = text.encode()
+        lines = [raw[s.start_index:s.start_index + s.length].decode() for s in (lay.get_line_readonly(i) for i in range(lay.get_line_count()))]
+        lay.set_text("\n".join(x.strip() for x in lines), -1)
+        lay.set_width(int(w * 2 * Pango.SCALE))
+        width = w * 2
+        space(0.02 + 0.4 * min(1, second / dur))
     lw, lh = lay.get_pixel_size()
     x, y = (w - width) / 2, (h - lh) / 2
     ink = lay.get_pixel_extents()[1]  # где текст на самом деле внутри строки
     if style in ("sub", "box"):
         y = h * 0.92 - lh
+    elif style == "ticker":
+        x, y = w - (w + lw) * second / dur, h * 0.93 - lh
     elif style == "lower":
-        x, y = w * 0.07, h * 0.86 - lh
+        x, y = w * 0.07 - (1 - min(into, out)) * w * 0.06, h * 0.86 - lh
     elif style == "credits":
-        y = (h - lh) / 2 if quiet else h - (h + lh) * min(1, second / dur)
-    x, y = x + ox, y + oy
-    if not quiet:
-        if style == "title":
-            y += (1 - into) * unit * 0.03
-        elif style == "lower":
-            x -= (1 - min(into, out)) * w * 0.06
-        elif style == "slide":
-            x += (1 - into) ** 2 * w * 0.7 - (1 - out) ** 2 * w * 0.7
+        y = h - (h + lh) * min(1, second / dur)
+    elif style in ("title", "gradient"):
+        y += (1 - into) * unit * 0.03
+    elif style == "slide":
+        x += (1 - into) ** 2 * w * 0.7 - (1 - out) ** 2 * w * 0.7
+    y += t["y"] * h
+    if style != "ticker":
+        x += t["x"] * w
+
+    def text_only(c, dx=0, dy=0):
+        c.move_to(x + dx, y + dy)
+        PangoCairo.show_layout(c, lay)
+
+    def outline(c, line, dy=0):
+        c.move_to(x, y + dy)
+        PangoCairo.layout_path(c, lay)
+        c.set_line_join(cairo.LINE_JOIN_ROUND)
+        c.set_line_width(em * line)
+
+    def face(c):
+        """Сам текст: тень и заливка."""
+        if style in ("box", "lower"):
+            pad = em * 0.45
+            bx, by, bw, bh = x + ink.x - pad, y - pad * 0.5, ink.width + pad * 2, lh + pad
+            _round(c, bx, by, bw, bh, pad * 0.5)
+            c.set_source_rgba(0.06, 0.06, 0.09, 0.78)
+            c.fill()
+            if style == "lower":
+                c.set_source_rgb(*color)
+                _round(c, bx, by, max(3, pad * 0.22), bh, pad * 0.1)
+                c.fill()
+        elif style == "ticker":
+            c.set_source_rgba(0.06, 0.06, 0.09, 0.8)
+            c.rectangle(0, y - em * 0.3, w, lh + em * 0.6)
+            c.fill()
+        elif style == "neon":
+            outline(c, 0.3)
+            for k, a in ((0.34, 0.07), (0.22, 0.12), (0.12, 0.25), (0.05, 0.6)):
+                c.set_source_rgba(*color, a)
+                c.set_line_width(em * k)
+                c.stroke_preserve()
+            c.set_source_rgb(*(1 - (1 - v) * 0.25 for v in color))
+            c.fill()
+            return
+        elif style == "outline":
+            outline(c, 0.09)
+            c.set_source_rgba(0, 0, 0, 0.45)
+            c.stroke_preserve()
+            c.set_line_width(em * 0.045)
+            c.set_source_rgb(*color)
+            c.stroke()
+            return
+        elif style == "sub":
+            outline(c, 0.16)
+            c.set_source_rgba(0, 0, 0, 0.9)
+            c.stroke()
+        else:  # мягкая тень со всех сторон: читается и на светлом
+            outline(c, 0.2, em * 0.03)
+            for k, a in ((0.2, 0.07), (0.12, 0.12), (0.05, 0.25)):
+                c.set_source_rgba(0, 0, 0, a)
+                c.set_line_width(em * k)
+                c.stroke_preserve()
+            c.new_path()
+        if style == "gradient":
+            g = cairo.LinearGradient(x + ink.x, 0, x + ink.x + max(1, ink.width), 0)
+            stops = [(0.54, 0.3, 1.0), (1.0, 0.33, 0.55), (1.0, 0.62, 0.24)] if t["color"].lower() == "#ffffff" else [color, tuple(v * 0.45 + 0.55 for v in color), color]
+            for i, stop in enumerate(stops):
+                g.add_color_stop_rgb(i / 2, *stop)
+            c.set_source(g)
+        else:
+            c.set_source_rgb(*color)
+        text_only(c)
+
     group = alpha < 1
+    cr.save()
     if group:
         cr.push_group()
-    if style in ("box", "lower"):
-        pad = size * unit * 0.45
-        bx, by, bw, bh = x + ink.x - pad, y - pad * 0.5, ink.width + pad * 2, lh + pad
-        _round(cr, bx, by, bw, bh, pad * 0.5)
-        cr.set_source_rgba(0.06, 0.06, 0.09, 0.78)
-        cr.fill()
-        if style == "lower":
-            cr.set_source_rgb(*color)
-            _round(cr, bx, by, max(3, pad * 0.22), bh, pad * 0.1)
-            cr.fill()
-        shade = 0
-    cr.move_to(x, y)
-    if style == "neon":
-        PangoCairo.layout_path(cr, lay)
-        cr.set_line_join(cairo.LINE_JOIN_ROUND)
-        for k, a in ((0.34, 0.07), (0.22, 0.12), (0.12, 0.25), (0.05, 0.6)):
-            cr.set_source_rgba(*color, a)
-            cr.set_line_width(size * unit * k)
-            cr.stroke_preserve()
-        cr.set_source_rgb(*(1 - (1 - c) * 0.25 for c in color))
-        cr.fill()
-    else:
-        if style == "sub":
-            PangoCairo.layout_path(cr, lay)
-            cr.set_line_join(cairo.LINE_JOIN_ROUND)
-            cr.set_line_width(size * unit * 0.16)
-            cr.set_source_rgba(0, 0, 0, 0.9)
-            cr.stroke()
-        elif shade:
-            cr.move_to(x, y + size * unit * 0.03)
-            PangoCairo.layout_path(cr, lay)
-            cr.set_line_join(cairo.LINE_JOIN_ROUND)
-            for k, a in ((0.2, 0.07), (0.12, 0.12), (0.05, 0.25)):  # мягкая тень со всех сторон: читается и на светлом
-                cr.set_source_rgba(0, 0, 0, a * shade / 0.55)
-                cr.set_line_width(size * unit * k)
-                cr.stroke_preserve()
-            cr.new_path()
-        cr.move_to(x, y)
+    mx, my = x + width / 2, y + lh / 2
+    if style == "focus" and (soft := 1 - min(into, out)) > 0.02:
+        _blurred(cr, face, soft * em * 0.55, w, h)
+    elif style == "zoom":
+        s = 0.55 + 0.45 * into + 0.08 * second / dur + 0.5 * (1 - out)
+        cr.translate(mx * (1 - s), my * (1 - s))
+        cr.scale(s, s)
+        face(cr)
+    elif style in ("words", "wave"):
+        pieces = _pieces(lay, text, style == "wave")
+        one = 0.35 if style == "words" else 0.45
+        gap = min(0.28 if style == "words" else 0.06, max(0.0, dur * 0.5 - one) / max(1, len(pieces)))
+        if second >= one + gap * len(pieces):
+            face(cr)
+        else:
+            cr.push_group()
+            face(cr)
+            whole = cr.pop_group()
+            for i, (px, py, pw, ph) in enumerate(pieces):
+                p = _ease((second - i * gap) / one)
+                if p <= 0:
+                    break
+                cr.save()
+                cr.translate(0, (1 - p) * em * (0.25 if style == "words" else 0.8))
+                cr.rectangle(x + px, y + py - em * 0.1, pw + (em * 0.12 if style == "words" else 0), ph + em * 0.2)
+                cr.clip()
+                cr.set_source(whole)
+                cr.paint_with_alpha(p)
+                cr.restore()
+    elif style == "reveal" and into < 1:
+        cr.push_group()
+        face(cr)
+        cr.pop_group_to_source()
+        left, span, soft = x + ink.x - em * 0.3, ink.width + em * 0.6, em * 1.2
+        front = left + (span + soft) * min(1, second / edge)
+        g = cairo.LinearGradient(front - soft, 0, front, 0)
+        g.add_color_stop_rgba(0, 0, 0, 0, 1)
+        g.add_color_stop_rgba(1, 0, 0, 0, 0)
+        cr.mask(g)
+    elif style == "line":
+        half, base = (ink.width / 2 + em * 0.3) * min(1, into * 1.6), y + lh + em * 0.12
+        cx = x + ink.x + ink.width / 2
+        _round(cr, cx - half, base, half * 2, max(2, em * 0.07), em)
         cr.set_source_rgb(*color)
-        PangoCairo.show_layout(cr, lay)
+        cr.fill()
+        cr.rectangle(0, 0, w, base)
+        cr.clip()
+        cr.translate(0, (1 - _ease((into - 0.3) / 0.7)) * (lh + em * 0.2))
+        face(cr)
+    elif style == "glitch":
+        near = min(second, dur - second) / 0.45
+        tick = int(second * 14)
+        jolt = (1 - near) if near < 1 else 0.35 if tick % 23 in (0, 1) else 0
+        if jolt <= 0 or tick * 7 % 5 or near >= 0.8:  # иначе кадр пустой: мигание на входе и выходе
+            d = em * 0.16 * jolt * (1 if tick % 2 else -1)
+            if jolt > 0:
+                for tint, k in (((0.0, 0.95, 1.0), 1), ((1.0, 0.1, 0.4), -1)):
+                    cr.set_source_rgba(*tint, 0.8)
+                    text_only(cr, d * k, d * k * 0.25)
+            face(cr)
+            if jolt > 0:  # полоса, съехавшая вбок
+                by = y + lh * ((tick * 37 % 80) / 100)
+                cr.rectangle(0, by, w, lh * 0.18)
+                cr.clip()
+                cr.set_source_rgb(*color)
+                text_only(cr, d * 3)
+    else:
+        face(cr)
     if group:
         cr.pop_group_to_source()
         cr.paint_with_alpha(max(0, alpha))
+    cr.restore()
 
 
 # --- звук ---

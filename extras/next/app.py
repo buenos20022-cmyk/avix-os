@@ -140,7 +140,7 @@ def picture(surface, cr, w, h):
 class Tile(Gtk.EventBox):
     """Карточка в левой панели: картинка, подпись, перетаскивание и нажатие."""
 
-    def __init__(self, text, payload, clicked, draw, w=98, h=60):
+    def __init__(self, text, payload, clicked, draw, w=98, h=60, loop=0):
         super().__init__(tooltip_text=None)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
         self.area = Gtk.DrawingArea(width_request=w, height_request=h)
@@ -153,7 +153,25 @@ class Tile(Gtk.EventBox):
         self.drag_source_set(Gdk.ModifierType.BUTTON1_MASK, [Gtk.TargetEntry.new(TARGET, Gtk.TargetFlags.SAME_APP, 0)], Gdk.DragAction.COPY)
         self.connect("drag-data-get", lambda w, c, d, *a: d.set(d.get_target(), 8, json.dumps(payload).encode()))
         self.connect("drag-begin", self._begin)
-        self.dragged = False
+        self.dragged, self.now = False, None
+        if loop:  # образец оживает под мышью
+            self.add_events(Gdk.EventMask.ENTER_NOTIFY_MASK | Gdk.EventMask.LEAVE_NOTIFY_MASK)
+            self.connect("enter-notify-event", lambda *a: self._animate(loop))
+            self.connect("leave-notify-event", lambda *a: setattr(self, "now", None) or self.area.queue_draw())
+
+    def _animate(self, loop):
+        if self.now is not None:
+            return
+        began, self.now = time.monotonic(), 0.0
+
+        def step():
+            if self.now is None or not self.get_mapped():
+                self.now = None
+                return False
+            self.now = (time.monotonic() - began) % (loop + 0.4)
+            self.area.queue_draw()
+            return True
+        GLib.timeout_add(50, step)
 
     def _begin(self, w, context):
         self.dragged = True
@@ -174,7 +192,7 @@ class Tile(Gtk.EventBox):
         cr.clip()
         cr.set_source_rgb(0.08, 0.08, 0.1)
         cr.paint()
-        self.paint(cr, w, h)
+        self.paint(cr, w, h) if self.now is None else self.paint(cr, w, h, now=self.now)
 
 
 class Window(Gtk.ApplicationWindow):
@@ -301,19 +319,23 @@ class Window(Gtk.ApplicationWindow):
 
     def _page_titles(self):
         flow = self._flow()
+        small = {"lower": 3.4, "sub": 3.4, "box": 3.2, "type": 3.4, "credits": 3.0, "ticker": 3.6, "bold": 1.6, "outline": 1.7, "spread": 3.2,
+                 "slide": 1.9, "gradient": 2.0, "glitch": 2.0}
+        words = {"lower": "Имя", "words": "Раз два", "spread": "Текст", "ticker": "Новости дня", "credits": "Имя\nИмя"}
+        moment = {"focus": 0.45, "words": 0.55, "wave": 0.55, "reveal": 0.55, "glitch": 0.32, "type": 0.35, "line": 1.2}
         for style, name in render.STYLES.items():
-            sample = {**TITLE, "text": "Имя" if style == "lower" else "Текст", "style": style,
-                      "size": 3.6 if style in ("lower", "sub", "box", "type", "credits") else 1.6 if style == "bold" else 2.4}
+            sample = {**TITLE, "text": words.get(style, "Текст"), "style": style, "size": small.get(style, 2.3), "dur": 2.4,
+                      "color": "#7df9ff" if style == "neon" else "#ffffff"}
 
-            def paint(cr, w, h, t=sample):
+            def paint(cr, w, h, t=sample, at=moment.get(style, 1.2), now=None):
                 g = cairo.LinearGradient(0, 0, w, h)
                 g.add_color_stop_rgb(0, 0.27, 0.2, 0.45)
                 g.add_color_stop_rgb(1, 0.13, 0.13, 0.2)
                 cr.set_source(g)
                 cr.paint()
-                render.draw_title(cr, t, w, h, 1, quiet=True)
-            flow.add(Tile(name, {"title": style}, lambda s=style: self.add_title(s), paint))
-        return self._page(flow, "Титр встанет там, где стоит указатель на ленте.")
+                render.draw_title(cr, t, w, h, at if now is None else now)
+            flow.add(Tile(name, {"title": style}, lambda s=style: self.add_title(s), paint, loop=2.4))
+        return self._page(flow, "Наведите мышь, чтобы увидеть титр в движении. Встанет там, где указатель на ленте.")
 
     def _page_transitions(self):
         flow = self._flow()
@@ -847,7 +869,7 @@ class Window(Gtk.ApplicationWindow):
         self._finish_edit()
         text = {"lower": "Имя Фамилия\nкто это", "credits": "В ролях\nИмя Фамилия\n\nМузыка\nИмя Фамилия"}.get(style, "Ваш текст")
         t = make(TITLE, style=style, text=text, start=(self.head if frame is None else frame) / self.project.fps,
-                 dur=6.0 if style == "credits" else 4.0, color="#7df9ff" if style == "neon" else "#ffffff")
+                 dur={"credits": 6.0, "ticker": 8.0}.get(style, 4.0), color="#7df9ff" if style == "neon" else "#ffffff")
         end = self.project.clips_end() / self.project.fps
         if end - t["start"] > 0.5:
             t["dur"] = min(t["dur"], end - t["start"])

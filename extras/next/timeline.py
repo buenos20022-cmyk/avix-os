@@ -12,7 +12,7 @@ import media  # noqa: E402
 from model import SHORT  # noqa: E402
 
 PAD, RULER, TITLE_H, CLIP_H, SOUND_H, GAP = 14, 24, 26, 78, 40, 5
-EDGE, SNAP = 7, 8  # точек: ширина края для протяжки, притяжение
+EDGE, SNAP = 10, 8  # точек: ширина края для протяжки, притяжение
 TARGET = "application/x-avix-next"
 BG, LANE, TEXT, DIM = (0.098, 0.098, 0.114), (0.129, 0.129, 0.149), (0.93, 0.93, 0.95), (0.55, 0.55, 0.6)
 ACCENT, ORANGE = (0.62, 0.43, 1.0), (1.0, 0.55, 0.26)
@@ -243,16 +243,32 @@ class Timeline(Gtk.Box):
             i += 1
 
     def _frame_line(self, cr, id, x, y, w, h, r=6):
-        if id == self.selected:
-            cr.set_source_rgb(*ORANGE)
-            cr.set_line_width(2.5)
-            rounded(cr, x + 1.25, y + 1.25, w - 2.5, h - 2.5, r)
-            cr.stroke()
-            if w > 26:
-                for hx in (x + 3.5, x + w - 5.5):
-                    rounded(cr, hx, y + h / 2 - 8, 2, 16, 1)
-                cr.set_source_rgb(1, 1, 1)
-                cr.fill()
+        """Выделение: толстая рамка с ручками по бокам, за которые тянут край."""
+        if id != self.selected:
+            return
+        handle = min(EDGE, w / 4)
+        cr.save()
+        rounded(cr, x, y, w, h, r)
+        cr.clip()
+        cr.set_source_rgb(*ORANGE)
+        cr.rectangle(x, y, w, 4)
+        cr.rectangle(x, y + h - 4, w, 4)
+        cr.rectangle(x, y, handle, h)
+        cr.rectangle(x + w - handle, y, handle, h)
+        cr.fill()
+        cr.set_source_rgba(0, 0, 0, 0.75)  # тёмная кромка внутри: рамка видна и на оранжевом, и на светлом кадре
+        cr.set_line_width(1.5)
+        cr.rectangle(x + handle + 0.75, y + 4.75, max(0, w - handle * 2 - 1.5), h - 9.5)
+        cr.stroke()
+        if w > 30:
+            for hx in (x + handle / 2 - 1, x + w - handle / 2 - 1):
+                rounded(cr, hx, y + h * 0.3, 2, h * 0.4, 1)
+            cr.set_source_rgb(0.2, 0.08, 0)
+            cr.fill()
+        cr.restore()
+        rounded(cr, x - 1, y - 1, w + 2, h + 2, r + 1)
+        cr.set_source_rgb(1, 1, 1)
+        cr.stroke()
 
     def _clip(self, cr, p, x, w, left, right):
         c, y, w = p.clip, self.y_clip, max(3, w - 1)
@@ -299,12 +315,12 @@ class Timeline(Gtk.Box):
                 volume = 0 if c["mute"] else c["volume"]
                 self._wave(cr, waves, a, b, x, c["start"], c["speed"], y + CLIP_H, 19, volume)
         marks = [m for m, on in ((f"×{c['speed']:g}", c["speed"] != 1), ("без звука", c["kind"] == "video" and c["mute"])) if on]
-        if marks and w > 44:
+        if marks and w > 58:
             text = " · ".join(marks)
             cr.set_source_rgba(0, 0, 0, 0.6)
-            rounded(cr, x + 6, y + 6, min(w - 12, len(text) * 6.2 + 12), 17, 8)
+            rounded(cr, x + 14, y + 8, min(w - 28, len(text) * 6.2 + 12), 17, 8)
             cr.fill()
-            self._text(cr, text, x + 12, y + 7, w - 24)
+            self._text(cr, text, x + 20, y + 9, w - 38)
         cr.restore()
         if self.drag and self.drag["part"] == "body" and self.drag["id"] == c["id"] and self.insert is not None:
             cr.set_source_rgba(*BG, 0.6)
@@ -355,7 +371,7 @@ class Timeline(Gtk.Box):
         rounded(cr, x, y, w, TITLE_H, 6)
         cr.set_source_rgb(*TITLE_C)
         cr.fill()
-        self._text(cr, "T  " + t["text"], x + 9, y + 6, w - 16)
+        self._text(cr, "T  " + t["text"], x + 15, y + 6, w - 28)
         self._frame_line(cr, t["id"], x, y, w, TITLE_H)
 
     def _sound(self, cr, s, left, right):
@@ -380,7 +396,7 @@ class Timeline(Gtk.Box):
                 cr.line_to(start + d, y)
                 cr.fill()
         name = "Звук клипа" if s["link"] else s["path"].rsplit("/", 1)[-1]
-        self._text(cr, "♪  " + name, x + 9, y + 2, w - 16)
+        self._text(cr, "♪  " + name, x + 15, y + 4, w - 28)
         cr.restore()
         self._frame_line(cr, s["id"], x, y, w, SOUND_H)
 
