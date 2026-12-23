@@ -46,6 +46,7 @@ MONTHS = ["Январь", "Февраль", "Март", "Апрель", "Май"
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import sticker  # noqa: E402
 from desktop_place import Placer  # noqa: E402
+from dock_progress import DockProgress  # noqa: E402
 from paste_progress import PasteProgress  # noqa: E402
 
 CONF_DIR = os.path.join(os.path.expanduser("~"), ".config", "avix")
@@ -2696,6 +2697,7 @@ class App(Gtk.Application):
             self.placer = Placer(lambda: [w.rect() for w in self.shown.values()],
                                  lambda: next(iter(self.shown.values())).get_scale_factor() if self.shown else 1)
             self.paste = PasteProgress()
+            self.dock_progress = DockProgress()
             GLib.timeout_add(2000, self.keep_places)
         if "--settings" in args:
             self.open_settings()
