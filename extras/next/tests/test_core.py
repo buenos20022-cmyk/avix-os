@@ -170,6 +170,78 @@ class Core(unittest.TestCase):
                     if part == 0.5:
                         self.assertTrue(any(s.get_data()), style)
 
+    def test_crop_and_move(self):
+        """Левая половина красная, правая синяя: рамка берёт то, что под ней, движение приходит в конец."""
+        f = str(DIR / "half.mp4")
+        ff("-f", "lavfi", "-i", "color=red:s=640x360:r=30:d=2", "-vf", "drawbox=x=320:w=320:h=360:color=blue:t=fill", "-pix_fmt", "yuv420p", f)
+        left, right = [0.0, 0.25, 0.4], [0.6, 0.25, 0.4]
+        for rect, color in ((left, (254, 0, 0)), (right, (0, 0, 254))):
+            self.near(pixel(render.still(self.project(clip(f, fit="fill", crop=rect)), 3, 320, 180), 0.9), color)
+            self.near(pixel(render.still(self.project(clip(f, fit="fill", crop=rect)), 3, 320, 180), 0.1), color)
+        p = self.project(clip(f, fit="move", crop=left, crop2=right))
+        self.near(pixel(render.still(p, 0, 320, 180), 0.9), (254, 0, 0))
+        self.near(pixel(render.still(p, 59, 320, 180), 0.1), (0, 0, 254))
+        flip = self.project(clip(f, fit="fill", crop=left, flip=True))
+        self.near(pixel(render.still(flip, 3, 320, 180)), (0, 0, 254))
+        s = render.whole(p.clips[0], 0.5, 320, 180)
+        self.near(pixel(s, 0.1), (254, 0, 0)), self.near(pixel(s, 0.9), (0, 0, 254))
+        for sw, sh in ((1920, 1080), (1080, 1920), (500, 500)):
+            for rect in (None, (0.9, 0.9, 0.9), (-1, -1, 0.001), (0.2, 0.2, 5)):
+                x, y, w, h = render.frame_rect(rect, sw, sh, 16 / 9)
+                self.assertTrue(0 <= x and 0 <= y and x + w <= 1.0001 and y + h <= 1.0001, (sw, sh, rect))
+                self.assertAlmostEqual(w * sw / (h * sh), 16 / 9, places=3)
+        self.near(pixel(render.still(self.project(clip(self.tall, fit="move", rotate=90)), 30, 320, 180)), (0, 254, 0))
+
+    def test_enhance(self):
+        """Тусклая картинка становится контрастнее, температура и резкость ничего не ломают."""
+        f = str(DIR / "dull.mp4")
+        ff("-f", "lavfi", "-i", "testsrc2=s=640x360:r=30:d=2", "-vf", "eq=contrast=0.4:brightness=-0.15:saturation=0.3", "-pix_fmt", "yuv420p", f)
+        auto = media.analyse(f, 0, 2)
+
+        def spread(**kw):
+            d = sorted(bytes(render.still(self.project(clip(f, **kw)), 30, 160, 90).get_data())[1::4])
+            return d[int(len(d) * 0.95)] - d[int(len(d) * 0.05)]
+        self.assertGreater(spread(auto=auto), spread() * 1.2)
+        r, g, b = pixel(render.still(self.project(clip(f, temp=1.0, sharp=1.0)), 30, 320, 180), 0.02, 0.98)
+        gray = str(DIR / "gray.mp4")
+        ff("-f", "lavfi", "-i", "color=gray:s=320x180:r=30:d=1", "-pix_fmt", "yuv420p", gray)
+        warm, cold = (pixel(render.still(self.project(clip(gray, 0, 1, temp=t)), 3, 320, 180)) for t in (1.0, -1.0))
+        self.assertGreater(warm[0], warm[2] + 20)
+        self.assertGreater(cold[2], cold[0] + 20)
+        sheet = render.look_sheet(render.still(self.project(clip(f)), 3, 72, 42))
+        self.assertEqual(sheet.get_width(), 72 * len(render.LOOKS))
+
+    def test_stable(self):
+        f = str(DIR / "shaky.mp4")
+        ff("-f", "lavfi", "-i", "testsrc2=s=800x500:r=30:d=2", "-vf", "crop=640:360:80+40*random(1):70+30*random(2)", "-pix_fmt", "yuv420p", f)
+        media.make_stable(f)
+        copy = info(media.stable(f))["video"]
+        self.assertEqual((copy["width"], copy["height"], copy["nb_read_frames"]), (640, 360, info(f)["video"]["nb_read_frames"]))
+        render.still(self.project(clip(f, stab=True)), 20, 320, 180)
+        stop = threading.Event()
+        stop.set()
+        with self.assertRaises(render.Cancelled):
+            render.export(self.project(clip(self.blue, stab=True)), DIR / "нет2.mp4", 360, stop=stop)
+        self.assertFalse(list(media.cache(f, "").parent.glob("*.trf")))
+
+    def test_sound_tools(self):
+        quiet = str(DIR / "quiet.wav")
+        ff("-f", "lavfi", "-i", "sine=440:r=48000:d=3", "-af", "volume=0.1", quiet)
+        level = media.loudness(quiet, 0, 3)
+        self.assertLess(level, -30)
+        silence = str(DIR / "silence.wav")
+        ff("-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", "2", silence)
+        self.assertIsNone(media.loudness(silence, 0, 2))
+
+        def out(**kw):
+            inputs, graph = render.sound_graph(self.project(sounds=[make(SOUND, path=quiet, out=3.0, **kw)]))
+            ff(*inputs, "-filter_complex", graph, "-map", "[sound]", str(DIR / "t.wav"))
+            return loud(DIR / "t.wav", 1)
+        plain = out()
+        self.assertAlmostEqual(out(gain=4.0) - plain, 12, delta=0.5)
+        for tone in render.TONES:
+            self.assertGreater(out(eq=tone, denoise=0.5), -70, tone)
+
     def test_export(self):
         p = self.project(clip(self.red, 0, 2, speed=2.0), clip(self.blue, mute=True), clip(self.tall, fit="blur"),
                          sounds=[make(SOUND, path=self.red, start=4.5, out=2.0)], titles=[make(TITLE, dur=1.0)])

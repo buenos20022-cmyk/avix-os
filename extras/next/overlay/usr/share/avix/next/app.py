@@ -34,6 +34,8 @@ label { color: #ededf2; }
 .side { background: #202025; }
 button.tight { padding: 4px 2px; }
 .tabs button { padding: 4px 5px; } .tabs label { font-size: 88%; }
+.small button { padding: 3px 1px; } .small label { font-size: 80%; }
+button.look { padding: 3px; } button.look label { font-size: 80%; }
 button { background: #2e2e35; color: #ededf2; border: 1px solid #3a3a43; border-radius: 8px; box-shadow: none; text-shadow: none;
          padding: 4px 9px; min-height: 22px; }
 button:hover { background: #3a3a44; }
@@ -60,6 +62,7 @@ flowboxchild:hover { background: #2d2d34; }
 scrolledwindow, viewport, flowbox, stack { background: transparent; border: none; }
 scrollbar { background: #1a1a1e; border: none; } scrollbar slider { background: #4a4a54; min-width: 6px; min-height: 6px; border: 3px solid transparent; }
 separator { background: #2e2e35; }
+switch { background: #3a3a43; border: none; } switch:checked { background: #7f62d8; } switch slider { background: #f2f2f5; border: none; box-shadow: none; }
 progressbar trough { background: #2e2e35; border: none; min-height: 8px; border-radius: 8px; }
 progressbar progress { background-image: linear-gradient(90deg, #8a4dff, #ff7a3d); border: none; min-height: 8px; border-radius: 8px; }
 menu, .menu, popover, popover.background { background: #2a2a30; color: #ededf2; border: 1px solid #3a3a43; }
@@ -115,7 +118,7 @@ def scrolled(child, **kw):
     return s
 
 
-def later(work, done, failed=lambda e: None):
+def later(work, done, failed=lambda e: None, now=False):
     """work — в фоновом потоке, done и failed — в потоке окна."""
     def job():
         try:
@@ -124,7 +127,7 @@ def later(work, done, failed=lambda e: None):
             GLib.idle_add(lambda error=e: failed(error) and False)
         else:
             GLib.idle_add(lambda: done(result) and False)
-    media.pool.submit(job)
+    threading.Thread(target=job, daemon=True).start() if now else media.pool.submit(job)  # now — человек ждёт, мимо очереди
 
 
 def picture(surface, cr, w, h):
@@ -204,6 +207,8 @@ class Window(Gtk.ApplicationWindow):
         self.still_job, self.still_busy, self.save_timer, self.edit_timer = None, False, 0, 0
         self.volume, self.full, self.exporting, self.loading = 1.0, False, None, set()
         self.tiles = {}
+        self.tab, self.framing, self.whole, self.sheet, self.sheet_wait = "frame", False, None, None, None
+        self.steady_stop = threading.Event()
         self.light_busy, self.light_real, self.light_done = False, False, set()
         css(self, "base")
 
@@ -215,7 +220,7 @@ class Window(Gtk.ApplicationWindow):
         middle.pack_start(self.left, False, False, 0)
         view = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.screen = Gtk.DrawingArea(can_focus=True)
-        self.screen.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.BUTTON_RELEASE_MASK | Gdk.EventMask.BUTTON1_MOTION_MASK)
+        self.screen.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.BUTTON_RELEASE_MASK | Gdk.EventMask.POINTER_MOTION_MASK)
         self.screen.connect("draw", self._draw_screen)
         self.screen.connect("size-allocate", self._screen_sized)
         self.screen.connect("button-press-event", self._screen_press)
@@ -442,7 +447,8 @@ class Window(Gtk.ApplicationWindow):
         self.project = self.line.project = project
         self.selected = self.line.selected = None
         self.head = self.line.head = 0
-        self.surface = None
+        self.surface = self.whole = None
+        self.framing = False
         self.name.handler_block_by_func(self._renamed)
         self.name.set_text(project.data["name"])
         self.name.handler_unblock_by_func(self._renamed)
@@ -534,35 +540,57 @@ class Window(Gtk.ApplicationWindow):
         self._lighten()
 
     def _lighten(self):
-        """Тяжёлым видео в фильме — лёгкие копии для просмотра, по одной, в фоне."""
+        """В фоне по одной: устойчивые копии, где просили, и лёгкие копии тяжёлого видео для просмотра."""
+        videos = [c for c in self.project.clips if c["kind"] == "video"]
+        shaky = {c["path"] for c in videos if c["stab"]}
         if self.light_busy:
+            if self.light_busy[0] == "stable" and self.light_busy[1] not in shaky:
+                self.steady_stop.set()  # передумали
             return
-        path = next((c["path"] for c in self.project.clips if c["kind"] == "video" and c["path"] not in self.light_done), None)
-        waiting = len({c["path"] for c in self.project.clips if c["kind"] == "video"} - self.light_done)
-        self.light_note.set_text(f"Готовлю плавный просмотр, осталось файлов: {waiting}" if path and self.light_real else "")
-        if not path:
+        jobs = [("stable", p) for p in shaky] + [("light", p) for p in dict.fromkeys(c["path"] for c in videos)]
+        jobs += [("light", copy) for p in shaky if (copy := media.stable(p))]
+        jobs = [x for x in jobs if x not in self.light_done]
+        if not jobs:
             self.light_real = False
+            self.light_note.set_text("")
             return
-        self.light_busy = True
+        job = self.light_busy = jobs[0]
+        self.steady_stop = stop = threading.Event()
+        text = "Убираю дрожание, можно работать дальше" if job[0] == "stable" else f"Готовлю плавный просмотр, осталось файлов: {len(jobs)}"
 
         def work():
+            error = None
             try:
-                if media.heavy(media.probe(path)) and not media.light(path):
+                if job[0] == "stable":
+                    if not media.stable(job[1]):
+                        GLib.idle_add(note)
+                        media.make_stable(job[1], stop)
+                elif media.heavy(media.probe(job[1])) and not media.light(job[1]):
                     GLib.idle_add(note)
-                    media.make_light(path)
+                    media.make_light(job[1])
             except Exception as e:
-                print("Лёгкая копия не вышла:", e, file=sys.stderr)
-            GLib.idle_add(done)
+                error = e
+                if not isinstance(e, media.Stopped):
+                    print("Копия не вышла:", e, file=sys.stderr)
+            GLib.idle_add(done, error)
 
         def note():
             self.light_real = True
-            self.light_note.set_text(f"Готовлю плавный просмотр, осталось файлов: {waiting}")
+            self.light_note.set_text(text)
 
-        def done():
+        def done(error):
             self.light_busy = False
-            self.light_done.add(path)
+            if not isinstance(error, media.Stopped):
+                self.light_done.add(job)
+            if error and job[0] == "stable" and not isinstance(error, media.Stopped):
+                self.say("Стабилизация этого видео не удалась, оно останется как есть", 10)
+            if job[0] == "stable" and not error:
+                self.request_still()
+                if self.tab == "frame" and not self.grab:
+                    self._inspector()
             self._lighten()
-        threading.Thread(target=work, daemon=True).start()
+        self.light_thread = threading.Thread(target=work, daemon=True)
+        self.light_thread.start()
 
     def refresh(self):
         self._inspector()
@@ -595,6 +623,7 @@ class Window(Gtk.ApplicationWindow):
         if id != self.selected:
             self._finish_edit()
             self.selected = self.line.selected = id
+            self._frame_mode(False)
             self.line.area.queue_draw()
             self._inspector()
             self._buttons()
@@ -935,7 +964,11 @@ class Window(Gtk.ApplicationWindow):
 
     # --- свойства справа ---
     def _inspector(self):
-        for w in self.right.get_children():
+        place = self.selected, self.tab
+        old = self.right.get_children()
+        keep = old[0].get_vadjustment().get_value() if old and getattr(self, "_place", None) == place else 0
+        self._place = place
+        for w in old:
             w.destroy()
         self.__dict__.pop("text", None)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=7, border_width=12)
@@ -950,6 +983,10 @@ class Window(Gtk.ApplicationWindow):
         s = scrolled(box, hexpand=True)
         self.right.add(s)
         s.show_all()
+        if keep:  # панель собрана заново, но осталась на том же месте
+            bar = s.get_vadjustment()
+            hold = bar.connect("changed", lambda a: a.set_value(keep))
+            GLib.timeout_add(150, lambda: bar.disconnect(hold) and False)
 
     def _slider(self, box, name, low, high, value, show, action, step=0.01, ripple=False, mark=None):
         head = Gtk.Box()
@@ -1023,53 +1060,346 @@ class Window(Gtk.ApplicationWindow):
         self.changed()
 
     def _about_clips(self, box, c):
-        real = c["kind"] != "color"
-        self._section(box, {"video": "Видео", "photo": "Фото", "color": "Фон"}[c["kind"]])
-        if real:
-            box.add(label(os.path.basename(c["path"]), "dim", ellipsize=Pango.EllipsizeMode.MIDDLE, max_width_chars=28))
-        if c["kind"] == "video":
-            self._slider(box, "Громкость", 0, 2, c["volume"], lambda v: f"{v * 100:.0f}%", lambda v: c.update(volume=v), mark=1)
-            self._check(box, "Без звука", c["mute"], lambda v: self._change(c, mute=v))
-            if not c["mute"]:
-                box.add(button("music", "Положить звук отдельной полосой", self.detach, "Отделить звук"))
-            self._section(box, "Скорость")
-            row = Gtk.Box(spacing=3, homogeneous=True)
-            for v in (0.25, 0.5, 1, 1.5, 2, 4):
-                b = button(None, None, None, f"{v:g}×".replace(".", ","), toggle=True, cls=("flat", "tight"))
-                b.set_active(c["speed"] == v)
-                b.connect("clicked", lambda w, v=v: self._change(c, True, speed=float(v)))
-                row.add(b)
-            box.add(row)
-        else:
-            self._slider(box, "Длительность", 0.5, 20, c["end"], lambda v: f"{v:.1f} с".replace(".", ","), lambda v: c.update(end=v), 0.1, True)
-        if not real:
+        if c["kind"] == "color":
+            self._section(box, "Фон")
+            self._length(box, c)
             row = Gtk.Box(spacing=8)
             for i in (0, 1):
                 row.add(self._color(c["colors"][i], lambda v, i=i: c["colors"].__setitem__(i, v)))
             box.add(row)
             return
-        self._section(box, "Кадр")
-        self._combo(box, "Заполнение", {"fit": "Целиком", "blur": "Размытые поля", "fill": "Обрезать поля"}, c["fit"], lambda v: self._change(c, fit=v))
+        video = c["kind"] == "video"
+        tabs = [("frame", "crop", "Кадр"), ("look", "wand", "Эффект"), ("color", "sliders", "Цвет")]
+        tabs += [("sound", "sound", "Звук"), ("speed", "speed", "Темп")] if video else [("speed", "speed", "Время")]
+        tab = self.tab if self.tab in [t[0] for t in tabs] else "frame"
+        row, first = css(Gtk.Box(spacing=1, homogeneous=True), "small"), None
+        for id, name, text in tabs:
+            b = Gtk.RadioButton.new_from_widget(first)
+            first = first or b
+            b.set_mode(False), b.set_can_focus(False)
+            inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+            inner.add(Gtk.Image.new_from_pixbuf(icon(name, 18)))
+            inner.add(Gtk.Label(label=text))
+            b.add(inner)
+            b.set_active(id == tab)
+            css(b, "flat").connect("toggled", lambda w, i=id: w.get_active() and self._tab(i))
+            row.add(b)
+        box.add(row)
+        box.add(label(os.path.basename(c["path"]), "dim", ellipsize=Pango.EllipsizeMode.MIDDLE, max_width_chars=28))
+        getattr(self, "_clip_" + tab)(box, c)
+
+    def _tab(self, id):
+        self._finish_edit()
+        self.tab = id
+        self._frame_mode(False)
+        GLib.idle_add(lambda: self._inspector() and False)  # не убирать вкладку, пока она обрабатывает нажатие
+
+    def _length(self, box, c):
+        self._slider(box, "Длительность", 0.5, max(20, c["end"]), c["end"], lambda v: f"{v:.1f} с".replace(".", ","), lambda v: c.update(end=v), 0.1, True)
+
+    def _clip_frame(self, box, c):
+        def fit(v):
+            self.framing = v in ("fill", "move")
+            self._change(c, fit=v)
+        self._combo(box, "Вид", {"fit": "Целиком", "blur": "Размытые поля", "fill": "Обрезка рамкой", "move": "Движение камеры"}, c["fit"], fit)
+        if c["fit"] in ("fill", "move"):
+            b = button("crop", None, None, "Готово" if self.framing else "Настроить рамку", cls=("main",) if self.framing else ())
+            b.connect("clicked", lambda w: self._frame_mode(not self.framing) or self._inspector())
+            box.add(b)
+            if self.framing:
+                box.add(label("Камера плавно идёт от рамки «Начало» к рамке «Конец». Тяните рамки за середину и за углы." if c["fit"] == "move" else
+                              "Тяните рамку на экране за середину и за углы. В фильм войдёт то, что внутри.", "dim", wrap=True, max_width_chars=28))
+            row = Gtk.Box(spacing=6, homogeneous=True)
+            back = button(None, "Вернуть обычную рамку", lambda: self._change(c, crop=None, crop2=None), "Сбросить")
+            back.set_sensitive(bool(c["crop"] or c["crop2"]))
+            row.add(back)
+            if c["fit"] == "move":
+                row.add(button(None, "Поменять начало и конец: наезд станет отъездом", lambda: self._swap(c), "Наоборот"))
+            box.add(row)
+        self._section(box, "Поворот")
         row = Gtk.Box(spacing=6, homogeneous=True)
-        row.add(button("rotate", "Повернуть на 90°", lambda: self._change(c, rotate=(c["rotate"] + 90) % 360), "Повернуть"))
+        row.add(button("rotate", "Повернуть на 90°", lambda: self._change(c, rotate=(c["rotate"] + 90) % 360, crop=None, crop2=None), "Повернуть"))
         flip = button(None, "Отразить слева направо", None, "Отразить", toggle=True)
         flip.set_active(c["flip"])
         flip.connect("clicked", lambda w: self._change(c, flip=not c["flip"]))
         row.add(flip)
         box.add(row)
-        if c["kind"] == "photo":
+        if c["kind"] == "photo" and c["fit"] != "move":
             self._check(box, "Плавное движение", c["burns"], lambda v: self._change(c, burns=v))
-        self._section(box, "Цвет")
-        self._combo(box, "Фильтр", {k: v[0] for k, v in render.LOOKS.items()}, c["look"], lambda v: self._change(c, look=v))
+        if c["kind"] == "video":
+            self._section(box, "Дрожание рук")
+            self._check(box, "Стабилизация", c["stab"], lambda v: self._change(c, stab=v))
+            if c["stab"] and not media.stable(c["path"]):
+                box.add(label("Готовлю в фоне. Экспорт дождётся сам.", "dim", wrap=True, max_width_chars=28))
+
+    def _clip_look(self, box, c):
+        self.look_areas = []
+        grid = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True, min_children_per_line=3, max_children_per_line=3, valign=Gtk.Align.START)
+        for i, (id, (name, _)) in enumerate(render.LOOKS.items()):
+            b = css(Gtk.ToggleButton(can_focus=False, active=c["look"] == id, tooltip_text=name), "flat", "look")
+            inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            area = Gtk.DrawingArea(width_request=62, height_request=38, halign=Gtk.Align.CENTER)
+
+            def draw(area, cr, i=i):
+                from timeline import rounded
+                w, h = area.get_allocated_width(), area.get_allocated_height()
+                rounded(cr, 0, 0, w, h, 5)
+                cr.clip()
+                cr.set_source_rgb(0.1, 0.1, 0.12)
+                cr.paint()
+                if self.sheet and self.sheet[0] == c["id"]:
+                    sheet = self.sheet[2]
+                    one = sheet.get_width() / len(render.LOOKS)
+                    k = max(w / one, h / sheet.get_height())
+                    cr.scale(k, k)
+                    cr.set_source_surface(sheet, -i * one, 0)
+                    cr.rectangle(0, 0, one, sheet.get_height())
+                    cr.fill()
+            area.connect("draw", draw)
+            self.look_areas.append(area)
+            inner.add(area)
+            inner.add(Gtk.Label(label=name, ellipsize=Pango.EllipsizeMode.END, max_width_chars=9))
+            b.add(inner)
+            b.connect("clicked", lambda w, id=id: GLib.idle_add(lambda: self._change(c, look=id) and False))
+            grid.add(b)
+        box.add(grid)
+        self._everywhere(box, c, ("look",))
+        self._sheet(c)
+
+    def _sheet(self, c):
+        """Образцы эффектов на кадре самого клипа."""
+        key = c["path"], round(self._second(c)), c["rotate"], c["flip"], c["fit"], c["crop"] and tuple(c["crop"])
+        if self.sheet and self.sheet[:2] == (c["id"], key) or self.sheet_wait == (c["id"], key):
+            return
+        self.sheet_wait = id, _ = c["id"], key
+        clip, second = {**c, "look": "none", "crop": c["crop"] if c["fit"] in ("fill", "move") else None}, self._second(c)
+
+        def done(surface):
+            if self.sheet_wait == (id, key):
+                self.sheet, self.sheet_wait = (id, key, surface), None
+                for area in self.look_areas:
+                    area.queue_draw()
+
+        def failed(e):
+            self.sheet_wait = None
+            print("Образцы не вышли:", e, file=sys.stderr)
+        later(lambda: render.look_sheet(render.whole(clip, second, 148, 90, "fill")), done, failed, True)
+
+    def _clip_color(self, box, c):
+        def auto(v):
+            if not v:
+                return self._change(c, auto=None)
+            self.say("Подбираю цвет и свет…")
+            later(lambda: media.analyse(c["path"], c["start"], c["end"]), lambda found: self._later_change(c, auto=found),
+                  lambda e: self.say("Не удалось разобрать картинку этого файла"), True)
+        self._check(box, "Автоулучшение", bool(c["auto"]), auto)
         percent = lambda v: f"{(v - 1) * 100:+.0f}" if abs(v - 1) > 0.004 else "0"  # noqa: E731
-        self._slider(box, "Яркость", -0.4, 0.4, c["brightness"], lambda v: f"{v * 250:+.0f}" if abs(v) > 0.002 else "0",
-                     lambda v: c.update(brightness=v), mark=0)
+        zero = lambda k: lambda v: f"{v * k:+.0f}" if abs(v * k) >= 0.5 else "0"  # noqa: E731
+        self._slider(box, "Яркость", -0.4, 0.4, c["brightness"], zero(250), lambda v: c.update(brightness=v), mark=0)
         self._slider(box, "Контраст", 0.4, 1.6, c["contrast"], percent, lambda v: c.update(contrast=v), mark=1)
         self._slider(box, "Насыщенность", 0, 2, c["saturation"], percent, lambda v: c.update(saturation=v), mark=1)
-        changed = any(c[k] != CLIP[k] for k in ("look", "brightness", "contrast", "saturation"))
-        reset = button("undo", None, lambda: self._change(c, look="none", brightness=0.0, contrast=1.0, saturation=1.0), "Вернуть цвета", size=14)
-        reset.set_sensitive(changed)
+        self._slider(box, "Холоднее — теплее", -1, 1, c["temp"], zero(100), lambda v: c.update(temp=v), mark=0)
+        self._slider(box, "Резкость", 0, 1, c["sharp"], zero(100), lambda v: c.update(sharp=v), mark=0)
+        reset = button("undo", None, lambda: self._change(c, **{k: CLIP[k] for k in render.COLORS}), "Вернуть цвета", size=14)
+        reset.set_sensitive(any(c[k] != CLIP[k] for k in render.COLORS))
         box.add(reset)
+        self._everywhere(box, c, [k for k in render.COLORS if k != "auto"])
+
+    def _everywhere(self, box, c, keys):
+        """Одинаковый вид всему фильму."""
+        others = [x for x in self.project.clips if x["kind"] != "color" and x["id"] != c["id"]]
+        if not others:
+            return
+
+        def apply():
+            self._finish_edit()
+            now = self.project.find(c["id"])[2]
+            self.project.edit(lambda: [x.update({k: now[k] for k in keys}) for x in self.project.clips if x["kind"] != "color"])
+            self.changed()
+            self.say("Готово: так теперь у всех клипов")
+        box.add(button(None, "Поставить то же самое всем клипам фильма", apply, "Ко всем клипам"))
+
+    def _later_change(self, item, **values):
+        """Правка по итогу фоновой работы: предмета уже может не быть."""
+        if self.project.find(item["id"])[2]:
+            self._change(item, **values)
+
+    def _clip_sound(self, box, c):
+        self._slider(box, "Громкость", 0, 2, c["volume"], lambda v: f"{v * 100:.0f}%", lambda v: c.update(volume=v), mark=1)
+        self._check(box, "Без звука", c["mute"], lambda v: self._change(c, mute=v))
+        if not c["mute"]:
+            self._sound_tools(box, c, c["start"], c["end"])
+            box.add(button("music", "Положить звук отдельной полосой", self.detach, "Отделить звук"))
+
+    def _sound_tools(self, box, x, start, end):
+        def even(v):
+            if not v:
+                return self._change(x, gain=1.0)
+
+            def done(level):
+                if level is None:
+                    self._inspector()
+                    return self.say("Здесь тишина, выравнивать нечего")
+                self._later_change(x, gain=round(max(0.1, min(8.0, 10 ** ((-16 - level) / 20))), 3))
+            later(lambda: media.loudness(x["path"], start, end), done, lambda e: self.say("Не удалось послушать этот файл"), True)
+        self._check(box, "Выровнять громкость", x["gain"] != 1.0, even)
+        self._slider(box, "Убрать шум", 0, 1, x["denoise"], lambda v: f"{v * 100:.0f}%", lambda v: x.update(denoise=v), mark=0)
+        self._combo(box, "Тембр", {k: v[0] for k, v in render.TONES.items()}, x["eq"], lambda v: self._change(x, eq=v))
+
+    def _clip_speed(self, box, c):
+        if c["kind"] == "photo":
+            self._length(box, c)
+        else:
+            row = Gtk.Grid(column_spacing=6, row_spacing=6, column_homogeneous=True)  # два ряда: шесть кнопок в один распирают панель
+            for i, v in enumerate((0.25, 0.5, 1, 1.5, 2, 4)):
+                b = button(None, None, None, f"{v:g}×".replace(".", ","), toggle=True, cls=("tight",))
+                b.set_active(c["speed"] == v)
+                b.connect("clicked", lambda w, v=v: self._change(c, True, speed=float(v)))
+                b.set_hexpand(True)
+                row.attach(b, i % 3, i // 3, 1, 1)
+            box.add(row)
+        try:
+            info = media.probe(c["path"])
+        except ValueError:
+            return
+        self._section(box, "О файле")
+        facts = [f"{info['w']}×{info['h']}"]
+        if c["kind"] == "video":
+            facts += [f"{info['fps']:.0f} кадров/с", clock(info["dur"], True)] + (["HDR"] if info.get("hdr") else [])
+        box.add(label(" · ".join(facts), "dim", wrap=True, max_width_chars=28))
+
+    # --- рамка на экране ---
+    def _frame_mode(self, on):
+        if self.framing != on:
+            self.framing = on
+            self.request_still()
+            self.screen.queue_draw()
+
+    def _framed(self):
+        """Клип, рамку которого сейчас настраивают."""
+        if not self.framing or self.play:
+            return None
+        kind, _, c = self.project.find(self.selected or "")
+        return c if kind == "clips" and c["kind"] != "color" and c["fit"] in ("fill", "move") else None
+
+    def _second(self, c):
+        """Какое место файла под указателем. Указатель вне клипа — ближайший край."""
+        p = next((p for p in self.line.places if p.clip["id"] == c["id"]), None)
+        done = (self.head - p.at) / self.project.fps * c["speed"] if p else 0
+        return max(c["start"], min(c["start"] + done, c["end"] - 0.12))
+
+    def _whole_size(self, c):
+        sw, sh = render.turned(media.probe(c["path"]), c)
+        w, h = max(64, self.screen.get_allocated_width() - 28), max(64, self.screen.get_allocated_height() - 28)
+        k = min(w / sw, h / sh, 960 / max(sw, sh))
+        return max(32, int(sw * k / 2) * 2), max(32, int(sh * k / 2) * 2)
+
+    def _rects(self, c, w, h):
+        a, b = ASPECTS[self.project.data["aspect"]]
+        return list(render.move_rects(c, w, h, a / b)) if c["fit"] == "move" else [render.frame_rect(c["crop"], w, h, a / b)]
+
+    def _whole_view(self):
+        """Клип, левый верхний угол картинки, её размер и рамки — если они сейчас на экране."""
+        c = self._framed()
+        if not c or not self.whole or self.whole[0][0] != c["id"]:
+            return None
+        s = self.whole[1]
+        w, h = s.get_width(), s.get_height()
+        x, y = (round((a - b) / 2) for a, b in ((self.screen.get_allocated_width(), w), (self.screen.get_allocated_height(), h)))
+        return c, x, y, w, h, self._rects(c, w, h)
+
+    def _draw_whole(self, cr, view):
+        c, x0, y0, w, h, rects = view
+        cr.save()
+        cr.translate(x0, y0)
+        cr.set_source_surface(self.whole[1], 0, 0)
+        cr.paint()
+        cr.set_fill_rule(cairo.FILL_RULE_EVEN_ODD)
+        shade = rects[0] if len(rects) == 1 else rects[self.grab["i"] if self.grab and "i" in self.grab else 0]
+        cr.rectangle(0, 0, w, h)
+        cr.rectangle(shade[0] * w, shade[1] * h, shade[2] * w, shade[3] * h)
+        cr.set_source_rgba(0, 0, 0, 0.55)
+        cr.fill()
+        for i, r in enumerate(rects):
+            x, y, rw, rh = r[0] * w, r[1] * h, r[2] * w, r[3] * h
+            color = (0.30, 0.72, 0.50) if i == 0 else (0.72, 0.56, 1.0)
+            if self.grab and self.grab.get("i") == i:  # трети: удобно ставить лицо
+                cr.set_source_rgba(1, 1, 1, 0.35)
+                for k in (1 / 3, 2 / 3):
+                    cr.rectangle(x + rw * k, y, 1, rh)
+                    cr.rectangle(x, y + rh * k, rw, 1)
+                cr.fill()
+            cr.set_line_width(4)
+            cr.set_source_rgba(0, 0, 0, 0.4)
+            cr.rectangle(x, y, rw, rh)
+            cr.stroke()
+            cr.set_line_width(2)
+            cr.set_source_rgb(*color)
+            cr.rectangle(x, y, rw, rh)
+            cr.stroke()
+            for cx in (x, x + rw):
+                for cy in (y, y + rh):
+                    cr.arc(cx, cy, 6.5, 0, 7)
+                    cr.set_source_rgb(*color)
+                    cr.fill_preserve()
+                    cr.set_source_rgb(1, 1, 1)
+                    cr.stroke()
+        if len(rects) == 2:
+            from gi.repository import PangoCairo
+            for i, r in enumerate(rects):  # подписи поверх обеих рамок: одна на верхней кромке, другая на нижней
+                x, y, rw, rh = r[0] * w, r[1] * h, r[2] * w, r[3] * h
+                lay = self.screen.create_pango_layout("Начало" if i == 0 else "Конец")
+                tw, th = lay.get_pixel_size()
+                tx, ty = x + (rw - tw) / 2, y + (4 if i == 0 else rh - th - 4)
+                cr.rectangle(tx - 6, ty - 3, tw + 12, th + 6)
+                cr.set_source_rgb(*((0.13, 0.42, 0.28) if i == 0 else (0.38, 0.26, 0.66)))
+                cr.fill()
+                cr.set_source_rgb(1, 1, 1)
+                cr.move_to(tx, ty)
+                PangoCairo.show_layout(cr, lay)
+        cr.restore()
+
+    @staticmethod
+    def _hit(view, x, y):
+        """(номер рамки, угол или None) под мышью. Меньшая рамка важнее: иначе её не взять."""
+        _, x0, y0, w, h, rects = view
+        order = sorted(range(len(rects)), key=lambda i: rects[i][2])
+        for i in order:
+            r = rects[i]
+            for cx in (0, 1):
+                for cy in (0, 1):
+                    if abs(x0 + (r[0] + r[2] * cx) * w - x) < 14 and abs(y0 + (r[1] + r[3] * cy) * h - y) < 14:
+                        return i, (cx, cy)
+        for i in order:
+            r = rects[i]
+            if 0 <= (x - x0) / w - r[0] <= r[2] and 0 <= (y - y0) / h - r[1] <= r[3]:
+                return i, None
+        return None
+
+    def _pull(self, g, x, y):
+        """Потянули рамку: середина двигает, угол меняет размер, противоположный угол стоит на месте."""
+        c, _, _, w, h, _ = g["view"]
+        rx, ry, rw, rh = g["rects"][g["i"]]
+        dx, dy = (x - g["at"][0]) / w, (y - g["at"][1]) / h
+        if g["corner"] is None:
+            new = max(0, min(1 - rw, rx + dx)), max(0, min(1 - rh, ry + dy)), rw
+        else:
+            cx, cy = g["corner"]
+            shape = rh / rw
+            ax, ay = rx + rw * (1 - cx), ry + rh * (1 - cy)  # угол, который стоит
+            room = min(1 - ax if cx else ax, (1 - ay if cy else ay) / shape)
+            grow = max((dx if cx else -dx), (dy if cy else -dy) / shape, key=abs)
+            size = max(min(0.1, room), min(room, rw + grow))
+            new = ax - (0 if cx else size), ay - (0 if cy else size * shape), size
+        rects = [list(r[:3]) for r in g["rects"]]
+        rects[g["i"]] = [round(v, 5) for v in new]
+        item = self.project.find(c["id"])[2]
+        self.tweak(lambda: item.update(crop=rects[0], crop2=rects[1] if len(rects) == 2 else None))
+
+    def _swap(self, c):
+        w, h = render.turned(media.probe(c["path"]), c)
+        a, b = self._rects(c, w, h)
+        self._change(c, crop=list(b[:3]), crop2=list(a[:3]))
 
     def _color(self, value, action):
         rgba = Gdk.RGBA()
@@ -1106,6 +1436,8 @@ class Window(Gtk.ApplicationWindow):
         box.add(label(os.path.basename(s["path"]), "dim", ellipsize=Pango.EllipsizeMode.MIDDLE, max_width_chars=28))
         self._slider(box, "Громкость", 0, 2, s["volume"], lambda v: f"{v * 100:.0f}%", lambda v: s.update(volume=v), mark=1)
         self._check(box, "Без звука", s["mute"], lambda v: self._change(s, mute=v))
+        if not s["mute"]:
+            self._sound_tools(box, s, s["in"], s["out"])
         top = min(8.0, (s["out"] - s["in"]) / 2)
         show = lambda v: f"{v:.1f} с".replace(".", ",")  # noqa: E731
         self._slider(box, "Нарастание", 0, top, s["fade_in"], show, lambda v: s.update(fade_in=v), 0.1)
@@ -1148,7 +1480,21 @@ class Window(Gtk.ApplicationWindow):
             self.surface = self.still_job = None
             self.screen.queue_draw()
             return
-        self.still_job = self.project.snapshot(), self.head, self._view_size()
+        if c := self._framed():
+            try:
+                clip, second, size = dict(c), self._second(c), self._whole_size(c)
+            except ValueError:
+                return
+            for k in ("crop", "crop2", "end", "volume"):  # от них картинка целиком не зависит
+                clip[k] = CLIP[k]
+            key = c["id"], json.dumps(clip, sort_keys=True), round(second, 2), size, bool(c["stab"] and media.stable(c["path"]))
+            self.still_job = None
+            if self.whole and self.whole[0] == key:
+                return self.screen.queue_draw()
+            self.still_job = lambda: render.whole(clip, second, *size), lambda s: setattr(self, "whole", (key, s))
+        else:
+            snap, head, size = self.project.snapshot(), self.head, self._view_size()
+            self.still_job = lambda: render.still(Project(json.loads(snap)), head, *size, draft=True), lambda s: setattr(self, "surface", s)
         if not self.still_busy:
             self._next_still()
 
@@ -1160,7 +1506,7 @@ class Window(Gtk.ApplicationWindow):
 
         def work():
             try:
-                surface = render.still(Project(json.loads(job[0])), job[1], *job[2], draft=True)
+                surface = job[0]()
             except Exception as e:
                 print("Кадр не собран:", e, file=sys.stderr)
                 surface = None
@@ -1169,7 +1515,7 @@ class Window(Gtk.ApplicationWindow):
         def done(surface):
             self.still_busy = False
             if surface and not self.play and self.line.total:
-                self.surface = surface
+                job[1](surface)
                 self.screen.queue_draw()
             self._next_still()
         threading.Thread(target=work, daemon=True).start()
@@ -1178,6 +1524,8 @@ class Window(Gtk.ApplicationWindow):
         cr.set_source_rgb(0.055, 0.055, 0.066)
         cr.paint()
         w, h = area.get_allocated_width(), area.get_allocated_height()
+        if view := self._whole_view():
+            return self._draw_whole(cr, view)
         if self.surface:
             cr.save()
             picture(self.surface, cr, w, h)
@@ -1201,6 +1549,12 @@ class Window(Gtk.ApplicationWindow):
         self.set_focus(area)
         if e.button != 1:
             return
+        if self._framed():
+            view = self._whole_view()
+            if view and e.type == Gdk.EventType.BUTTON_PRESS and (hit := self._hit(view, e.x, e.y)):
+                self.grab = {"at": (e.x, e.y), "moved": False, "title": None, "i": hit[0], "corner": hit[1], "view": view, "rects": view[5]}
+                area.queue_draw()
+            return
         if e.type == Gdk.EventType._2BUTTON_PRESS:
             self.grab = None
             return self.toggle_full()
@@ -1209,7 +1563,20 @@ class Window(Gtk.ApplicationWindow):
 
     def _screen_move(self, area, e):
         g = self.grab
-        if not g or not g["title"]:
+        if not g:
+            view = self._whole_view()
+            hit = view and self._hit(view, e.x, e.y)
+            name = None if not hit else "move" if hit[1] is None else "nwse-resize" if hit[1][0] == hit[1][1] else "nesw-resize"
+            if name != getattr(self, "_cursor", None):
+                self._cursor = name
+                area.get_window().set_cursor(Gdk.Cursor.new_from_name(area.get_display(), name) if name else None)
+            return
+        if "i" in g:
+            if g["moved"] or abs(e.x - g["at"][0]) + abs(e.y - g["at"][1]) > 2:
+                g["moved"] = True
+                self._pull(g, e.x, e.y)
+            return
+        if not g["title"]:
             return
         dx, dy = e.x - g["at"][0], e.y - g["at"][1]
         if g["moved"] or abs(dx) + abs(dy) > 4:
@@ -1224,6 +1591,8 @@ class Window(Gtk.ApplicationWindow):
         if g and g["moved"]:
             self._finish_edit()
             self._inspector()
+            area.queue_draw()
+        elif g and "i" in g:
             area.queue_draw()
         elif g and self.line.total:
             self.toggle()
@@ -1302,13 +1671,17 @@ class Window(Gtk.ApplicationWindow):
         ok, code, *_ = Gdk.Keymap.get_for_display(self.get_display()).translate_keyboard_state(e.hardware_keycode, 0, 0)
         key = Gdk.keyval_name(Gdk.keyval_to_lower(code if ok else e.keyval)) or ""
         name = Gdk.keyval_name(e.keyval) or ""
+        def done():
+            self._frame_mode(False)
+            self._inspector()
         actions = {"z": lambda: self.step("redo" if shift else "undo"), "y": lambda: self.step("redo"), "e": self.export_dialog, "b": self.split,
                    "d": self.duplicate, "o": self.import_dialog, "i": self.import_dialog, "n": self.new_project, "s": self.save} if ctrl else {
                    "z": self.fit if shift else None, "s": self.split, "f": self.toggle_full, "space": self.toggle, "Delete": self.delete, "BackSpace": self.delete,
                    "Left": lambda: self.seek(self.head - (10 if shift else 1), True), "Right": lambda: self.seek(self.head + (10 if shift else 1), True),
                    "Home": lambda: self.seek(0, True), "End": lambda: self.seek(self.line.total - 1, True),
                    "Up": lambda: self._jump(-1), "Down": lambda: self._jump(1),
-                   "Escape": self.toggle_full if self.full else lambda: self.select(None)}
+                   "Return": done if self._framed() else None,
+                   "Escape": done if self._framed() else self.toggle_full if self.full else lambda: self.select(None)}
         f = actions.get(name) or actions.get(key)
         if not f or (key == "e" and not self.line.total):
             return False
@@ -1460,6 +1833,9 @@ class Window(Gtk.ApplicationWindow):
                 return True
             self.export_stop.set()
             self.export_thread.join(5)  # чтобы не осталось недописанного файла
+        self.steady_stop.set()
+        if self.light_busy and self.light_busy[0] == "stable":
+            self.light_thread.join(2)  # иначе ffmpeg останется работать один
         self.stop()
         self.save()
         return False

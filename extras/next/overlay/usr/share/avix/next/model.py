@@ -14,9 +14,11 @@ ASPECTS = {"16:9": (16, 9), "9:16": (9, 16), "1:1": (1, 1), "4:3": (4, 3), "4:5"
 SHORT = 0.1  # короче клип не сделать, секунды
 CLIP = {"kind": "video", "path": "", "start": 0.0, "end": 4.0, "speed": 1.0, "volume": 1.0, "mute": False, "fit": "fit",
         "rotate": 0, "flip": False, "brightness": 0.0, "contrast": 1.0, "saturation": 1.0, "look": "none", "burns": False,
+        "crop": None, "crop2": None, "temp": 0.0, "sharp": 0.0, "auto": None, "stab": False, "denoise": 0.0, "gain": 1.0, "eq": "none",
         "colors": ["#1c1c22", "#1c1c22"], "trans": None}
 TITLE = {"text": "Ваш текст", "style": "title", "start": 0.0, "dur": 4.0, "size": 1.0, "color": "#ffffff", "x": 0.0, "y": 0.0}
-SOUND = {"path": "", "start": 0.0, "in": 0.0, "out": 1.0, "volume": 1.0, "mute": False, "fade_in": 0.0, "fade_out": 0.0, "link": False}
+SOUND = {"path": "", "start": 0.0, "in": 0.0, "out": 1.0, "volume": 1.0, "mute": False, "fade_in": 0.0, "fade_out": 0.0, "link": False,
+         "denoise": 0.0, "gain": 1.0, "eq": "none"}
 
 
 def new_id():
@@ -215,7 +217,7 @@ class Project:
 
         def work():
             sound = make(SOUND, path=clip["path"], start=place.at / self.fps, **{"in": clip["start"]}, out=clip["end"],
-                         volume=clip["volume"], link=True)
+                         volume=clip["volume"], link=True, denoise=clip["denoise"], gain=clip["gain"], eq=clip["eq"])
             clip["mute"] = True
             self.sounds.append(sound)
             return sound

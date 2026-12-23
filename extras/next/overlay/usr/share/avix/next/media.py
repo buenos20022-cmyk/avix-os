@@ -132,6 +132,101 @@ def make_light(path):
     return _make(path, "-light.mp4", build)
 
 
+class Stopped(Exception):
+    """Долгую работу прервали."""
+
+
+_steady = threading.Lock()
+
+
+def stable(path):
+    """Готовая устойчивая копия или None."""
+    try:
+        out = cache(path, "-stable.mp4")
+        return str(out) if out.exists() else None
+    except OSError:
+        return None
+
+
+def make_stable(path, stop=None):
+    """Убрать дрожание рук: первый проход запоминает движение, второй его сглаживает. Копия полного размера, идёт и в экспорт."""
+    info = probe(path)
+
+    def run(args, folder):
+        p = subprocess.Popen(args, cwd=folder, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, preexec_fn=low)
+        try:
+            while True:
+                try:
+                    _, err = p.communicate(timeout=0.2)
+                    break
+                except subprocess.TimeoutExpired:
+                    if stop and stop.is_set():
+                        raise Stopped from None
+        finally:
+            if p.poll() is None:
+                p.kill()
+                p.communicate()
+        if p.returncode:
+            raise ValueError(err.decode("utf-8", "replace").strip()[-300:] or "Стабилизация не удалась")
+
+    def build(out):
+        moves = out.with_suffix(".trf")  # имя без пути: в фильтр не попадут чужие знаки
+        source, size = "file:" + os.path.abspath(path), "scale=trunc(iw/2)*2:trunc(ih/2)*2"
+        if not info.get("matrix") and info["h"] >= 720:
+            size += ":in_color_matrix=bt709"
+        chain = size + "," + (HDR + "," if info["hdr"] else "") + "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p"
+        try:
+            run([*FFMPEG, "-threads", "3", "-i", source, "-an", "-sn", "-dn", "-vf",
+                 f"{chain},vidstabdetect=shakiness=6:accuracy=12:result={moves.name}", "-fps_mode", "passthrough", "-f", "null", "-"], out.parent)
+            run([*FFMPEG, "-threads", "3", "-i", source, "-an", "-sn", "-dn", "-map_metadata", "-1", "-vf",
+                 f"{chain},vidstabtransform=input={moves.name}:smoothing=20:optzoom=1:interpol=bilinear", "-fps_mode", "passthrough", "-c:v", "libx264",
+                 "-preset", "veryfast", "-crf", "16", "-g", "30", "-threads", "3", "-colorspace", "bt709", "-color_range", "tv", "-y",
+                 "file:" + str(out)], out.parent)
+        finally:
+            moves.unlink(missing_ok=True)
+    with _steady:
+        return _make(path, "-stable.mp4", build)
+
+
+def analyse(path, start=0.0, end=0.0):
+    """Подобрать улучшение картинки: чёрная и белая точки, середина, баланс белого, насыщенность."""
+    info = probe(path)
+    if info["kind"] == "photo":
+        looks = [["-i", "file:" + photo_file(path)]]
+    else:
+        source = light(path) or path
+        looks = [["-ss", f"{start + (end - start) * k:.3f}", "-i", "file:" + source] for k in (0.1, 0.35, 0.6, 0.85)]
+    data = b""
+    for look in looks:
+        data += _run([*FFMPEG, *look, "-an", "-frames:v", "1", "-vf", (HDR + "," if info.get("hdr") and not light(path) else "") + "scale=96:96",
+                      "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], timeout=60)
+    if not data:
+        raise ValueError("Не удалось прочитать кадры")
+    channels = [sorted(data[i::3]) for i in range(3)]
+    n = len(channels[0])
+    lows, highs = ([c[int(n * q)] / 255 for c in channels] for q in (0.005, 0.995))
+    # Наполовину по каждому цвету, наполовину общее: оттенок выравнивается, но закат не становится полднем
+    lo = [min(0.14, 0.5 * v + 0.5 * min(lows)) for v in lows]
+    hi = [max(0.62, 0.5 * v + 0.5 * max(highs)) for v in highs]
+    mean = sum(max(0.0, min(1.0, (sum(c) / n / 255 - a) / (b - a))) for c, a, b in zip(channels, lo, hi)) / 3
+    import math
+    gamma = max(0.85, min(1.35, 1 + 0.6 * (math.log(max(0.02, min(0.98, mean))) / math.log(0.46) - 1)))
+    rough = sum(max(data[i:i + 3]) - min(data[i:i + 3]) for i in range(0, len(data) - 2, 3)) / n / 255
+    return {"lo": [round(v, 3) for v in lo], "hi": [round(v, 3) for v in hi], "gamma": round(gamma, 3), "sat": 1.15 if rough < 0.2 else 1.05}
+
+
+def loudness(path, start, end):
+    """Громкость куска на слух, LUFS. None — тишина."""
+    r = subprocess.run(["ffmpeg", "-hide_banner", "-nostdin", "-ss", f"{start:.3f}", "-t", f"{max(0.5, end - start):.3f}", "-i", "file:" + path,
+                        "-vn", "-af", "ebur128=framelog=quiet", "-f", "null", "-"], capture_output=True, preexec_fn=low, timeout=600)
+    found = [x.split()[1] for x in r.stderr.decode("utf-8", "replace").splitlines() if x.strip().startswith("I:")]
+    try:
+        value = float(found[-1])
+    except (IndexError, ValueError):
+        return None
+    return value if value > -60 else None
+
+
 def tidy(days=45):
     """Убрать из кэша то, чем давно не пользовались."""
     import time

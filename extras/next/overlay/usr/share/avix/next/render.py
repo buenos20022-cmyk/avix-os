@@ -28,12 +28,31 @@ LOOKS = {  # фильтр: (название, цепочка ffmpeg)
     "vivid": ("Сочный", "eq=contrast=1.08:saturation=1.45"),
     "warm": ("Тёплый", "colortemperature=temperature=5000"),
     "cold": ("Холодный", "colortemperature=temperature=8600"),
-    "bw": ("Чёрно-белый", "hue=s=0"),
+    "bw": ("Чёрно-белое", "hue=s=0"),
     "noir": ("Нуар", "hue=s=0,eq=contrast=1.45:brightness=-0.04,vignette=PI/4.5"),
     "sepia": ("Сепия", "colorchannelmixer=.393:.769:.189:0:.349:.686:.168:0:.272:.534:.131"),
     "vintage": ("Плёнка", "curves=preset=vintage,eq=saturation=0.85,vignette=PI/6"),
     "teal": ("Кино", "colorbalance=rs=-.12:bs=.12:rh=.12:bh=-.12,eq=contrast=1.08"),
     "fade": ("Выцветший", "curves=all='0/0.12 0.5/0.52 1/0.9',eq=saturation=0.75"),
+    "sunset": ("Закат", "colorbalance=rs=.1:gs=-.03:bs=-.12:rm=.12:bm=-.1:rh=.1:bh=-.15,eq=saturation=1.2"),
+    "night": ("Ночь", "colorbalance=rs=-.15:bs=.2:rm=-.15:bm=.18,eq=brightness=-0.12:contrast=1.1:saturation=0.7"),
+    "neon": ("Неон", "colorbalance=rs=.2:gs=-.15:bs=.25:rh=.1:bh=.15,eq=saturation=1.35:contrast=1.12"),
+    "silver": ("Серебро", "eq=saturation=0.4:contrast=1.4"),
+    "dream": ("Мечта", "gblur=sigma={1.7},eq=brightness=0.06:contrast=0.92:saturation=1.1"),
+    "old": ("Старое кино", "colorchannelmixer=.393:.769:.189:0:.349:.686:.168:0:.272:.534:.131,noise=alls=22:allf=t,vignette=PI/4,eq=contrast=1.12"),
+    "comic": ("Комикс", "eq=saturation=1.7:contrast=1.35,unsharp=7:7:2"),
+    "sketch": ("Набросок", "edgedetect=low=0.06:high=0.16,negate"),
+    "green": ("Код", "hue=s=0,colorchannelmixer=.2:0:0:0:0:1:0:0:0:0:.35,eq=contrast=1.25"),
+    "tv": ("Сбой ТВ", "rgbashift=rh=-{5!}:bh={5!},noise=alls=12:allf=t"),
+    "pixel": ("Пиксели", "pixelize=w={13!}:h={13!}"),
+    "negative": ("Негатив", "negate"),
+}
+COLORS = ("auto", "temp", "brightness", "contrast", "saturation", "sharp")  # что относится к цвету и улучшениям
+TONES = {  # эквалайзер
+    "none": ("Как есть", ""),
+    "voice": ("Голос", "highpass=f=90,equalizer=f=250:t=q:w=1:g=-2,equalizer=f=3200:t=q:w=1:g=4"),
+    "bass": ("Больше басов", "bass=g=7:f=110"), "thin": ("Меньше басов", "bass=g=-9:f=140"), "treble": ("Звонче", "treble=g=5:f=6000"),
+    "phone": ("Телефон", "highpass=f=350,lowpass=f=3200"), "hall": ("Эхо в зале", "aecho=0.8:0.75:70|130:0.3|0.2"),
 }
 TRANSITIONS = {
     "fade": "Растворение", "black": "Через чёрный", "white": "Вспышка", "whip": "Рывок", "slide": "Сдвиг",
@@ -63,6 +82,36 @@ def _ease(p):
     return p * p * (3 - 2 * p)
 
 
+def turned(info, clip):
+    """Размер исходника после поворота, выбранного в программе."""
+    return (info["h"], info["w"]) if clip["rotate"] % 180 else (info["w"], info["h"])
+
+
+def frame_rect(rect, sw, sh, aspect):
+    """Рамка обрезки в долях исходника (x, y, ширина, высота) точно по форме фильма. None — самая большая."""
+    shape = sw / sh / aspect  # высота рамки = ширина × shape
+    top = min(1.0, 1 / shape)
+    x, y, w = rect if rect else ((1 - top) / 2, (1 - top * shape) / 2, top)
+    new = max(0.08 * top, min(top, w))
+    x, y = x + (w - new) / 2, y + (w - new) * shape / 2
+    return max(0.0, min(1 - new, x)), max(0.0, min(1 - new * shape, y)), new, new * shape
+
+
+def move_rects(clip, sw, sh, aspect):
+    """Начало и конец движения камеры."""
+    a = frame_rect(clip["crop"], sw, sh, aspect)
+    if clip["crop2"]:
+        return a, frame_rect(clip["crop2"], sw, sh, aspect)
+    x, y, w, h = a
+    return a, frame_rect((x + w * 0.12, y + h * 0.12, w * 0.76), sw, sh, aspect)
+
+
+def look_chain(look, h):
+    """Фильтр под высоту кадра: {5} — размер при 540 точках, {5!} — он же целым числом."""
+    return re.sub(r"\{([\d.]+)(!?)\}", lambda m: str(max(1, round(float(m[1]) * h / 540))) if m[2] else f"{float(m[1]) * h / 540:.2f}",
+                  LOOKS.get(look, LOOKS["none"])[1])
+
+
 def chain(clip, info, w, h, fps, lead=0.0):
     """Цепочка ffmpeg: скорость, поворот, цвета, подгонка под кадр."""
     f = []
@@ -75,7 +124,12 @@ def chain(clip, info, w, h, fps, lead=0.0):
     if clip["flip"]:
         f.append("hflip")
     matrix = "" if photo or info.get("matrix") or info["h"] < 720 else ":in_color_matrix=bt709"
-    if clip["fit"] == "fill":
+    if clip["fit"] == "fill" and clip["crop"]:
+        x, y, cw, ch = frame_rect(clip["crop"], *turned(info, clip), w / h)
+        scale = f"crop=w=iw*{cw:.5f}:h=ih*{ch:.5f}:x=iw*{x:.5f}:y=ih*{y:.5f},scale={w}:{h}{matrix}"
+    elif clip["fit"] in ("move", "whole"):  # картинка целиком, рамку по ней ведёт cairo
+        scale = f"scale={w}:{h}{matrix}"
+    elif clip["fit"] == "fill":
         scale = f"scale={w}:{h}:force_original_aspect_ratio=increase{matrix},crop={w}:{h}"
     elif clip["fit"] == "blur":
         sw, sh = max(16, w // 16 * 2), max(16, h // 16 * 2)
@@ -87,10 +141,17 @@ def chain(clip, info, w, h, fps, lead=0.0):
     f.append(scale)
     if info.get("hdr"):  # HDR с iPhone: без этого цвета блёклые
         f.append(media.HDR)
+    if a := clip["auto"]:
+        f.append("colorlevels=" + ":".join(f"{c}imin={lo}:{c}imax={hi}" for c, lo, hi in zip("rgb", a["lo"], a["hi"]))
+                 + f",eq=gamma={a['gamma']}:saturation={a['sat']}")
+    if abs(clip["temp"]) > 0.01:
+        f.append(f"colortemperature=temperature={6500 - clip['temp'] * (2700 if clip['temp'] > 0 else 5000):.0f}:pl=0.6")
     if clip["brightness"] or clip["contrast"] != 1 or clip["saturation"] != 1:
         f.append(f"eq=brightness={clip['brightness']:.3f}:contrast={clip['contrast']:.3f}:saturation={clip['saturation']:.3f}")
-    if look := LOOKS.get(clip["look"], LOOKS["none"])[1]:
+    if look := look_chain(clip["look"], h):
         f.append(look)
+    if clip["sharp"] > 0.01:
+        f.append(f"unsharp=5:5:{clip['sharp'] * 1.8:.2f}:5:5:0")
     f += [f"scale={w}:{h}", "setsar=1"]
     return ",".join(f)
 
@@ -118,10 +179,18 @@ class Reader:
             return
         try:
             self.info, self.path = media.probe(clip["path"]), clip["path"]
-            if draft and not self.still and (copy := media.light(clip["path"])):
+            if clip["stab"] and not self.still and (steady := media.stable(self.path)):
+                self.path, self.info = steady, {**self.info, "hdr": False, "matrix": "bt709"}
+            if clip["fit"] == "move":
+                sw, sh = turned(self.info, clip)
+                least = min(r[2] for r in move_rects(clip, sw, sh, w / h))
+                k = min(max(sw, w), w / least)  # ширина всей картинки, при которой рамка не теряет резкости
+                k *= min(1.0, math.sqrt((2.0 if draft else 4.5) * w * h / (k * k * sh / sw)))
+                self.w, self.h = round(k / 2) * 2, round(k * sh / sw / 2) * 2
+            if draft and not self.still and (copy := media.light(self.path)):
                 self.path, self.info = copy, {**self.info, "hdr": False, "matrix": "bt709"}
             if self.still:
-                if clip["burns"]:
+                if clip["burns"] and clip["fit"] not in ("move", "whole"):
                     self.w, self.h = round(w * BURNS / 2) * 2, round(h * BURNS / 2) * 2
                 self._open(0)
                 self.surface = self._read()
@@ -219,7 +288,7 @@ class Composer:
         if skip:
             return None
         titles = [t for t in self.titles if round(t["start"] * self.fps) <= n < round((t["start"] + t["dur"]) * self.fps)]
-        if len(live) == 1 and not titles and not live[0][0].clip["burns"]:
+        if len(live) == 1 and not titles and not live[0][0].clip["burns"] and live[0][0].clip["fit"] != "move":
             return live[0][1]
         out = _blank(self.w, self.h)
         cr = cairo.Context(out)
@@ -235,7 +304,13 @@ class Composer:
     def _paint(self, cr, layer, n, alpha=1.0):
         p, surface = layer
         cr.save()
-        if p.clip["burns"] and p.clip["kind"] == "photo":
+        if p.clip["fit"] == "move" and p.clip["kind"] != "color":
+            sw, sh = surface.get_width(), surface.get_height()
+            t = _ease((n - p.at) / max(1, p.n - 1))
+            x, y, w, h = (a + (b - a) * t for a, b in zip(*move_rects(p.clip, sw, sh, self.w / self.h)))
+            cr.scale(self.w / (w * sw), self.h / (h * sh))
+            cr.translate(-x * sw, -y * sh)
+        elif p.clip["burns"] and p.clip["kind"] == "photo":
             t = (n - p.at) / max(1, p.n - 1)
             if sum(map(ord, p.clip["id"])) % 2:  # соседние фото едут в разные стороны
                 t = 1 - t
@@ -311,6 +386,32 @@ def still(project, n, w, h, draft=False):
         return c.next()
     finally:
         c.close()
+
+
+def whole(clip, second, w, h, fit="whole"):
+    """Исходный кадр целиком, без обрезки: по нему двигают рамку. second — время в файле."""
+    clip = {**clip, "fit": fit, "start": second, "speed": 1.0}
+    r = Reader(clip, w, h, 30, 0, True)
+    try:
+        return r.get(0)
+    finally:
+        r.close()
+
+
+def look_sheet(surface):
+    """Один кадр во всех фильтрах, слева направо."""
+    w, h = surface.get_width(), surface.get_height()
+    n = len(LOOKS)
+    graph = f"[0:v]split={n}" + "".join(f"[a{i}]" for i in range(n)) + ";"
+    # Мелкий образец: размытие и пиксели чуть крупнее настоящих, иначе их не разглядеть
+    graph += ";".join(f"[a{i}]{look_chain(k, 160) or 'null'},scale={w}:{h},format=bgr0[b{i}]" for i, k in enumerate(LOOKS))
+    graph += ";" + "".join(f"[b{i}]" for i in range(n)) + f"hstack=inputs={n}[v]"
+    r = subprocess.run([*media.FFMPEG, "-f", "rawvideo", "-pix_fmt", "bgr0", "-s", f"{w}x{h}", "-i", "pipe:0", "-filter_complex", graph, "-map", "[v]",
+                        "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "bgr0", "-"], input=bytes(surface.get_data()), capture_output=True, timeout=60,
+                       env={**os.environ})
+    if len(r.stdout) != w * n * h * 4:
+        raise ValueError(r.stderr.decode("utf-8", "replace")[-300:])
+    return cairo.ImageSurface.create_for_data(bytearray(r.stdout), cairo.FORMAT_RGB24, w * n, h, w * n * 4)
 
 
 # --- титры ---
@@ -595,6 +696,12 @@ def _tempo(speed):
     return out + ([f"atempo={speed:.5f}"] if abs(speed - 1) > 1e-4 else [])
 
 
+def _tone(item):
+    """Шум и эквалайзер."""
+    out = [f"highpass=f=70,afftdn=nr={6 + 24 * item['denoise']:.1f}:nf=-38:tn=1"] if item["denoise"] > 0.01 else []
+    return out + ([t] if (t := TONES.get(item["eq"], TONES["none"])[1]) else [])
+
+
 def sound_graph(project, start=0.0, first=0):
     """Входы и граф ffmpeg для звука от секунды start до конца фильма. Метка результата — [sound]."""
     fps, total = project.fps, project.total() / project.fps
@@ -603,14 +710,14 @@ def sound_graph(project, start=0.0, first=0):
         c = p.clip
         if c["kind"] != "video" or c["mute"] or c["volume"] <= 0:
             continue
-        items.append((c["path"], p.at / fps, c["start"], p.n / fps, c["speed"], c["volume"],
-                      p.tin / fps or 0.008, p.tout / fps or 0.008))
+        items.append((c["path"], p.at / fps, c["start"], p.n / fps, c["speed"], c["volume"] * c["gain"],
+                      p.tin / fps or 0.008, p.tout / fps or 0.008, _tone(c)))
     for s in project.sounds:
         if not s["mute"] and s["volume"] > 0:
-            items.append((s["path"], s["start"], s["in"], s["out"] - s["in"], 1.0, s["volume"],
-                          s["fade_in"] or 0.008, s["fade_out"] or 0.008))
+            items.append((s["path"], s["start"], s["in"], s["out"] - s["in"], 1.0, s["volume"] * s["gain"],
+                          s["fade_in"] or 0.008, s["fade_out"] or 0.008, _tone(s)))
     inputs, graph, names = [], [], []
-    for path, at, source, length, speed, volume, fin, fout in items:
+    for path, at, source, length, speed, volume, fin, fout, tone in items:
         if path is None or at + length <= start or at >= total:
             continue
         try:
@@ -627,7 +734,7 @@ def sound_graph(project, start=0.0, first=0):
         # Затухание считается от начала клипа, даже если просмотр начат с середины
         shift = f"asetpts=PTS-STARTPTS+{cut:.4f}/TB," if cut else "asetpts=PTS-STARTPTS,"
         end = min(length, total - at)
-        steps = _tempo(speed) + [f"volume={volume:.3f}"] if speed != 1 else [f"volume={volume:.3f}"]
+        steps = (_tempo(speed) if speed != 1 else []) + tone + [f"volume={volume:.3f}"]
         graph.append(f"[{first + n}:a:0]aresample=48000:async=1:first_pts=0,aformat=sample_fmts=fltp:channel_layouts=stereo,"
                      + ",".join(steps) + "," + shift + f"afade=t=in:st=0:d={fin:.4f},afade=t=out:st={end - fout:.4f}:d={fout:.4f},"
                      + "asetpts=PTS-STARTPTS," + f"adelay={max(0.0, at - start) * 1000:.0f}:all=1[s{n}]")
@@ -661,6 +768,11 @@ def export(project, out, short=1080, quality="good", progress=lambda done, total
     for c in project.clips + project.sounds:
         if c.get("kind") != "color" and not os.path.exists(c["path"]):
             raise ValueError(f"Не найден файл: {c['path']}")
+    for path in dict.fromkeys(c["path"] for c in project.clips if c["kind"] == "video" and c["stab"]):
+        try:
+            media.make_stable(path, stop)
+        except media.Stopped:
+            raise Cancelled from None
     out = Path(out)
     part = out.with_name(f".{out.name}.part.mp4")
     inputs, graph = sound_graph(project, 0.0, 1)
