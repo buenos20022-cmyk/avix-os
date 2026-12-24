@@ -47,7 +47,7 @@ VIEWS = (("all", "Вся медиатека", "view-grid-symbolic"), ("photo", "
          ("shots", "Снимки экрана", "video-display-symbolic"), ("dups", "Дубли", "edit-copy-symbolic"))
 
 
-SPEEDS = (0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 3)
+SPEEDS = (0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2)
 
 
 def speed_text(rate):
