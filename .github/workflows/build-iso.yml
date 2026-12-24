@@ -158,7 +158,7 @@ jobs:
           done
           # убраны по решению владельца и не должны вернуться зависимостями
           if grep -E '^(rustdesk|codex-mint|imex|libreoffice-[a-z]+) ' "$tmp/manifest"; then echo 'Removed package is back'; exit 1; fi
-          grep -qE '^plank .*avix6' "$tmp/manifest" || { echo 'plank is not the AVIX build'; exit 1; }
+          grep -qE '^plank .*avix7' "$tmp/manifest" || { echo 'plank is not the AVIX build'; exit 1; }
           grep -qE '^xfdesktop4 .*avix2' "$tmp/manifest" || { echo 'xfdesktop is not the AVIX build'; exit 1; }
           grep -qE '^multidisk ' "$tmp/manifest" || { echo 'multidisk is missing'; exit 1; }
           grep -qE '^thunar .*avix1' "$tmp/manifest" || { echo 'thunar is not the AVIX build'; exit 1; }
@@ -172,13 +172,14 @@ jobs:
                    usr/local/bin/avix-dock usr/local/libexec/avix-remote-gate etc/xrdp/reconnectwm.sh \
                    usr/libexec/xrdp/xrdp-sesexec etc/grub.d/31_avix_timeout \
                    usr/local/bin/avix-password usr/local/bin/avix-users \
-                   usr/local/bin/avix-about usr/local/bin/avix-panel-about usr/local/bin/avix-desktop-shortcut usr/local/bin/video-compressor usr/local/bin/avix-gallery \
+                   usr/local/bin/avix-about usr/local/bin/avix-panel-about usr/local/bin/avix-desktop-shortcut usr/local/bin/video-compressor usr/local/bin/avix-gallery usr/local/bin/avix-next usr/local/bin/avix-fit-windows \
                    usr/bin/multidisk usr/bin/multidisk-send opt/multidisk/app.py; do
             grep -qE "^-rwxr-xr-x squashfs-root/$f\$" "$tmp/files" || { echo "Missing or not executable: $f"; exit 1; }
             echo "ok $f"
           done
           for f in etc/xdg/picom.conf etc/sysctl.d/60-avix-remote.conf etc/xrdp/gfx.toml usr/lib/avix/thunar-avix.so \
-                   usr/share/avix/widgets/avix_widgets.py usr/share/avix/widgets/desktop_place.py usr/share/avix/widgets/sticker.py; do
+                   usr/share/avix/widgets/avix_widgets.py usr/share/avix/widgets/desktop_place.py usr/share/avix/widgets/sticker.py \
+                   usr/share/avix/widgets/dock_progress.py usr/share/avix/next/app.py usr/share/applications/avix-next.desktop; do
             grep -q " squashfs-root/$f\$" "$tmp/files" || { echo "Missing: $f"; exit 1; }
             echo "ok $f"
           done
