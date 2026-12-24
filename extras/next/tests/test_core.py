@@ -221,19 +221,43 @@ class Core(unittest.TestCase):
             cr.set_source_rgb(*color)
             cr.rectangle(i * 128, 0, 128, 72)
             cr.fill()
-        self.assertFalse(render.film_look(clip(self.blue))[0])
-        same = render.film(strip, 3, ("null", False))
+        self.assertFalse(render.film_look(clip(self.blue), 128, 72, 16 / 9)[0])
+        same = render.film(strip, 3, ("null", 128))
         self.assertGreater(pixel(same, 0.5)[1], pixel(same, 0.5)[0] + 100)
         for look in list(render.LOOKS)[1:]:
-            out = render.film(strip, 3, render.film_look(clip(self.blue, look=look)))
+            out = render.film(strip, 3, render.film_look(clip(self.blue, look=look), 128, 72, 16 / 9))
             self.assertEqual((out.get_width(), out.get_height()), (384, 72), look)
-        noir = render.film(strip, 3, render.film_look(clip(self.blue, look="noir")))
+        noir = render.film(strip, 3, render.film_look(clip(self.blue, look="noir"), 128, 72, 16 / 9))
         for x in (1 / 6, 0.5, 5 / 6):
             rgb = pixel(noir, x)
             self.assertLess(max(rgb) - min(rgb), 8)
         self.assertGreater(pixel(noir, 0.5)[0], pixel(noir, 0.34)[0] + 10)  # затемнение по краям у каждого кадра своё
-        side = render.film(strip, 3, render.film_look(clip(self.blue, rotate=90, brightness=0.2)))
+        side = render.film(strip, 3, render.film_look(clip(self.blue, rotate=90, brightness=0.2), 128, 72, 16 / 9))
         self.assertEqual((side.get_width(), side.get_height()), (40 * 3, 72))
+        cr.set_source_rgb(1, 1, 1)
+        for i in range(3):  # правая половина каждого кадра белая
+            cr.rectangle(i * 128 + 64, 0, 64, 72)
+            cr.fill()
+        for aspect, wide in ((16 / 9, 128), (9 / 16, 40)):
+            left, right = (render.film(strip, 3, render.film_look(clip(self.blue, fit="fill", crop=[x, 0.1, 0.2]), 128, 72, aspect)) for x in (0.05, 0.7))
+            self.assertEqual((left.get_width(), left.get_height()), (wide * 3, 72))
+            for x in (0.02, 0.32, 0.35, 0.64, 0.98):
+                self.assertLess(min(pixel(left, x)), 80)
+                self.assertGreater(min(pixel(right, x)), 240)
+
+    def test_fonts(self):
+        """Выбранный шрифт меняет титр любого вида, а пропавший из системы ничего не ломает."""
+        import cairo
+
+        def shot(style, font):
+            s = cairo.ImageSurface(cairo.FORMAT_ARGB32, 320, 180)
+            render.draw_title(cairo.Context(s), make(TITLE, style=style, text="Привет, мир", font=font), 320, 180, 2.0)
+            return bytes(s.get_data())
+        names = render.fonts()
+        self.assertIn("Noto Serif", names)
+        for style in render.STYLES:
+            self.assertNotEqual(shot(style, ""), shot(style, "Noto Serif"), style)
+            self.assertTrue(any(shot(style, "Нет такого шрифта")), style)
 
     def test_stable(self):
         f = str(DIR / "shaky.mp4")

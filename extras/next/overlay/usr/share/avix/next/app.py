@@ -239,6 +239,7 @@ class Window(Gtk.ApplicationWindow):
         self.volume, self.full, self.exporting, self.loading = 1.0, False, None, set()
         self.tiles = {}
         self.tab, self.framing, self.whole, self.sheet, self.sheet_wait = "frame", False, None, None, None
+        self.fonts = None  # список шрифтов читается при первом титре
         self.steady_stop = threading.Event()
         self.light_busy, self.light_real, self.light_done = False, False, set()
         css(self, "base")
@@ -1443,8 +1444,33 @@ class Window(Gtk.ApplicationWindow):
         for k, text in options.items():
             c.append(str(k), text)
         c.set_active_id(str(value))
-        c.connect("changed", lambda w: action(w.get_active_id()))
+        self._picked(c, action)
+        row.pack_end(c, False, False, 0)
+        box.add(row)
+
+    @staticmethod
+    def _picked(c, action):
+        """Правка перестраивает панель, поэтому ждём, пока список закончит свою работу: иначе он исчезает на ходу, и программа падает."""
+        c.connect("changed", lambda w: GLib.idle_add(lambda v: action(v) and False, w.get_active_id()))
+        # Колесо прокручивает панель, а не меняет выбор под мышью
         c.connect("scroll-event", lambda w, e: w.stop_emission_by_name("scroll-event") or False)
+
+    def _font(self, box, t):
+        """Шрифт титра: каждое название написано своим шрифтом."""
+        if self.fonts is None:
+            self.fonts = render.fonts()
+        rows = Gtk.ListStore(str, str, str)
+        rows.append(["", "Как в стиле", "Noto Sans"])
+        for name in self.fonts + ([t["font"]] if t["font"] and t["font"] not in self.fonts else []):
+            rows.append([name, name, name])
+        c = Gtk.ComboBox(model=rows, id_column=0)
+        cell = Gtk.CellRendererText(ellipsize=Pango.EllipsizeMode.END, width_chars=15)
+        c.pack_start(cell, True)
+        c.add_attribute(cell, "text", 1), c.add_attribute(cell, "family", 2)
+        c.set_active_id(t["font"])
+        self._picked(c, lambda v: self._change(t, font=v))
+        row = Gtk.Box(spacing=8)
+        row.pack_start(label("Шрифт"), True, True, 0)
         row.pack_end(c, False, False, 0)
         box.add(row)
 
@@ -1452,7 +1478,7 @@ class Window(Gtk.ApplicationWindow):
         row = Gtk.Box()
         row.pack_start(label(name), True, True, 0)
         s = Gtk.Switch(active=value, can_focus=False)
-        s.connect("notify::active", lambda w, p: action(w.get_active()))
+        s.connect("notify::active", lambda w, p: GLib.idle_add(lambda v: action(v) and False, w.get_active()))  # как в _picked
         row.pack_end(s, False, False, 0)
         box.add(row)
 
@@ -1846,6 +1872,7 @@ class Window(Gtk.ApplicationWindow):
         self.text.get_buffer().connect("changed", lambda b: self.tweak(lambda: t.update(text=b.get_property("text"))))
         box.add(self.text)
         self._combo(box, "Вид", render.STYLES, t["style"], lambda v: self._change(t, style=v))
+        self._font(box, t)
         row = Gtk.Box()
         row.pack_start(label("Цвет"), True, True, 0)
         row.pack_end(self._color(t["color"], lambda v: t.update(color=v)), False, False, 0)

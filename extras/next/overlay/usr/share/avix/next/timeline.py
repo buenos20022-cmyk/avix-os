@@ -13,7 +13,7 @@ from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, Pango, PangoCairo  # noqa: 
 
 import media  # noqa: E402
 import render  # noqa: E402
-from model import SHORT  # noqa: E402
+from model import ASPECTS, SHORT  # noqa: E402
 
 PAD, RULER, TITLE_H, CLIP_H, SOUND_H, GAP = 14, 24, 26, 78, 40, 5
 EDGE, SNAP = 10, 8  # точек: ширина края для протяжки, притяжение
@@ -59,10 +59,10 @@ class Assets:
             media.pool.submit(self._work, key)
         return None
 
-    def film(self, clip):
+    def film(self, clip, aspect):
         """Киноплёнка клипа в том виде, в каком он будет в фильме. Пока эффект готовится — прежняя."""
         base, id = self.get("strip", clip["path"]), clip["id"]
-        look = render.film_look(clip)
+        look = render.film_look(clip, base[0].get_width() // base[1], base[0].get_height(), aspect) if base else None
         if not base or not look[0]:
             self.shown.pop(id, None)
             return base
@@ -449,10 +449,15 @@ class Timeline(Gtk.Box):
         else:
             cr.set_source_rgb(0.2, 0.2, 0.24)
             cr.paint()
-            film = self.assets.film(c)
+            aspect = ASPECTS[self.project.data["aspect"]]
+            aspect = aspect[0] / aspect[1]
+            film = self.assets.film(c, aspect)
             if film:
                 surface, n, step = film
-                cw = surface.get_width() / n
+                fw = cw = surface.get_width() / n
+                ways = None
+                if c["fit"] == "move":  # камера едет: у каждого кадра своя рамка
+                    ways, cw = render.move_rects(c, fw, media.STRIP_H, aspect), media.STRIP_H * aspect
                 k = max(0, int((a - x) / cw))
                 while x + k * cw < b:
                     at = c["start"] + k * cw / self.pps * c["speed"]
@@ -460,9 +465,14 @@ class Timeline(Gtk.Box):
                     cr.save()
                     cr.rectangle(x + k * cw, y, cw + 0.5, CLIP_H)
                     cr.clip()
-                    cr.translate(x + k * cw - i * cw, y)
+                    cr.translate(x + k * cw, y)
                     cr.scale(1, CLIP_H / media.STRIP_H)
-                    cr.set_source_surface(surface, 0, 0)
+                    if ways:
+                        t = render._ease((k + 0.5) * cw / w)
+                        rx, ry, rw, rh = (p + (q - p) * t for p, q in zip(*ways))
+                        cr.scale(1 / rw * cw / fw, 1 / rh)
+                        cr.translate(-rx * fw, -ry * media.STRIP_H)
+                    cr.set_source_surface(surface, -i * fw, 0)
                     cr.paint()
                     cr.restore()
                     k += 1

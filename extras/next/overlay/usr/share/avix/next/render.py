@@ -140,17 +140,26 @@ def colors(clip, h):
     return f
 
 
-def film_look(clip):
-    """Чем кадры клипа на ленте отличаются от исходных: цепочка ffmpeg и поворот на бок. Пустая — ничем."""
+def film_look(clip, w, h, aspect):
+    """Чем кадры клипа (w × h) на ленте отличаются от исходных: цепочка ffmpeg и новая ширина кадра. Пустая — ничем."""
+    f, sw, sh = turns(clip), *((h, w) if clip["rotate"] % 180 else (w, h))
+    shape = sw / sh
+    if clip["fit"] == "fill":
+        x, y, cw, ch = frame_rect(clip["crop"], sw, sh, aspect)
+        if min(cw, ch) < 0.98:  # разницу в точку-другую не видно
+            f.append(f"crop=w=iw*{cw:.5f}:h=ih*{ch:.5f}:x=iw*{x:.5f}:y=ih*{y:.5f}")
+            shape = aspect
+    out = w if shape == w / h else max(16, min(240, round(h * shape / 2) * 2))
+    if f:
+        f.append(f"scale={out}:{h}")
     # Кадр мелкий: размытие и пиксели чуть крупнее настоящих, иначе их не разглядеть
-    return ",".join(turns(clip) + colors(clip, 160)), bool(clip["rotate"] % 180)
+    return ",".join(f + colors(clip, 160)), out
 
 
 def film(surface, n, look):
-    """Киноплёнка из n кадров с эффектом: каждый кадр обрабатывается отдельно, как в фильме."""
-    f, side = look
+    """Киноплёнка из n кадров в новом виде: каждый кадр обрабатывается отдельно, как в фильме."""
+    f, out = look
     w, h = surface.get_width() // n, surface.get_height()
-    out = max(16, min(240, round(h * h / w / 2) * 2)) if side else w
     graph = f"untile={n}x1,{f},scale={out}:{h},tile={n}x1,format=bgr0"
     r = subprocess.run([*media.FFMPEG, "-f", "rawvideo", "-pix_fmt", "bgr0", "-s", f"{w * n}x{h}", "-i", "pipe:0", "-vf", graph,
                         "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "bgr0", "-"], input=bytes(surface.get_data()), capture_output=True,
@@ -480,6 +489,13 @@ FONTS = {  # вид: (шрифт, размер от короткой сторо�
 SLOW = {"focus": 0.9, "dissolve": 1.2, "reveal": 0.9, "zoom": 0.7, "spread": 0.8, "line": 0.8}  # сколько длится появление, секунды
 
 
+def fonts():
+    """Семейства шрифтов с русскими буквами, что есть в системе."""
+    r = subprocess.run(["fc-list", ":lang=ru:scalable=true", "--format", "%{family[0]}\n"], capture_output=True, timeout=30)
+    names = {x.replace("\\", "") for x in r.stdout.decode("utf-8", "replace").splitlines() if x and not x.startswith(".")}
+    return sorted(names - {"Noto Mono", "MotoyaLCedar", "Nimbus Sans", "Nimbus Roman", "Nimbus Mono PS"}, key=str.lower)  # двойники других
+
+
 def _blurred(cr, draw, radius, w, h):
     """Нарисовать не в фокусе: уменьшенная картинка, сложенная со сдвигами по кругу."""
     k = max(1.0, radius / 3)
@@ -538,6 +554,10 @@ def draw_title(cr, t, w, h, second):
         text = "   •   ".join(x.strip() for x in text.splitlines() if x.strip())
     color, width = _hex(t["color"]), w * 0.86
     font, size = FONTS.get(style, ("Noto Sans Bold", 0.1))
+    if t["font"]:  # насыщенность и наклон остаются от вида титра
+        font = Pango.FontDescription(font)
+        font.set_family(t["font"])
+        font = font.to_string()
     em = size * unit
     lay = _layout(cr, text, font, em, width, Pango.Alignment.LEFT if style == "lower" else Pango.Alignment.CENTER)
     if style == "credits":
