@@ -489,13 +489,31 @@ class Window(Gtk.ApplicationWindow):
         s = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 1, 0.05)
         s.set_draw_value(False), s.set_value(1), s.set_size_request(80, -1), s.set_can_focus(False)
         s.set_tooltip_text("Громкость просмотра. На готовый фильм не влияет")
+        self.level, self.muted, self.heard = s, False, 1.0  # heard — последняя слышимая громкость
         s.connect("value-changed", self._volume)
         bar.pack_end(s, False, False, 0)
-        bar.pack_end(Gtk.Image.new_from_pixbuf(icon("sound", 16)), False, False, 0)
+        self.b_sound = button("sound", None, self.mute, size=16, cls=("flat",))
+        bar.pack_end(self.b_sound, False, False, 0)
+        self._sound()
         return bar
 
     def _volume(self, s):
-        self.volume = s.get_value() ** 2
+        self.muted = False  # взялись за ползунок — звук нужен
+        self.heard = s.get_value() or self.heard
+        self._sound()
+
+    def mute(self):
+        """Выключить звук просмотра или вернуть прежнюю громкость. Готовый фильм не меняется."""
+        if not self.muted and not self.level.get_value():
+            self.level.set_value(self.heard)  # ползунок стоял на нуле
+            return
+        self.muted = not self.muted
+        self._sound()
+
+    def _sound(self):
+        self.volume = 0 if self.muted else self.level.get_value() ** 2
+        self.b_sound.image.set_from_pixbuf(icon("sound", 16) if self.volume else icon("mute", 16, (229, 83, 75)))
+        self.b_sound.set_tooltip_text(("Без звука" if self.volume else "Включить звук") + " (M). На готовый фильм не влияет")
         if self.play:
             self.play.volume = self.volume
 
@@ -1502,7 +1520,7 @@ class Window(Gtk.ApplicationWindow):
         self._combo(box, "Кадров в секунду", {f: str(f) for f in sorted({24, 25, 30, 50, 60} | {d["fps"]})}, d["fps"], lambda v: self._film(fps=int(v)))
         self._section(box, "Подсказка")
         box.add(label("Нажмите на клип, титр или звук на ленте: здесь появятся его настройки.\n\nКружок между клипами — переход.\n\n"
-                      "Пробел — смотреть, S — разрезать, Delete — убрать, стрелки — по кадру, Ctrl+Z — отменить.\n\nКлип можно вытащить с ленты на рабочий стол или скопировать: Ctrl+C.", "dim", wrap=True, max_width_chars=28))
+                      "Пробел — смотреть, M — без звука, S — разрезать, Delete — убрать, стрелки — по кадру, Ctrl+Z — отменить.\n\nКлип можно вытащить с ленты на рабочий стол или скопировать: Ctrl+C.", "dim", wrap=True, max_width_chars=28))
 
     def _film(self, **values):
         self._finish_edit()
@@ -2129,7 +2147,7 @@ class Window(Gtk.ApplicationWindow):
             self._inspector()
         actions = {"z": lambda: self.step("redo" if shift else "undo"), "y": lambda: self.step("redo"), "e": self.export_dialog, "b": self.split,
                    "d": self.duplicate, "c": self.copy, "v": self.paste, "o": self.import_dialog, "i": self.import_dialog, "n": self.new_project, "s": self.save} if ctrl else {
-                   "z": self.fit if shift else None, "s": self.split, "f": self.toggle_full, "space": self.toggle, "Delete": self.delete, "BackSpace": self.delete,
+                   "z": self.fit if shift else None, "s": self.split, "f": self.toggle_full, "m": self.mute, "space": self.toggle, "Delete": self.delete, "BackSpace": self.delete,
                    "Left": lambda: self.seek(self.head - (10 if shift else 1), True), "Right": lambda: self.seek(self.head + (10 if shift else 1), True),
                    "Home": lambda: self.seek(0, True), "End": lambda: self.seek(self.line.total - 1, True),
                    "Up": lambda: self._jump(-1), "Down": lambda: self._jump(1),

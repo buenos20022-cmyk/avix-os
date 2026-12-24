@@ -33,6 +33,7 @@ CSS = b"""
 .dark .dim { color: #a2a2aa; }
 .dark button.changed > label { color: #8ab4f8; }
 .dark menu { background: #2d2d32; }
+button.off image { color: #e5534b; }
 .dark menu menuitem, .dark menu menuitem label { color: #f1f1f3; }
 .dark menu menuitem:hover { background: #1a73e8; }
 .dark entry, .dark combobox button { background: #2d2d32; color: #f1f1f3; }
@@ -247,6 +248,8 @@ class Viewer(Gtk.Box):
         self.updating = False
         self.seeker = scale(0, 1, 0, self._seek)
         self.volume = scale(0, 1, win.lib.setting("volume", 0.8), self._volume, 110)
+        self.muted, self.heard = False, self.volume.get_value() or 0.8  # heard — последняя слышимая громкость
+        self.sound_button = button("audio-volume-high-symbolic", None, self.mute)
         self.video_bar = bar(self.play_button, self.clock, dark=True)
         self.video_bar.pack_start(self.seeker, True, True, 0)
         self.rate, self.speed_items = 1, {}
@@ -267,7 +270,7 @@ class Viewer(Gtk.Box):
         self.speed_button.add(self.speed_label)
         self.speed_button.set_can_focus(False)
         for w in (self.length, self.speed_button,
-                  Gtk.Image.new_from_icon_name("audio-volume-high-symbolic", Gtk.IconSize.BUTTON), self.volume):
+                  self.sound_button, self.volume):
             self.video_bar.pack_start(w, False, False, 0)
         self.full_button = button("view-fullscreen-symbolic", "Во весь экран и обратно (F)", win.toggle_fullscreen)
         self.video_bar.pack_start(self.full_button, False, False, 0)
@@ -320,7 +323,7 @@ class Viewer(Gtk.Box):
             except (OSError, RuntimeError) as e:
                 failed(e)
                 return
-            self.clip.volume(self.volume.get_value() ** 3)
+            self.clip.volume(self.loud())
             self.clip.player.speed(self.rate)
             self.length.set_text(core.time_text(item.duration))
             self._playing(True)
@@ -458,9 +461,32 @@ class Viewer(Gtk.Box):
         if self.clip:
             self.clip.player.speed(rate)
 
+    def loud(self):
+        return 0 if self.muted else self.volume.get_value() ** 3  # ухо слышит громкость неравномерно
+
     def _volume(self, value):
-        if self.clip:
-            self.clip.volume(value ** 3)  # ухо слышит громкость неравномерно
+        self.muted = False  # взялись за ползунок — звук нужен
+        self.heard = value or self.heard
+        self.show_sound()
+
+    def mute(self):
+        """Выключает звук и возвращает прежнюю громкость. Действует и на следующие видео, пока открыта «Галерея»."""
+        if not self.muted and not self.volume.get_value():
+            self.volume.set_value(self.heard)  # ползунок стоял на нуле
+            return
+        self.muted = not self.muted
+        self.show_sound()
+
+    def show_sound(self):
+        silent = not self.loud()
+        for b in (self.sound_button, self.win.editor.sound_button):
+            b.get_child().get_children()[0].set_from_icon_name(
+                "audio-volume-muted-symbolic" if silent else "audio-volume-high-symbolic", Gtk.IconSize.BUTTON)
+            b.set_tooltip_text("Включить звук (M)" if silent else "Без звука (M)")
+            (b.get_style_context().add_class if silent else b.get_style_context().remove_class)("off")
+        for clip in (self.clip, self.win.editor.clip):
+            if clip:
+                clip.volume(self.loud())
 
     # Фото
 
@@ -490,6 +516,8 @@ class Viewer(Gtk.Box):
             self.skip(-5 if name == "comma" else 5)
         elif code in (34, 35) and self.clip:  # [ и ]
             self.set_speed(SPEEDS[min(max(SPEEDS.index(self.rate) + (1 if code == 35 else -1), 0), len(SPEEDS) - 1)])
+        elif code == 58 and self.clip:  # M
+            self.mute()
         elif name == "space":
             self.play_pause()
         elif name in ("plus", "equal", "KP_Add"):
@@ -579,6 +607,8 @@ class Editor(Gtk.Box):
         self.video_bar = bar(self.play_button, spacing=10)
         self.video_bar.pack_start(self.line, True, True, 0)
         self.video_bar.pack_start(self.times, False, False, 0)
+        self.sound_button = button("audio-volume-high-symbolic", None, win.viewer.mute)
+        self.video_bar.pack_start(self.sound_button, False, False, 0)
         self.progress = Gtk.ProgressBar(show_text=True, margin=8, no_show_all=True)
         for w, grow in ((self.top, False), (middle, True), (self.video_bar, False), (self.progress, False)):
             self.pack_start(w, grow, grow, 0)
@@ -599,7 +629,7 @@ class Editor(Gtk.Box):
         if video:
             try:
                 self.clip = Clip(item, self._frame, self._tick, failed)
-                self.clip.player.volume(self.win.viewer.volume.get_value() ** 3)
+                self.clip.volume(self.win.viewer.loud())
             except (OSError, RuntimeError) as e:
                 failed(e)
             threading.Thread(target=self._strip, args=(item, ticket), daemon=True).start()
@@ -832,6 +862,9 @@ class Editor(Gtk.Box):
         if name == "space":
             self.play_pause()
             return True
+        if code == 58 and self.clip:  # M
+            self.win.viewer.mute()
+            return True
         return False
 
 
@@ -999,7 +1032,9 @@ class Window(Gtk.ApplicationWindow):
         self.grid.connect("selection", lambda g: self._selection())
         self.grid.connect("menu", self._menu)
         self.grid.connect("dropped", self._dropped)
-        self.viewer, self.editor = Viewer(self), Editor(self)
+        self.viewer = Viewer(self)
+        self.editor = Editor(self)
+        self.viewer.show_sound()
         self.grid.thumbs.hold = lambda: self.scanning or bool(self.viewer.clip or self.editor.clip)
         self.stack = Gtk.Stack()
         for name, page in (("library", self._library()), ("viewer", self.viewer), ("editor", self.editor)):
