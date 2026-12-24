@@ -31,7 +31,7 @@ def _load():
               "gst_bin_get_by_name": (P, P, S), "gst_element_get_static_pad": (P, P, S),
               "gst_pad_get_current_caps": (P, P), "gst_util_set_object_arg": (None, P, S, S),
               "gst_element_set_state": (I, P, I), "gst_element_get_state": (I, P, P, P, U64),
-              "gst_element_seek_simple": (I, P, I, I, I64), "gst_element_query_position": (I, P, I, P),
+              "gst_element_seek": (I, P, C.c_double, I, I, I, I64, I, I64), "gst_element_query_position": (I, P, I, P),
               "gst_element_query_duration": (I, P, I, P), "gst_element_get_bus": (P, P),
               "gst_bus_pop_filtered": (P, P, I), "gst_message_parse_error": (None, P, P, P),
               "gst_mini_object_unref": (None, P), "gst_sample_get_buffer": (P, P), "gst_sample_get_caps": (P, P),
@@ -61,6 +61,7 @@ class Player:
         self.ended = False
         self.error = None
         self.pending = None
+        self.rate = 1.0
         # Не playbin3: в GStreamer 1.24.2 он роняет программу, если закрыть видео до первого кадра
         self.bin = g.gst_element_factory_make(b"playbin", None)
         if not self.bin:
@@ -81,6 +82,9 @@ class Player:
                                   "pixel-aspect-ratio=1/1".encode())
         self.size = self.frame = None
         g.g_object_set(self.bin, b"video-sink", sink, None)
+        tempo = g.gst_element_factory_make(b"scaletempo", None)  # при смене скорости голос не пищит и не басит
+        if tempo:
+            g.g_object_set(self.bin, b"audio-filter", tempo, None)
         g.gst_util_set_object_arg(self.bin, b"uri", Path(path).absolute().as_uri().encode())
         self.bus = g.gst_element_get_bus(self.bin)
         g.gst_element_set_state(self.bin, PAUSED)
@@ -127,6 +131,13 @@ class Player:
         if self.bin:
             self.g.gst_util_set_object_arg(self.bin, b"volume", f"{value:.3f}".encode())
 
+    def speed(self, rate):
+        """Скорость применяется перемоткой на то же место. Досмотренное видео не трогаем: пуск начнёт его заново."""
+        if rate != self.rate:
+            self.rate = rate
+            if not self.ended and self.pending is None:
+                self.seek(self.position() or 0)
+
     def _query(self, f):
         value = I64(0)
         return value.value / SECOND if self.bin and f(self.bin, 3, C.byref(value)) else None
@@ -148,7 +159,7 @@ class Player:
             return
         if self.g.gst_element_get_state(self.bin, None, None, 0) != 2:  # 2 — ещё занят
             target, self.pending = self.pending, None
-            self.g.gst_element_seek_simple(self.bin, 3, 1 | 2, int(target * SECOND))
+            self.g.gst_element_seek(self.bin, self.rate, 3, 1 | 2, 1, int(target * SECOND), 0, -1)
 
     def poll(self):
         """Вызывать часто. Возвращает новый кадр или None."""

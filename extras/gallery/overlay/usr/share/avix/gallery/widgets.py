@@ -195,6 +195,7 @@ class Grid(Gtk.Box):
         "dropped": (GObject.SignalFlags.RUN_LAST, None, (int,)),
     }
     GAP, PAD, HEAD = 4, 12, 42
+    HOLD = 300  # мс: столько подержать кнопку на файле, чтобы взять его
 
     def __init__(self, library):
         super().__init__()
@@ -209,6 +210,8 @@ class Grid(Gtk.Box):
         self.tile, self.want_tile, self.cols, self.total = 160, 160, 1, 0
         self.selected, self.cursor, self.anchor, self.hover = set(), -1, -1, -1
         self.press = None
+        self.hold_timer, self.lifted = 0, -1  # файл, который «подняли» удержанием
+        self.drag_items, self.drag_failed, self.drag_inside = [], False, False
         self.band = None    # рамка выделения: [x, y начала в сетке, x, y курсора в окне, что было выбрано и остаётся]
         self.band_before = set()  # весь прежний выбор, его возвращает Esc
         self.band_timer = 0
@@ -222,6 +225,7 @@ class Grid(Gtk.Box):
         a.connect("button-press-event", self._press)
         a.connect("button-release-event", self._release)
         a.connect("motion-notify-event", self._motion)
+        a.connect("grab-broken-event", lambda w, e: self._let_go())
         a.connect("leave-notify-event", lambda w, e: self._set_hover(-1))
         a.connect("key-press-event", self._key)
         a.connect("query-tooltip", self._tooltip)
@@ -236,6 +240,8 @@ class Grid(Gtk.Box):
         self.flat = [i for _, items in groups for i in items]
         self.cursor = next((n for n, i in enumerate(self.flat) if i.path == current), -1) if current else -1
         self.anchor, self.hover = self.cursor, -1
+        self.press = None  # номера файлов сменились: под нажатой кнопкой может быть уже другой
+        self._let_go()
         if self.band:
             self.band[4] &= paths
             self.band_before &= paths
@@ -321,7 +327,7 @@ class Grid(Gtk.Box):
     def _draw_tile(self, area, cr, n, item, x, y, px):
         t = self.tile
         picked = item.path in self.selected
-        inset = 8 if picked else 0
+        inset = 8 if picked or n == self.lifted else 0
         cr.save()
         if picked:
             cr.set_source_rgba(*BLUE, 0.22)
@@ -369,6 +375,7 @@ class Grid(Gtk.Box):
             self._heart(cr, x + 15 + inset, y + t - 15 - inset, 6)
         if picked or n == self.hover or self.selected:
             cx, cy = x + t - 17, y + 17
+            cr.new_path()  # иначе от подписи видео к кружку тянется черта
             cr.arc(cx, cy, 10, 0, 2 * math.pi)
             cr.set_source_rgba(*(BLUE if picked else (0, 0, 0)), 1 if picked else 0.35)
             cr.fill_preserve()
@@ -380,7 +387,7 @@ class Grid(Gtk.Box):
                 cr.line_to(cx - 1, cy + 4)
                 cr.line_to(cx + 5, cy - 3.5)
                 cr.stroke()
-        if n == self.cursor and area.has_focus() and not picked:
+        if n == self.lifted or n == self.cursor and area.has_focus() and not picked:
             cr.set_source_rgb(*BLUE)
             cr.set_line_width(3)
             cr.rectangle(x + 1.5, y + 1.5, t - 3, t - 3)
@@ -476,6 +483,31 @@ class Grid(Gtk.Box):
             self.select(self.band_before)
         self.area.queue_draw()
 
+    # ---------- Взять файл удержанием ----------
+
+    def _lift(self):
+        self.hold_timer = 0
+        if self.press and 0 <= self.press[0] < len(self.flat):
+            self.lifted = self.press[0]
+            self._set_cursor("grabbing")
+            self.area.queue_draw()
+        return False
+
+    def _let_go(self):
+        if self.hold_timer:
+            GLib.source_remove(self.hold_timer)
+            self.hold_timer = 0
+        if self.lifted >= 0:
+            self.lifted = -1
+            self._set_cursor(None)
+            self.area.queue_draw()
+        return False
+
+    def _set_cursor(self, name):
+        win = self.area.get_window()
+        if win:
+            win.set_cursor(Gdk.Cursor.new_from_name(win.get_display(), name) if name else None)
+
     def _press(self, w, e):
         self.area.grab_focus()
         if e.type != Gdk.EventType.BUTTON_PRESS:
@@ -489,11 +521,15 @@ class Grid(Gtk.Box):
             self.area.queue_draw()
             self.emit("menu", self.chosen() or [item], e)
         elif e.button == 1:
+            self._let_go()
             self.press = (n, circle, e.x, e.y, e.state)
+            if n >= 0 and not circle:
+                self.hold_timer = GLib.timeout_add(self.HOLD, self._lift)
         return True
 
     def _release(self, w, e):
         press, self.press = self.press, None
+        self._let_go()
         if e.button == 1 and self.band:
             self.band_end()
             return True
@@ -522,18 +558,21 @@ class Grid(Gtk.Box):
             return True
         if self.press and math.hypot(e.x - self.press[2], e.y - self.press[3]) > 10:
             (n, _, x, y, state), self.press = self.press, None
-            # С выделенного файла — вынести копии наружу, с любого другого места — рамка
-            if not (0 <= n < len(self.flat) and self.flat[n].path in self.selected):
+            lifted = n >= 0 and n == self.lifted
+            self._let_go()
+            # С выбранного или поднятого удержанием файла — вынести копии наружу, с любого другого места — рамка
+            chosen = 0 <= n < len(self.flat) and self.flat[n].path in self.selected
+            if not (chosen or lifted):
                 if self.flat:
                     self._band_start(x, y, state)
                     self._band_move(e.x, e.y, e.state)
                 return True
-            self.drag_items = self.chosen()
+            self.drag_items = self.chosen() if chosen else [self.flat[n]]  # прочий выбор при этом не меняется
             targets = Gtk.TargetList.new([])
             targets.add_uri_targets(0)
             # Только копирование: переместить исходный файл перетаскиванием нельзя
             ctx = self.area.drag_begin_with_coordinates(targets, Gdk.DragAction.COPY, 1, e, -1, -1)
-            self.drag_failed = False
+            self.drag_failed = self.drag_inside = False
             hint = Gtk.Window(type=Gtk.WindowType.POPUP)
             hint.add(Gtk.Label(label=f"Скопировать {core.files_text(len(self.drag_items))}", margin=8))
             hint.show_all()
@@ -550,7 +589,7 @@ class Grid(Gtk.Box):
         return False
 
     def _drag_end(self, w, ctx):
-        if not self.drag_failed:
+        if not (self.drag_failed or self.drag_inside):  # о копии в папку слева расскажет само копирование
             self.emit("dropped", len(self.drag_items))
 
     def chosen(self):
@@ -612,7 +651,7 @@ class Grid(Gtk.Box):
 
     def _tooltip(self, w, x, y, keyboard, tip):
         n = self.hit(x, y)[0]
-        if n < 0 or self.band:
+        if n < 0 or self.band or self.press:
             return False
         i = self.flat[n]
         tip.set_text(f"{i.name}\n{core.date_text(i.taken)}\n{core.size_text(i.size)}"

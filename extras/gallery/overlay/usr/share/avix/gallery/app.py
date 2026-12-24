@@ -31,8 +31,13 @@ CSS = b"""
 .dark button.main:disabled { background: #2d2d32; border-color: #3c3c42; }
 .dark progressbar text { color: #f1f1f3; font-size: 100%; }
 .dark .dim { color: #a2a2aa; }
+.dark button.changed > label { color: #8ab4f8; }
+.dark menu { background: #2d2d32; }
+.dark menu menuitem, .dark menu menuitem label { color: #f1f1f3; }
+.dark menu menuitem:hover { background: #1a73e8; }
 .dark entry, .dark combobox button { background: #2d2d32; color: #f1f1f3; }
 .side row { padding: 5px 10px; }
+.side row.drop { background: #1a73e8; color: white; }
 .side .head { font-weight: bold; font-size: 85%; opacity: 0.6; }
 """
 RATIOS = (("Свободно", None), ("Как в исходном", 0), ("1:1 квадрат", 1), ("4:3", 4 / 3), ("3:4", 3 / 4), ("3:2", 3 / 2),
@@ -40,6 +45,13 @@ RATIOS = (("Свободно", None), ("Как в исходном", 0), ("1:1 �
 VIEWS = (("all", "Вся медиатека", "view-grid-symbolic"), ("photo", "Фото", "image-x-generic-symbolic"),
          ("video", "Видео", "video-x-generic-symbolic"), ("fav", "Избранное", "emblem-favorite-symbolic"),
          ("shots", "Снимки экрана", "video-display-symbolic"), ("dups", "Дубли", "edit-copy-symbolic"))
+
+
+SPEEDS = (0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 3)
+
+
+def speed_text(rate):
+    return f"{rate:g}×".replace(".", ",")
 
 
 def inside_home(path, home):
@@ -138,10 +150,11 @@ class Clip:
             if not self.timer:
                 core.remove(copy)
                 return
-            playing, volume = self.player.playing, self.loud
+            playing, volume, rate = self.player.playing, self.loud, self.player.rate
             self.player.close()
             self.player = Player(copy)
             self.player.volume(volume)
+            self.player.speed(rate)
             self.player.play(playing)
             self.started = time.monotonic()
 
@@ -236,7 +249,25 @@ class Viewer(Gtk.Box):
         self.volume = scale(0, 1, win.lib.setting("volume", 0.8), self._volume, 110)
         self.video_bar = bar(self.play_button, self.clock, dark=True)
         self.video_bar.pack_start(self.seeker, True, True, 0)
-        for w in (self.length, Gtk.Image.new_from_icon_name("audio-volume-high-symbolic", Gtk.IconSize.BUTTON), self.volume):
+        self.rate, self.speed_items = 1, {}
+        speeds, group = Gtk.Menu(), None
+        for rate in reversed(SPEEDS):
+            entry = Gtk.RadioMenuItem.new_with_label_from_widget(group, "Обычная" if rate == 1 else speed_text(rate))
+            group = group or entry
+            speeds.append(entry)
+            self.speed_items[rate] = entry
+        self.speed_items[1].set_active(True)
+        for rate, entry in self.speed_items.items():
+            entry.connect("toggled", lambda m, r=rate: m.get_active() and self.set_speed(r))
+        speeds.show_all()
+        self.speed_label = Gtk.Label(label=speed_text(1), width_chars=5)
+        self.speed_button = Gtk.MenuButton(popup=speeds, direction=Gtk.ArrowType.UP,
+                                           tooltip_text="Скорость воспроизведения ( [ медленнее, ] быстрее )")
+        self.speed_button.remove(self.speed_button.get_child())
+        self.speed_button.add(self.speed_label)
+        self.speed_button.set_can_focus(False)
+        for w in (self.length, self.speed_button,
+                  Gtk.Image.new_from_icon_name("audio-volume-high-symbolic", Gtk.IconSize.BUTTON), self.volume):
             self.video_bar.pack_start(w, False, False, 0)
         self.full_button = button("view-fullscreen-symbolic", "Во весь экран и обратно (F)", win.toggle_fullscreen)
         self.video_bar.pack_start(self.full_button, False, False, 0)
@@ -290,6 +321,7 @@ class Viewer(Gtk.Box):
                 failed(e)
                 return
             self.clip.volume(self.volume.get_value() ** 3)
+            self.clip.player.speed(self.rate)
             self.length.set_text(core.time_text(item.duration))
             self._playing(True)
             return
@@ -416,6 +448,16 @@ class Viewer(Gtk.Box):
         if at is not None:
             self.clip.player.seek(min(at + by, self.item.duration or at + by))
 
+    def set_speed(self, rate):
+        """Выбранная скорость остаётся и для следующих видео, пока открыта «Галерея»."""
+        self.rate = rate
+        self.speed_items[rate].set_active(True)
+        self.speed_label.set_text(speed_text(rate))
+        style = self.speed_button.get_style_context()
+        (style.remove_class if rate == 1 else style.add_class)("changed")
+        if self.clip:
+            self.clip.player.speed(rate)
+
     def _volume(self, value):
         if self.clip:
             self.clip.volume(value ** 3)  # ухо слышит громкость неравномерно
@@ -446,6 +488,8 @@ class Viewer(Gtk.Box):
             self.step(-1 if name == "Left" else 1)
         elif name in ("comma", "period") and self.clip:
             self.skip(-5 if name == "comma" else 5)
+        elif code in (34, 35) and self.clip:  # [ и ]
+            self.set_speed(SPEEDS[min(max(SPEEDS.index(self.rate) + (1 if code == 35 else -1), 0), len(SPEEDS) - 1)])
         elif name == "space":
             self.play_pause()
         elif name in ("plus", "equal", "KP_Add"):
@@ -1034,6 +1078,11 @@ class Window(Gtk.ApplicationWindow):
         self.side.get_style_context().add_class("side")
         self.side.connect("row-activated", lambda b, row: self._choose(row.view))
         self.side.connect("button-press-event", self._side_menu)
+        self.side.drag_dest_set(0, None, Gdk.DragAction.COPY)  # файлы из сетки можно бросить на папку слева
+        self.side.connect("drag-motion", self._side_over)
+        self.side.connect("drag-leave", lambda b, c, t: self._side_mark(None))
+        self.side.connect("drag-drop", self._side_drop)
+        self.drop_row = None
         side = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
         side.add(self.side)
         left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -1390,6 +1439,37 @@ class Window(Gtk.ApplicationWindow):
         self.menu.show_all()
         self.menu.attach_to_widget(self)
         self.menu.popup_at_pointer(event)
+        return True
+
+    def _side_mark(self, row):
+        if row is not self.drop_row:
+            if self.drop_row:
+                self.drop_row.get_style_context().remove_class("drop")
+            if row:
+                row.get_style_context().add_class("drop")
+            self.drop_row = row
+
+    def _side_target(self, ctx, y):
+        """Строка папки, куда можно скопировать то, что тащат из сетки."""
+        row = self.side.get_row_at_y(y)
+        if Gtk.drag_get_source_widget(ctx) is not self.grid.area or self.copying or not row or not (row.view or "").startswith("/"):
+            return None
+        return row if any(i.folder != row.view for i in self.grid.drag_items) else None
+
+    def _side_over(self, box, ctx, x, y, time):
+        row = self._side_target(ctx, y)
+        self._side_mark(row)
+        Gdk.drag_status(ctx, Gdk.DragAction.COPY if row else 0, time)
+        return True
+
+    def _side_drop(self, box, ctx, x, y, time):
+        row = self._side_target(ctx, y)
+        self._side_mark(None)
+        items = list(self.grid.drag_items)
+        self.grid.drag_inside = bool(row)
+        Gtk.drag_finish(ctx, bool(row), False, time)
+        if row:
+            self.copy_files([i for i in items if i.folder != row.view], row.view)
         return True
 
     def _set_folders(self, folders):
