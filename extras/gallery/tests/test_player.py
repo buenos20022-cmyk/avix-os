@@ -34,7 +34,7 @@ def run(rate, frames, hevc=True, fps=30, sized=True):
     thinner = Thinner(g, hevc, type("P", (), {"rate": rate, "start": 0, "lead": lambda self, pts: 1})())
     sei = bytes([39 << 1, 1, 5]) if hevc else bytes([6, 1, 5])  # служебный кусок перед изображением
     pack = (lambda nal: len(nal).to_bytes(4, "big") + nal) if sized else (lambda nal: b"\0\0\0\1" + nal)
-    return [n for n, byte in frames if thinner.keep(g.buffer(n, SECOND // fps, pack(sei) + pack(bytes([byte, 1, 0x80]))))]
+    return [n for n, byte in frames if thinner.keep(g.buffer(n, int(SECOND / fps), pack(sei) + pack(bytes([byte, 1, 0x80]))))]
 
 
 def groups(count, plain, first, *rest):
@@ -52,6 +52,13 @@ class Thin(unittest.TestCase):
     def test_normal_speed_keeps_all(self):
         for rate in (0.5, 1):
             self.assertEqual(len(run(rate, self.iphone)), len(self.iphone))
+
+    def test_60_fps(self):
+        for rate, count in ((1, 120), (0.5, 241)):  # на 0,5× показывается 30 в секунду и так
+            kept = run(rate, self.iphone, fps=60)
+            self.assertAlmostEqual(len(kept), count, delta=12)
+        for fps in (24, 25, 29.97, 30, 30.2):
+            self.assertEqual(len(run(1, self.iphone, fps=fps)), 241)
 
     def test_iphone(self):
         for rate in (1.5, 2, 3):

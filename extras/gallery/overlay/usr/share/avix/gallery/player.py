@@ -63,7 +63,7 @@ def _load():
 
 
 class Thinner:
-    """При ускорении выбрасывает сжатые кадры до декодера: иначе 2× — это вдвое больше работы, и HEVC с телефона встаёт.
+    """При ускорении и у видео 60 кадров в секунду выбрасывает сжатые кадры до декодера: иначе HEVC с телефона встаёт.
 
     Выбрасываем только то, от чего не зависят остальные кадры:
     H.264 — кадры с nal_ref_idc = 0; HEVC с пометками (x265) — помеченные; HEVC без пометок (iPhone) — хвост группы
@@ -71,10 +71,13 @@ class Thinner:
 
     # Запас, с которым кадр приходит к декодеру, секунд. Обычно 0,3; сам декодер держит кадр около 0,1
     LOW, EMPTY = 0.2, 0.08
+    PATIENCE = 0.4  # столько секунд ждём, что запас вернётся сам
+    WHOLE_FPS = 45
 
     def __init__(self, g, hevc, player):
         self.g, self.hevc, self.player = g, hevc, player
         self.top, self.seen, self.credit = -1, 0, 1.0
+        self.dry = None  # с какого времени запаса нет
         self.marked = self.cutting = self.skipping = self.orphans = False
 
     def _slice(self, buf):
@@ -122,22 +125,28 @@ class Thinner:
         if not late:
             self.cutting = False
         rate = self.player.rate
-        if rate <= 1:
+        length = length if 0 < length < SECOND else SECOND // 30
+        # Обычное видео до 45 кадров в секунду идёт целиком, а 60 на слабом сервере раскодировать не успеть
+        whole = rate <= 1 and length >= SECOND * rate / self.WHOLE_FPS
+        if whole:
             self.credit, self.cutting = 1.0, False
             if not self.skipping:
                 return True
         # Запас кончился: дальше все кадры опаздывали бы и на экран не попал бы ни один.
         # Сразу переходим к опорному кадру, который ещё успевает
         lead = self.player.lead(pts)
-        if key and (rate <= 1 or lead > self.EMPTY):
-            self.orphans, self.skipping = self.skipping, False
-        elif lead < self.EMPTY:
+        if key and (whole or lead > self.EMPTY):
+            self.orphans, self.skipping, self.dry = self.skipping, False, None
+        elif lead >= self.EMPTY:
+            self.dry = None
+        elif not self.dry:
+            self.dry = time.monotonic()
+        elif time.monotonic() - self.dry > self.PATIENCE:  # сразу после перемотки запас мал всегда
             self.skipping = True
         if self.skipping:
             return False
         if self.orphans and self.hevc and kind in (8, 9):  # RASL: ссылаются на пропущенное до опорного
             return False
-        length = length if 0 < length < SECOND else SECOND // 30
         self.credit = min(self.credit + min(1, Player.FAST_FPS * length / SECOND / rate), 2.0)
         if pts < self.player.start or lead < self.LOW:  # разгон до места перемотки или запас тает
             self.credit = min(self.credit, 0)
@@ -177,6 +186,7 @@ class Player:
         self.fit = g.gst_bin_get_by_name(sink, b"fit")
         self.first = g.gst_bin_get_by_name(sink, b"first")
         self.thin = g.gst_bin_get_by_name(sink, b"thin")
+        self._limit()
         g.gst_util_set_object_arg(self.first, b"caps", f"video/x-raw,width=[1,{max_width}],height=[1,{max_height}],"
                                   "pixel-aspect-ratio=1/1".encode())
         self.size = self.frame = None
@@ -259,12 +269,16 @@ class Player:
         if self.bin:
             self.g.gst_util_set_object_arg(self.bin, b"volume", f"{value:.3f}".encode())
 
+    def _limit(self):
+        """При ускорении на экран до 30 кадров в секунду: лишние отбрасываем до уменьшения и поворота."""
+        fps = round(self.FAST_FPS / self.rate) if self.rate > 1 else 2**31 - 1
+        self.g.gst_util_set_object_arg(self.thin, b"max-rate", str(fps).encode())
+
     def speed(self, rate):
         """Скорость применяется перемоткой на то же место. Досмотренное видео не трогаем: пуск начнёт его заново."""
         if rate != self.rate:
             self.rate = rate
-            # Ускоренное видео показываем не чаще 30 кадров в секунду: лишние отбрасываем до уменьшения и поворота
-            self.g.gst_util_set_object_arg(self.thin, b"max-rate", str(round(self.FAST_FPS / rate) if rate > 1 else 2**31 - 1).encode())
+            self._limit()
             if not self.ended:
                 self.seek(self.position() or 0)
 
@@ -314,7 +328,7 @@ class Player:
                 self.playing = False
             g.gst_mini_object_unref(msg)
         self._seek_now()
-        if self.rate > 1 and self.playing and (not self.clock or time.monotonic() - self.clock[1] > 0.1):
+        if self.playing and (not self.clock or time.monotonic() - self.clock[1] > 0.1):
             at = self.position()
             self.clock = (at, time.monotonic()) if at is not None and self.target is None else None
         # Порядок важен: запрос обычного кадра сбрасывает кадр, подготовленный на паузе
