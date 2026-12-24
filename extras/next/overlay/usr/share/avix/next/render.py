@@ -112,17 +112,61 @@ def look_chain(look, h):
                   LOOKS.get(look, LOOKS["none"])[1])
 
 
+def turns(clip):
+    """Поворот и отражение."""
+    f = []
+    turn = clip["rotate"] % 360
+    if turn:
+        f.append({90: "transpose=clock", 180: "hflip,vflip", 270: "transpose=cclock"}[turn])
+    if clip["flip"]:
+        f.append("hflip")
+    return f
+
+
+def colors(clip, h):
+    """Улучшение, цвет, эффект и резкость под высоту кадра h."""
+    f = []
+    if a := clip["auto"]:
+        f.append("colorlevels=" + ":".join(f"{c}imin={lo}:{c}imax={hi}" for c, lo, hi in zip("rgb", a["lo"], a["hi"]))
+                 + f",eq=gamma={a['gamma']}:saturation={a['sat']}")
+    if abs(clip["temp"]) > 0.01:
+        f.append(f"colortemperature=temperature={6500 - clip['temp'] * (2700 if clip['temp'] > 0 else 5000):.0f}:pl=0.6")
+    if clip["brightness"] or clip["contrast"] != 1 or clip["saturation"] != 1:
+        f.append(f"eq=brightness={clip['brightness']:.3f}:contrast={clip['contrast']:.3f}:saturation={clip['saturation']:.3f}")
+    if look := look_chain(clip["look"], h):
+        f.append(look)
+    if clip["sharp"] > 0.01:
+        f.append(f"unsharp=5:5:{clip['sharp'] * 1.8:.2f}:5:5:0")
+    return f
+
+
+def film_look(clip):
+    """Чем кадры клипа на ленте отличаются от исходных: цепочка ffmpeg и поворот на бок. Пустая — ничем."""
+    # Кадр мелкий: размытие и пиксели чуть крупнее настоящих, иначе их не разглядеть
+    return ",".join(turns(clip) + colors(clip, 160)), bool(clip["rotate"] % 180)
+
+
+def film(surface, n, look):
+    """Киноплёнка из n кадров с эффектом: каждый кадр обрабатывается отдельно, как в фильме."""
+    f, side = look
+    w, h = surface.get_width() // n, surface.get_height()
+    out = max(16, min(240, round(h * h / w / 2) * 2)) if side else w
+    graph = f"untile={n}x1,{f},scale={out}:{h},tile={n}x1,format=bgr0"
+    r = subprocess.run([*media.FFMPEG, "-f", "rawvideo", "-pix_fmt", "bgr0", "-s", f"{w * n}x{h}", "-i", "pipe:0", "-vf", graph,
+                        "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "bgr0", "-"], input=bytes(surface.get_data()), capture_output=True,
+                       timeout=60, preexec_fn=media.low)
+    if len(r.stdout) != out * n * h * 4:
+        raise ValueError(r.stderr.decode("utf-8", "replace")[-300:])
+    return cairo.ImageSurface.create_for_data(bytearray(r.stdout), cairo.FORMAT_RGB24, out * n, h, out * n * 4)
+
+
 def chain(clip, info, w, h, fps, lead=0.0):
     """Цепочка ffmpeg: скорость, поворот, цвета, подгонка под кадр."""
     f = []
     photo = clip["kind"] == "photo"
     if not photo:
         f += [f"setpts=(PTS-{lead:.4f}/TB)/{clip['speed']:.5f}", f"fps={fps}:start_time=0"]
-    turn = clip["rotate"] % 360
-    if turn:
-        f.append({90: "transpose=clock", 180: "hflip,vflip", 270: "transpose=cclock"}[turn])
-    if clip["flip"]:
-        f.append("hflip")
+    f += turns(clip)
     matrix = "" if photo or info.get("matrix") or info["h"] < 720 else ":in_color_matrix=bt709"
     if clip["fit"] == "fill" and clip["crop"]:
         x, y, cw, ch = frame_rect(clip["crop"], *turned(info, clip), w / h)
@@ -141,17 +185,7 @@ def chain(clip, info, w, h, fps, lead=0.0):
     f.append(scale)
     if info.get("hdr"):  # HDR с iPhone: без этого цвета блёклые
         f.append(media.HDR)
-    if a := clip["auto"]:
-        f.append("colorlevels=" + ":".join(f"{c}imin={lo}:{c}imax={hi}" for c, lo, hi in zip("rgb", a["lo"], a["hi"]))
-                 + f",eq=gamma={a['gamma']}:saturation={a['sat']}")
-    if abs(clip["temp"]) > 0.01:
-        f.append(f"colortemperature=temperature={6500 - clip['temp'] * (2700 if clip['temp'] > 0 else 5000):.0f}:pl=0.6")
-    if clip["brightness"] or clip["contrast"] != 1 or clip["saturation"] != 1:
-        f.append(f"eq=brightness={clip['brightness']:.3f}:contrast={clip['contrast']:.3f}:saturation={clip['saturation']:.3f}")
-    if look := look_chain(clip["look"], h):
-        f.append(look)
-    if clip["sharp"] > 0.01:
-        f.append(f"unsharp=5:5:{clip['sharp'] * 1.8:.2f}:5:5:0")
+    f += colors(clip, h)
     f += [f"scale={w}:{h}", "setsar=1"]
     return ",".join(f)
 

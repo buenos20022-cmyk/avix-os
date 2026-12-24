@@ -1,7 +1,9 @@
 """Монтажная лента: титры сверху, клипы посередине, звук внизу. Рисуется только видимая часть."""
 import json
 import math
+import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import cairo
 import gi
@@ -10,6 +12,7 @@ gi.require_version("Gtk", "3.0")
 from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, Pango, PangoCairo  # noqa: E402
 
 import media  # noqa: E402
+import render  # noqa: E402
 from model import SHORT  # noqa: E402
 
 PAD, RULER, TITLE_H, CLIP_H, SOUND_H, GAP = 14, 24, 26, 78, 40, 5
@@ -44,6 +47,8 @@ class Assets:
 
     def __init__(self, changed):
         self.ready, self.waiting, self.changed = {}, set(), changed
+        # Плёнки с эффектами: готовые, последняя показанная у каждого клипа. Своя очередь: общую надолго занимают лёгкие копии
+        self.films, self.shown, self.busy, self.painter = {}, {}, False, ThreadPoolExecutor(1)
 
     def get(self, what, path):
         key = what, path
@@ -53,6 +58,40 @@ class Assets:
             self.waiting.add(key)
             media.pool.submit(self._work, key)
         return None
+
+    def film(self, clip):
+        """Киноплёнка клипа в том виде, в каком он будет в фильме. Пока эффект готовится — прежняя."""
+        base, id = self.get("strip", clip["path"]), clip["id"]
+        look = render.film_look(clip)
+        if not base or not look[0]:
+            self.shown.pop(id, None)
+            return base
+        key = clip["path"], look
+        if key in self.films:
+            self.shown[id] = key
+        elif not self.busy:  # по одной: пока тянут ползунок, промежуточные значения пропускаются
+            self.busy = True
+            self.painter.submit(self._paint, key, base)
+        return self.films.get(self.shown.get(id)) or base
+
+    def _paint(self, key, base):
+        try:
+            value = render.film(base[0], base[1], key[1]), *base[1:]
+        except Exception as e:
+            print("Эффект на ленте не вышел:", e, file=sys.stderr)
+            value = base
+        GLib.idle_add(self._painted, key, value)
+
+    def _painted(self, key, value):
+        self.busy, self.films[key] = False, value
+        spare = [k for k in self.films if k != key and k not in self.shown.values()]
+        for k in spare[:-12]:  # немного про запас, для отмены правок
+            del self.films[k]
+        self.changed()
+
+    def keep(self, ids):
+        """Забыть клипы, которых в фильме больше нет."""
+        self.shown = {id: key for id, key in self.shown.items() if id in ids}
 
     def _work(self, key):
         what, path = key
@@ -128,6 +167,7 @@ class Timeline(Gtk.Box):
         self.area.set_size_request(-1, self.y_sound + self.ns * (SOUND_H + 3) + 2)
         self._range()
         self.objects = {q.clip["id"]: ("clips", q, 0) for q in self.places}
+        self.assets.keep(self.objects)
         self.objects.update({t["id"]: ("titles", t, self.title_y(t)) for t in p.titles})
         self.objects.update({x["id"]: ("sounds", x, self.sound_y(x)) for x in p.sounds})
         self.lift, self.target = None, self._targets()
@@ -409,7 +449,7 @@ class Timeline(Gtk.Box):
         else:
             cr.set_source_rgb(0.2, 0.2, 0.24)
             cr.paint()
-            film = self.assets.get("strip", c["path"])
+            film = self.assets.film(c)
             if film:
                 surface, n, step = film
                 cw = surface.get_width() / n

@@ -212,6 +212,29 @@ class Core(unittest.TestCase):
         sheet = render.look_sheet(render.still(self.project(clip(f)), 3, 72, 42))
         self.assertEqual(sheet.get_width(), 72 * len(render.LOOKS))
 
+    def test_film(self):
+        """Плёнка на ленте: каждый кадр с эффектом клипа, порядок и число кадров прежние."""
+        import cairo
+        strip = cairo.ImageSurface(cairo.FORMAT_RGB24, 128 * 3, 72)
+        cr = cairo.Context(strip)
+        for i, color in enumerate(((0.8, 0.2, 0.2), (0.2, 0.8, 0.2), (0.2, 0.2, 0.8))):
+            cr.set_source_rgb(*color)
+            cr.rectangle(i * 128, 0, 128, 72)
+            cr.fill()
+        self.assertFalse(render.film_look(clip(self.blue))[0])
+        same = render.film(strip, 3, ("null", False))
+        self.assertGreater(pixel(same, 0.5)[1], pixel(same, 0.5)[0] + 100)
+        for look in list(render.LOOKS)[1:]:
+            out = render.film(strip, 3, render.film_look(clip(self.blue, look=look)))
+            self.assertEqual((out.get_width(), out.get_height()), (384, 72), look)
+        noir = render.film(strip, 3, render.film_look(clip(self.blue, look="noir")))
+        for x in (1 / 6, 0.5, 5 / 6):
+            rgb = pixel(noir, x)
+            self.assertLess(max(rgb) - min(rgb), 8)
+        self.assertGreater(pixel(noir, 0.5)[0], pixel(noir, 0.34)[0] + 10)  # затемнение по краям у каждого кадра своё
+        side = render.film(strip, 3, render.film_look(clip(self.blue, rotate=90, brightness=0.2)))
+        self.assertEqual((side.get_width(), side.get_height()), (40 * 3, 72))
+
     def test_stable(self):
         f = str(DIR / "shaky.mp4")
         ff("-f", "lavfi", "-i", "testsrc2=s=800x500:r=30:d=2", "-vf", "crop=640:360:80+40*random(1):70+30*random(2)", "-pix_fmt", "yuv420p", f)
