@@ -9,5 +9,6 @@ plank/     — док Plank из Ubuntu с затухающим отскоком
 gallery/   — «Галерея»: фото и видео пользователя, просмотр и правка (Ubuntu 24.04, x86 и arm64).
 next/      — AVIX NEXT: лёгкий видеоредактор (Ubuntu 24.04, x86 и arm64). Только себе, без root — install-user.sh.
 multidisk/ — «Мультидиск»: Яндекс Диск, Google Диск и OneDrive в одном окне (Ubuntu 24.04, x86 и arm64).
+avix-keys/ — «Ключи AVIX»: расширение Chromium, ключи доступа под паролем, закреплено на панели.
 Пакеты xrdp, xorgxrdp и Plank закреплены (apt-mark hold): обновления безопасности для них
 нужно переносить пересборкой.

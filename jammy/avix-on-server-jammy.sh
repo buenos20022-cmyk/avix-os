@@ -197,6 +197,7 @@ grep '^EARLYOOM_ARGS' /etc/default/earlyoom
 
 log "Chromium"
 bash "$A/extras/chromium/install.sh"
+bash "$A/extras/avix-keys/install.sh"
 
 log "Службы"
 rm -f /usr/sbin/policy-rc.d
