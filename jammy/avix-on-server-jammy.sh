@@ -153,10 +153,12 @@ python3 -I -c 'from PyQt6.QtWidgets import QApplication; print("PyQt6 ok")'
 ! ldd "$PQ/PyQt6/Qt6/plugins/platforms/libqxcb.so" | grep 'not found'
 
 log "Файлы AVIX"
+# pipewire-xrdp: в jammy звук RDP идёт через PulseAudio, этот автозапуск не нужен
 tar -C "$A/overlay" -cf - --exclude=.DS_Store --exclude=./etc/casper.conf --exclude=./etc/calamares \
     --exclude=./etc/default/grub.d --exclude=./etc/grub.d --exclude=./etc/lightdm --exclude=./etc/modules-load.d \
     --exclude=./etc/systemd/system/mbpfan.service.d --exclude=./etc/X11/xorg.conf.d/30-avix-touchpad.conf \
     --exclude=./etc/xdg/autostart/avix-live-setup.desktop --exclude=./usr/local/bin/avix-live-setup \
+    --exclude=./etc/xdg/autostart/pipewire-xrdp.desktop --exclude=./usr/local/libexec/avix-pw-xrdp \
     --exclude=./usr/share/applications/avix-installer.desktop --exclude=./usr/share/applications/avix-network.desktop \
     --exclude=./etc/opt/chrome --exclude=./etc/chromium --exclude=./usr/local/sbin/avix-install-chrome \
     --exclude=./usr/share/applications/avix-chrome.desktop --exclude=./usr/share/applications/avix-install-chrome.desktop \
