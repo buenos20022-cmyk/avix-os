@@ -57,8 +57,10 @@
 - Одиночные файлы видны только готовыми благодаря `misc-transfer-use-partial = ALWAYS` в `thunar.xml`.
 - «Отправить в Мои документы»: `overlay/usr/local/bin/avix-send-to-documents` и действие в `/etc/skel/.config/Thunar/uca.xml`.
 
-### Окно «Размер и прокрутка»
-- `overlay/usr/local/bin/avix-interface`, ярлык `avix-interface.desktop`, автозапуск `avix-scroll.desktop`, пакет `xinput`.
+### Окна «Размер интерфейса» и «Мышь и тачпад»
+- `overlay/usr/local/bin/avix-interface`, ярлык `avix-interface.desktop`.
+- `overlay/usr/local/bin/avix-mouse`, ярлык `/usr/local/share/applications/xfce-mouse-settings.desktop` (вместо ярлыка Xfce),
+  автозапуск `avix-scroll.desktop`, пакет `xinput`.
 - Текст, строка меню, док, значки стола — вместе или по отдельности. Обычные размеры читаются из настроек системы, в программе
   своих чисел нет. Выбор хранится у пользователя.
 - `extras/xrdp/avix-scroll.patch` — драйвер мыши xorgxrdp больше не округляет мелкие шаги тачпада; скорость и направление

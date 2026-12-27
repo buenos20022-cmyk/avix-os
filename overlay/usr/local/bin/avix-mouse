@@ -1,0 +1,283 @@
+#!/usr/bin/env python3
+"""Мышь и тачпад AVIX OS: всё про мышь в одном окне, по принципу настроек Windows и macOS.
+
+  - Прокрутка при входе по RDP: скорость и направление (свойство «AVIX Scroll Percent» мыши xrdp).
+    Выбор хранится в ~/.config/avix/scroll.json, при входе его возвращает avix-scroll.desktop.
+  - Основная кнопка и скорость двойного нажатия: xfconf, применяет xfsettingsd.
+  - Скорость указателя при входе по RDP задаёт компьютер, с которого подключились. За самим компьютером
+    указатель и тачпад настраивает окно Xfce, его открывает кнопка внизу.
+
+Всё меняется сразу, пароль не нужен, фоновых процессов нет.
+  avix-mouse            окно
+  avix-mouse --apply    при входе: вернуть мыши выбранную прокрутку
+  avix-mouse --status   показать настройки
+"""
+import json
+import math
+import os
+import re
+import subprocess
+import sys
+
+SCROLL = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "avix", "scroll.json")
+MOUSE, PROP = "xrdpMouse", "AVIX Scroll Percent"
+SLOW, FAST = 10, 400            # края ползунка прокрутки, %: тачпаду Mac бывает нужно меньше 20
+CLICK = 400                     # двойное нажатие: обычно 400 мс, края ползунка — 800 и 200
+
+
+def run(*cmd):
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+        return r.stdout.strip() if r.returncode == 0 else ""
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+# ---------- прокрутка ----------
+def scroll_now():
+    """Прокрутка, с которой мышь работает сейчас, в процентах; None — драйвер её менять не умеет."""
+    m = re.search(re.escape(PROP) + r" \(\d+\):\s*(-?\d+)", run("xinput", "list-props", MOUSE))
+    return int(m.group(1)) if m else None
+
+
+def to_percent(v):
+    """Место ползунка от -1 до 1 в проценты: 0 — обычная скорость, края — SLOW и FAST."""
+    return round(100 * (100 / SLOW if v < 0 else FAST / 100) ** v)
+
+
+def to_slider(percent):
+    return math.log(percent / 100, 100 / SLOW if percent < 100 else FAST / 100)
+
+
+def scroll_saved():
+    try:
+        with open(SCROLL, encoding="utf-8") as f:
+            v = int(json.load(f)["percent"])
+        return v if 10 <= abs(v) <= 1000 else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def scroll_set(percent, save=True):
+    run("xinput", "set-prop", MOUSE, PROP, str(int(percent)))
+    if save:
+        os.makedirs(os.path.dirname(SCROLL), exist_ok=True)
+        with open(SCROLL + ".tmp", "w", encoding="utf-8") as f:
+            json.dump({"percent": int(percent)}, f)
+        os.replace(SCROLL + ".tmp", SCROLL)
+
+
+# ---------- кнопки ----------
+def pointers():
+    """Мыши и тачпады, кроме служебных: имена устройств X."""
+    names = re.findall(r"^\W*(.+?)\s+id=\d+\s+\[slave\s+pointer", run("xinput", "list"), re.M)
+    return [n for n in names if "XTEST" not in n]
+
+
+def left_handed():
+    return any(run("xfconf-query", "-c", "pointers", "-p", f"/{key(n)}/RightHanded") == "false" for n in pointers())
+
+
+def key(name):
+    """Имя устройства в xfconf, как его пишет Xfce: пробелы — «_», прочие знаки выброшены."""
+    return re.sub(r"[^A-Za-z0-9_-]", "", name.replace(" ", "_"))
+
+
+def set_left_handed(on):
+    for n in pointers():
+        run("xfconf-query", "-c", "pointers", "-p", f"/{key(n)}/RightHanded", "-n", "-t", "bool",
+            "-s", "false" if on else "true")
+
+
+def click_time():
+    v = run("xfconf-query", "-c", "xsettings", "-p", "/Net/DoubleClickTime")
+    return int(v) if v.isdigit() and int(v) > 0 else CLICK
+
+
+def set_click_time(ms):
+    run("xfconf-query", "-c", "xsettings", "-p", "/Net/DoubleClickTime", "-n", "-t", "int", "-s", str(int(ms)))
+
+
+# ---------- окно ----------
+def window():
+    import gi
+    gi.require_version("Gdk", "3.0")
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gdk, GLib, Gtk
+
+    win = Gtk.Window(title="Мышь и тачпад")
+    win.set_icon_name("input-mouse")
+    win.set_border_width(18)
+    win.set_resizable(False)
+    win.set_position(Gtk.WindowPosition.CENTER)
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+    waiting = {}
+    scroll0, left0, click0 = scroll_now(), left_handed(), click_time()
+    remote = MOUSE in pointers()
+    local = [n for n in pointers() if n != MOUSE]
+
+    def section(title):
+        lab = Gtk.Label(xalign=0)
+        lab.set_markup(f"<b>{title}</b>")
+        box.pack_start(lab, False, False, 4)
+
+    def dim(text):
+        lab = Gtk.Label(xalign=0, wrap=True, max_width_chars=60)
+        lab.set_markup(f"<small>{text}</small>")
+        lab.get_style_context().add_class("dim-label")
+        return lab
+
+    def row(text, hint, widget):
+        r, names = Gtk.Box(spacing=24), Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        names.set_valign(Gtk.Align.CENTER)
+        names.pack_start(Gtk.Label(label=text, xalign=0), False, False, 0)
+        if hint:
+            lab = dim(hint)
+            lab.set_max_width_chars(34)
+            names.pack_start(lab, False, False, 0)
+        widget.set_valign(Gtk.Align.CENTER)
+        r.pack_start(names, True, True, 0)
+        r.pack_end(widget, False, False, 0)
+        box.pack_start(r, False, False, 0)
+
+    def soon(name, fn):
+        """Пока ползунок ведут, не дёргать настройки на каждый шаг."""
+        if name in waiting:
+            GLib.source_remove(waiting[name])
+
+        def go():
+            waiting.pop(name, None)
+            fn()
+            return False
+        waiting[name] = GLib.timeout_add(120, go)
+
+    def speed(value, changed):
+        """Ползунок «Медленно — Обычная — Быстро» от -1 до 1; каждый шаг меняет скорость в одно и то же число раз."""
+        s = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, -1, 1, 1 / 16)
+        s.set_draw_value(False)
+        s.set_size_request(300, -1)
+        s.set_value(value)
+        for at, text in ((-1, "Медленно"), (0, "Обычная"), (1, "Быстро")):
+            s.add_mark(at, Gtk.PositionType.BOTTOM, f"<small>{text}</small>")
+        s.connect("value-changed", changed)
+        return s
+
+    # ---------- Прокрутка ----------
+    section("Прокрутка")
+    scroll = reverse = None
+    if scroll0 is not None:
+        def put_scroll(*_a):
+            v = to_percent(scroll.get_value()) * (-1 if reverse.get_active() else 1)
+            soon("scroll", lambda: scroll_set(v))
+        reverse = Gtk.Switch(active=scroll0 < 0)
+        scroll = speed(to_slider(abs(scroll0)), put_scroll)
+        reverse.connect("notify::active", put_scroll)
+        row("Скорость прокрутки", None, scroll)
+        row("Обратное направление", "Включите, если страница движется не в ту сторону", reverse)
+    elif remote:
+        box.pack_start(dim("Скорость прокрутки появится после выхода из сеанса и нового входа."), False, False, 0)
+    else:
+        box.pack_start(dim("Прокрутка этой мыши настраивается кнопкой «Указатель и тачпад» внизу."), False, False, 0)
+
+    # ---------- Кнопки ----------
+    section("Кнопки")
+    hand = Gtk.Box()
+    hand.get_style_context().add_class("linked")
+    left_btn = Gtk.RadioButton.new_with_label(None, "Левая")
+    right_btn = Gtk.RadioButton.new_with_label_from_widget(left_btn, "Правая")
+    for b in (left_btn, right_btn):
+        b.set_mode(False)
+        b.set_size_request(90, -1)
+        hand.pack_start(b, False, False, 0)
+    right_btn.set_active(left0)
+    right_btn.connect("toggled", lambda b: set_left_handed(b.get_active()))
+    row("Основная кнопка", "Правая удобна, если мышь в левой руке", hand)
+
+    def put_click(s):
+        ms = round(CLICK * 2 ** -s.get_value())
+        soon("click", lambda: set_click_time(ms))
+    click = speed(math.log2(CLICK / click0), put_click)
+    row("Скорость двойного нажатия", None, click)
+
+    # ---------- Проба ----------
+    section("Проверьте здесь")
+    tries = Gtk.Box(spacing=12, homogeneous=True)
+    text = Gtk.TextView(editable=False, cursor_visible=False, left_margin=10, top_margin=8)
+    text.get_buffer().set_text("\n".join(["Прокрутите этот список"] + [f"Строка {i}" for i in range(2, 101)]))
+    sw = Gtk.ScrolledWindow(shadow_type=Gtk.ShadowType.IN)
+    sw.set_size_request(-1, 120)
+    sw.add(text)
+    tries.pack_start(sw, True, True, 0)
+
+    folder = Gtk.Image.new_from_icon_name("folder", Gtk.IconSize.DIALOG)
+    answer = Gtk.Label(label="Нажмите на папку дважды")
+    inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, valign=Gtk.Align.CENTER)
+    inner.pack_start(folder, False, False, 0)
+    inner.pack_start(answer, False, False, 0)
+    pad = Gtk.EventBox()
+    pad.add(inner)
+    opened = {"on": False}
+
+    def pressed(_w, e):
+        if e.type == Gdk.EventType.DOUBLE_BUTTON_PRESS and e.button == 1:
+            opened["on"] = not opened["on"]
+            folder.set_from_icon_name("folder-open" if opened["on"] else "folder", Gtk.IconSize.DIALOG)
+            answer.set_text("Открылась: скорость подходит" if opened["on"] else "Закрылась: скорость подходит")
+        return True
+    pad.connect("button-press-event", pressed)
+    frame = Gtk.Frame()
+    frame.add(pad)
+    tries.pack_start(frame, True, True, 0)
+    box.pack_start(tries, False, False, 0)
+
+    if remote:
+        box.pack_start(dim("Скорость указателя задаёт компьютер, с которого вы подключились."), False, False, 0)
+
+    # ---------- Низ ----------
+    bottom = Gtk.Box(spacing=8)
+    back = Gtk.Button(label="Вернуть как было")
+    back.set_tooltip_text("Настройки, какими они были, когда вы открыли это окно")
+
+    def as_before(_b):
+        right_btn.set_active(left0) if left0 else left_btn.set_active(True)
+        click.set_value(math.log2(CLICK / click0))
+        soon("click", lambda: set_click_time(click0))
+        if scroll is not None:
+            scroll.set_value(to_slider(abs(scroll0)))
+            reverse.set_active(scroll0 < 0)
+            soon("scroll", lambda: scroll_set(scroll0))     # последним: точное значение, даже за краем ползунка
+    back.connect("clicked", as_before)
+    bottom.pack_start(back, False, False, 0)
+    if local:
+        more = Gtk.Button(label="Указатель и тачпад…")
+        more.connect("clicked", lambda _b: subprocess.Popen(["xfce4-mouse-settings"], start_new_session=True))
+        bottom.pack_end(more, False, False, 0)
+    box.pack_start(bottom, False, False, 4)
+
+    def closing(*_a):
+        # ползунок мог сдвинуться прямо перед закрытием
+        while waiting:
+            GLib.MainContext.default().iteration(True)
+        Gtk.main_quit()
+    win.add(box)
+    win.connect("destroy", closing)
+    win.show_all()
+    Gtk.main()
+
+
+def main():
+    if "--apply" in sys.argv:
+        v = scroll_saved()
+        if v is not None and scroll_now() is not None:
+            scroll_set(v, save=False)
+    elif "--status" in sys.argv:
+        v = scroll_now()
+        print("Прокрутка:", "драйвер не умеет" if v is None else f"{v} %")
+        print("Основная кнопка:", "правая" if left_handed() else "левая")
+        print("Двойное нажатие:", click_time(), "мс")
+    else:
+        window()
+
+
+if __name__ == "__main__":
+    main()

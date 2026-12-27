@@ -1,18 +1,16 @@
 #!/usr/bin/env python3
-"""Размер и прокрутка AVIX OS: каждый пользователь подбирает интерфейс под себя.
+"""Размер интерфейса AVIX OS: каждый пользователь подбирает интерфейс под себя.
 
   - Размеры: шрифт, строка меню, значки дока и рабочего стола. «Мельче» и «Крупнее» меняют всё вместе,
     ползунки — по отдельности, «Обычный» возвращает размеры системы.
-  - Прокрутка при входе по RDP: скорость и направление (свойство «AVIX Scroll Percent» мыши xrdp).
+  - Прокрутка и кнопки мыши — в окне «Мышь и тачпад» (avix-mouse).
 
 Своих чисел в программе нет: обычные размеры читаются из настроек системы (/etc/xdg, схема Plank),
-остальные считаются от них. Выбор хранится только у пользователя: xfconf, dconf и ~/.config/avix/scroll.json.
+остальные считаются от них. Выбор хранится только у пользователя: xfconf и dconf.
 Всё меняется сразу, пароль не нужен, фоновых процессов нет.
   avix-interface            окно
-  avix-interface --apply    при входе: вернуть мыши выбранную прокрутку
-  avix-interface --status   показать размеры и прокрутку
+  avix-interface --status   показать размеры
 """
-import json
 import os
 import re
 import subprocess
@@ -21,8 +19,6 @@ import xml.etree.ElementTree as ET
 
 PLANK = "net.launchpad.plank.dock.settings:/net/launchpad/plank/docks/dock1/"
 XFCONF = "xfce4/xfconf/xfce-perchannel-xml"
-SCROLL = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "avix", "scroll.json")
-MOUSE, PROP = "xrdpMouse", "AVIX Scroll Percent"
 STEP = 0.1                      # «Мельче» и «Крупнее» — на десятую часть обычного размера
 
 
@@ -166,37 +162,12 @@ def fit(size, v):
     return min(size.hi, max(size.lo, v))
 
 
-# ---------- прокрутка ----------
-def scroll_now():
-    """Прокрутка, с которой мышь работает сейчас, в процентах; None — драйвер её менять не умеет."""
-    m = re.search(re.escape(PROP) + r" \(\d+\):\s*(-?\d+)", run("xinput", "list-props", MOUSE))
-    return int(m.group(1)) if m else None
-
-
-def scroll_saved():
-    try:
-        with open(SCROLL, encoding="utf-8") as f:
-            v = int(json.load(f)["percent"])
-        return v if 10 <= abs(v) <= 1000 else None
-    except (OSError, ValueError, KeyError, TypeError):
-        return None
-
-
-def scroll_set(percent, save=True):
-    run("xinput", "set-prop", MOUSE, PROP, str(int(percent)))
-    if save:
-        os.makedirs(os.path.dirname(SCROLL), exist_ok=True)
-        with open(SCROLL + ".tmp", "w", encoding="utf-8") as f:
-            json.dump({"percent": int(percent)}, f)
-        os.replace(SCROLL + ".tmp", SCROLL)
-
-
 def window():
     import gi
     gi.require_version("Gtk", "3.0")
     from gi.repository import GLib, Gtk
 
-    win = Gtk.Window(title="Размер и прокрутка")
+    win = Gtk.Window(title="Размер интерфейса")
     win.set_icon_name("preferences-desktop-display")
     win.set_border_width(18)
     win.set_resizable(False)
@@ -209,11 +180,6 @@ def window():
         lab = Gtk.Label(xalign=0)
         lab.set_markup(f"<b>{title}</b>")
         box.pack_start(lab, False, False, 4)
-
-    def note(text):
-        lab = Gtk.Label(label=text, xalign=0, wrap=True, max_width_chars=56)
-        lab.get_style_context().add_class("dim-label")
-        box.pack_start(lab, False, False, 0)
 
     def soon(key, fn):
         """Пока ползунок ведут, не дёргать панель и рабочий стол на каждый шаг."""
@@ -266,22 +232,6 @@ def window():
         buttons.pack_start(b, True, True, 0)
     buttons.get_children()[3].set_tooltip_text("Размеры, какими они были, когда вы открыли это окно")
 
-    section("Прокрутка")
-    now = scroll_now()
-    if now is None:
-        note("При входе по RDP скорость прокрутки можно будет менять после обновления драйвера мыши и нового входа. "
-             "Если вы за самим компьютером, прокрутка настраивается в «Настройки → Мышь и тачпад».")
-    else:
-        reverse = Gtk.CheckButton(label="В обратную сторону", active=now < 0)
-
-        def apply(*_a):
-            soon("scroll", lambda: scroll_set(int(speed.get_value()) * (-1 if reverse.get_active() else 1)))
-        speed = slider("Скорость", 20, 1000, 10, abs(now), lambda v: f"{v:.0f} %", apply)
-        reverse.connect("toggled", apply)
-        box.pack_start(reverse, False, False, 0)
-        note("Меняется сразу: попробуйте прокрутить любое окно. Направление задаёт и сам ваш компьютер, "
-             "с которого вы подключились.")
-
     def closing(*_a):
         # ползунок мог сдвинуться прямо перед закрытием
         while waiting:
@@ -294,15 +244,9 @@ def window():
 
 
 def main():
-    if "--apply" in sys.argv:
-        v = scroll_saved()
-        if v is not None and scroll_now() is not None:
-            scroll_set(v, save=False)
-    elif "--status" in sys.argv:
+    if "--status" in sys.argv:
         for s in SIZES:
             print(f"{s.title}: {short(s.get())} (обычный {short(s.default())})")
-        v = scroll_now()
-        print("Прокрутка:", "драйвер не умеет" if v is None else f"{v} %")
     else:
         window()
 
