@@ -1,4 +1,4 @@
-// Хранилище и подписи. Формат файла .avix тот же, что в приложении для AVIX (core.py).
+// Хранилище и подписи. Формат файла .avix описан в README.
 const enc = new TextEncoder(), dec = new TextDecoder();
 const MAGIC = enc.encode('AVIXKEYS1\n');
 const KDF = {n: 2 ** 17, r: 8, p: 1};
