@@ -172,7 +172,7 @@ if [ -f /etc/xrdp/startwm.sh ]; then
     glib-compile-schemas /usr/share/glib-2.0/schemas/ 2>/dev/null || true
     # при переподключении xrdp сбрасывает сочетания переключения раскладки — возвращаем их
     install -m 755 /usr/local/libexec/avix-xrdp-reconnect /etc/xrdp/reconnectwm.sh
-    chmod 755 /usr/local/libexec/avix-remote-gate
+    chmod 755 /usr/local/libexec/avix-remote-gate /usr/local/libexec/avix-pw-xrdp
     install -d -m 755 /var/lib/avix/remote
     # fail2ban не запустится, если журнала xrdp ещё нет
     touch /var/log/xrdp-sesman.log; chmod 640 /var/log/xrdp-sesman.log

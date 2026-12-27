@@ -1,0 +1,37 @@
+#!/bin/sh
+# Запуск звукового модуля xrdp без лишних копий.
+# Штатный load_pw_modules.sh оставляет pw-cli работать после конца сеанса, и копии
+# накапливаются. Здесь: перед запуском убираем старые, в конце сеанса закрываем свою.
+# Вызывается из /etc/xdg/autostart/pipewire-xrdp.desktop.
+LOADER=/usr/libexec/pipewire-module-xrdp/load_pw_modules.sh
+
+[ -n "$XRDP_SESSION" ] || exec "$LOADER" "$@"
+
+session_alive() {
+    [ "$(cat "/proc/$1/comm" 2>/dev/null)" = "xrdp-sesexec" ]
+}
+
+# Завершает копии этого сеанса и сеансов, которых уже нет. Чужие живые сеансы не трогает.
+stop_copies() {
+    for pid in $(pgrep -u "$(id -u)" -x pw-cli); do
+        tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null |
+            grep -q 'load-module libpipewire-module-xrdp' || continue
+        owner=$(tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null | sed -n 's/^XRDP_SESSION=//p')
+        [ -n "$owner" ] || continue
+        if [ "$owner" = "$XRDP_SESSION" ] || ! session_alive "$owner"; then
+            kill "$pid" 2>/dev/null
+        fi
+    done
+}
+
+if [ "$1" = "--watch" ]; then
+    tail -s 5 --pid="$XRDP_SESSION" -f /dev/null
+    stop_copies
+    exit 0
+fi
+
+stop_copies
+"$LOADER" "$@"
+status=$?
+setsid "$0" --watch < /dev/null > /dev/null 2>&1 &
+exit $status
