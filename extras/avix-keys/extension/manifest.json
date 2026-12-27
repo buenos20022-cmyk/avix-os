@@ -2,11 +2,11 @@
   "manifest_version": 3,
   "name": "Ключи AVIX",
   "description": "Ключи доступа (passkey) под паролем. Всё хранится только на этом компьютере, в зашифрованном виде.",
-  "version": "1.0",
+  "version": "1.1",
   "minimum_chrome_version": "116",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtYpxE7w+IcuuT3SBoku4me4H8Rmc7XOzQ9+GSJBTjuO2sB5BR3J+PiQAdJT29z0xa6Xd8OKGzIzQTFCnZRp1uz0g8vaYMVx3jJwPKpmOhV5OA79J3FAQMJE/rmXnnXetRWYY07shiL3qldTIdRkFXb1ZPqshWWsY6mOoYK+R+bB5e1uKbGzvPN7uBt0ILzWxTTZPpdQESBTMSw+kcs+Lp2txw2BrVEuirUCMK33KG1dP3VDy6sYwteoZMh0zYCo41/wdHzULpect+ecp9X6sBxTTMKtYj/0ti4CXGRYvCrctNvGczZVewFv3+OfRo6keicoXT1rUVn913OJm8ypQ0QIDAQAB",
   "permissions": ["webAuthenticationProxy", "storage", "alarms"],
-  "background": {"service_worker": "background.js", "type": "module"},
+  "background": {"service_worker": "worker.js", "type": "module"},
   "action": {"default_title": "Ключи AVIX", "default_icon": {"48": "icon-48.png", "128": "icon-128.png"}},
   "icons": {"48": "icon-48.png", "128": "icon-128.png"}
 }

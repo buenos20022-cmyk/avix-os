@@ -1,4 +1,5 @@
 // Принимает запросы сайтов от Chrome и показывает окно «Разрешить?».
+// Chromium хранит этот файл в профиле и новую версию с диска сам не берёт. При правке менять и имя файла, и version в manifest.json.
 import {vault} from './core.js';
 const api = chrome.webAuthenticationProxy, DENIED = {name: 'NotAllowedError', message: 'Запрос отклонён'};
 let chain = Promise.resolve();
