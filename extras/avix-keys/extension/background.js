@@ -61,6 +61,6 @@ async function openMain() {
   return chrome.windows.create({url: 'app.html', type: 'popup', width: 720, height: 620});
 }
 chrome.action.onClicked.addListener(openMain);
-chrome.runtime.onInstalled.addListener(d => { if (d.reason === 'install') openMain(); });
+// Окно не открываем по onInstalled: Chromium грузит нас через --load-extension и шлёт «install» при каждом запуске.
 chrome.runtime.onStartup.addListener(() => {});
 sync();
