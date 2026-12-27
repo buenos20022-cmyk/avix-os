@@ -3,7 +3,8 @@
 
 Без пароля администратора, в папке пользователя:
   • Flathub — поиск, установка (`flatpak install --user`), удаление, обновление;
-  • AppImage — «Добавить AppImage…»: файл кладётся в ~/Applications, ярлык — в меню.
+  • AppImage — «Добавить AppImage…»: файл кладётся в ~/Applications, ярлык — в меню;
+  • веб-приложения Chromium — открыть, удалить (сам Chromium на это время должен быть закрыт).
 С паролем администратора (окно системы, правило polkit org.avix.apt, помощник /usr/local/sbin/avix-apt):
   • программы Ubuntu (apt) — поиск, установка, удаление, обновление всех; ставятся для всех пользователей.
 Только готовая команда с кнопкой «Скопировать»: Flatpak, поставленные для всех пользователей.
@@ -16,6 +17,7 @@
 import glob
 import grp
 import gzip
+import hashlib
 import codecs
 import fcntl
 import json
@@ -23,6 +25,8 @@ import math
 import os
 import pty
 import re
+import select
+import shlex
 import shutil
 import struct
 import subprocess
@@ -923,7 +927,7 @@ class Manager(Gtk.ApplicationWindow):
     @staticmethod
     def where(item):
         return {"flathub": "Flathub · " + item["id"], "apt": "Ubuntu · пакет " + item["id"],
-                "appimage": "AppImage · " + item.get("path", ""), "desktop": "Ubuntu · пакет " + item["id"]}.get(
+                "appimage": "AppImage · " + item.get("path", ""), "webapp": "Веб-приложение · Chromium", "desktop": "Ubuntu · пакет " + item["id"]}.get(
             item["src"], item["src"]) + {"user": " · установлена у вас", "system": " · установлена для всех"}.get(
             item.get("installed"), "")
 
@@ -961,6 +965,9 @@ class Manager(Gtk.ApplicationWindow):
             if item.get("app"):
                 add("Открыть", lambda *_a: item["app"].launch([], None))
             add("Удалить", lambda *_a: self.remove_appimage(r), "destructive-action")
+        elif src == "webapp":
+            add("Открыть", lambda *_a: item["app"].launch([], None))
+            add("Удалить", lambda *_a: self.remove_webapp(r), "destructive-action")
         r.buttons.show_all()
 
     @staticmethod
@@ -1225,7 +1232,7 @@ class Manager(Gtk.ApplicationWindow):
         self.say("Смотрю, что установлено…", "search")
 
         def work():
-            return flatpak_installed(), appimages(), desktop_apps()
+            return flatpak_installed(), appimages(), desktop_apps(), webapps()
         in_thread(work, self.show_installed)
 
     def show_installed(self, res):
@@ -1234,7 +1241,7 @@ class Manager(Gtk.ApplicationWindow):
         if isinstance(res, Exception):
             self.say(f"Не смог прочитать список: {res}", "error", 5)
             return
-        flat, imgs, debs = res
+        flat, imgs, debs, webs = res
         icons = {a["id"]: Flathub.icon(a) for a in self.hub.apps if a["id"] in flat}
         user = [k for k, v in flat.items() if v[0] == "user"]
         system = [k for k, v in flat.items() if v[0] != "user"]
@@ -1242,6 +1249,7 @@ class Manager(Gtk.ApplicationWindow):
             ("Ваши программы Flatpak — без пароля", [
                 {"src": "flathub", "id": k, "name": flat[k][1], "summary": "Версия " + flat[k][2] if flat[k][2] else "",
                  "icon": icons.get(k), "installed": "user"} for k in sorted(user, key=lambda k: flat[k][1].lower())]),
+            ("Веб-приложения — без пароля", webs),
             ("AppImage — папка ~/Applications", imgs),
             ("Flatpak для всех пользователей — нужен пароль", [
                 {"src": "flathub", "id": k, "name": flat[k][1], "summary": "Версия " + flat[k][2] if flat[k][2] else "",
@@ -1263,7 +1271,7 @@ class Manager(Gtk.ApplicationWindow):
                     img.set_pixel_size(48)
                 self.mine.add(row)
         self.mine.show_all()
-        self.say(f"У вас в папке: Flatpak {len(user)}, AppImage {len(imgs)}. Для всех: Flatpak {len(system)}, "
+        self.say(f"У вас в папке: Flatpak {len(user)}, веб-приложений {len(webs)}, AppImage {len(imgs)}. Для всех: Flatpak {len(system)}, "
                  f"программ Ubuntu {len(debs)}.", "card", 4)
 
     # --- AppImage
@@ -1298,6 +1306,32 @@ class Manager(Gtk.ApplicationWindow):
                 os.remove(p)
         r.destroy()
         self.say(f"Убрал {item['name']}.", "remove", 4)
+
+    # --- веб-приложения Chromium
+    def remove_webapp(self, r):
+        item = r.item
+        if chromium_running(item["profile_root"]):
+            self.say(f"Сейчас открыт Chromium. Закройте все его окна и веб-приложения, потом нажмите «Удалить» "
+                     f"ещё раз: при открытом Chromium убрать {item['name']} нельзя.", "card", 8)
+            return
+        if not self.ask(f"Удалить {item['name']}?", "Веб-приложение, его ярлык и значок в доке будут удалены. "
+                        "Вход на сайт и его данные останутся в Chromium.\n\nНе открывайте Chromium, пока я не закончу."):
+            return
+        self.progress(r, "Удаляю…")
+        self.vix.working(True, "remove")
+        self.say(f"Удаляю {item['name']}…", "remove")
+
+        def done(res):
+            self.vix.working(False)
+            if isinstance(res, Exception):
+                self.say(f"Не получилось удалить {item['name']}: {res}", "error", 8)
+                for x in r.extra.get_children():
+                    x.destroy()
+                self.fill_buttons(r)
+                return
+            r.destroy()
+            self.say(f"Убрал {item['name']}.", "remove", 4)
+        in_thread(lambda: uninstall_webapp(item), done)
 
     # ------------------------------------------------------------ обновления
     def updates_page(self):
@@ -1415,6 +1449,164 @@ def appimages():
                       "icon": info.get_string("Icon") if info else None,
                       "iconfile": info.get_string("Icon") if info else None, "installed": "user"})
     return found
+
+
+# --- веб-приложения Chromium: ярлыки chrome-<код>-<профиль>.desktop кладёт сам Chromium
+def webapps():
+    found = []
+    for d in glob.glob(os.path.join(MENU, "chrome-*.desktop")):
+        info = desktop_info(d)
+        try:
+            args = shlex.split(info.get_commandline() or "") if info else []
+        except ValueError:
+            continue
+        opts = dict(a[2:].split("=", 1) for a in args if a.startswith("--") and "=" in a)
+        if not args or not os.path.basename(args[0]).startswith("chromium") \
+                or not re.fullmatch("[a-p]{32}", opts.get("app-id", "")):
+            continue
+        icon = info.get_string("Icon") or ""
+        found.append({"src": "webapp", "id": opts["app-id"], "name": info.get_name(), "desktop": d, "app": info,
+                      "summary": info.get_description() or "", "icon": icon if os.path.isabs(icon) else None,
+                      "icon_name": None if os.path.isabs(icon) else icon, "browser": args[0],
+                      "profile": opts.get("profile-directory", "Default"),
+                      "profile_root": opts.get("user-data-dir") or os.path.join(
+                          os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config"), "chromium")})
+    return sorted(found, key=lambda a: a["name"].lower())
+
+
+def chromium_running(root):
+    """Открыт ли Chromium с этим профилем: SingletonLock — ссылка «компьютер-номер процесса»."""
+    try:
+        pid = os.readlink(os.path.join(root, "SingletonLock")).rpartition("-")[2]
+        with open(f"/proc/{int(pid)}/cmdline", "rb") as f:
+            return b"chrom" in f.read()
+    except (OSError, ValueError):
+        return False
+
+
+def webapp_code(manifest_id):
+    """Код приложения Chromium (app-id) по его адресу."""
+    h = hashlib.sha256(hashlib.sha256(manifest_id.encode()).digest()).hexdigest()[:32]
+    return "".join(chr(ord("a") + int(c, 16)) for c in h)
+
+
+class Chromium:
+    """Chromium без окна, команды — по каналу (--remote-debugging-pipe), сетевой порт не открывается.
+    Не headless: тот берёт пустой временный профиль и может иначе расшифровывать cookies."""
+    def __init__(self, item):
+        r1, w1 = os.pipe()
+        r2, w2 = os.pipe()
+        # Chromium ждёт каналы под номерами 3 и 4: их переставляет bash (sh не умеет номера больше 9)
+        high = [fcntl.fcntl(x, fcntl.F_DUPFD_CLOEXEC, 10) for x in (r1, w2)]
+        cmd = ["/bin/bash", "-c", f'exec 3<&{high[0]} 4>&{high[1]}; exec "$@"', "bash", item["browser"],
+               "--remote-debugging-pipe", "--no-startup-window", "--no-first-run",
+               "--user-data-dir=" + item["profile_root"], "--profile-directory=" + item["profile"]]
+        self.p = subprocess.Popen(cmd, pass_fds=high, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL)
+        for x in (r1, w2, *high):
+            os.close(x)
+        self.w, self.r, self.n, self.buf = w1, r2, 0, b""
+
+    def call(self, method, session=None, wait=30, **params):
+        self.n += 1
+        msg = {"id": self.n, "method": method, "params": params}
+        if session:
+            msg["sessionId"] = session
+        try:
+            os.write(self.w, json.dumps(msg).encode() + b"\0")
+        except OSError:
+            raise RuntimeError("Chromium не запустился или уже открыт") from None
+        end = time.time() + wait
+        while time.time() < end:
+            while b"\0" in self.buf:
+                one, self.buf = self.buf.split(b"\0", 1)
+                one = json.loads(one)
+                if one.get("id") == self.n:
+                    if "error" in one:
+                        raise RuntimeError(one["error"].get("message", "ошибка Chromium"))
+                    return one.get("result", {})
+            if select.select([self.r], [], [], 0.5)[0]:
+                data = os.read(self.r, 65536)
+                if not data:
+                    raise RuntimeError("Chromium не запустился или уже открыт")
+                self.buf += data
+        raise RuntimeError("Chromium не ответил")
+
+    def installed(self):
+        """{код: адрес} установленных веб-приложений — со служебной страницы chrome://web-app-internals."""
+        for i in range(60):         # сразу после запуска профиль ещё не готов, и Chromium отказывает — повторяем
+            try:
+                tab = self.call("Target.createTarget", url="chrome://web-app-internals/", hidden=True)["targetId"]
+                break
+            except RuntimeError:
+                if i == 59 or self.p.poll() is not None:
+                    raise
+                time.sleep(0.25)
+        session = self.call("Target.attachToTarget", targetId=tab, flatten=True)["sessionId"]
+        js = """(()=>{let o='';const w=n=>{if(n.shadowRoot)w(n.shadowRoot);for(const c of n.childNodes)
+                if(c.nodeType==3)o+=c.data;else if(!/^(SCRIPT|STYLE)$/.test(c.nodeName))w(c)};w(document);return o})()"""
+        for _i in range(40):
+            text = self.call("Runtime.evaluate", session, expression=js, returnByValue=True)["result"].get("value", "")
+            start = text.find('{\n  "InstalledWebApps"')
+            if start >= 0:
+                try:
+                    apps = json.JSONDecoder().raw_decode(text[start:])[0]["InstalledWebApps"]["Details"]
+                except ValueError:          # страница ещё дописывается
+                    apps = None
+                if apps is not None:
+                    self.call("Target.closeTarget", targetId=tab)
+                    urls = set(re.findall(r'"(https?://[^"\\]+)"', json.dumps(apps)))
+                    # присутствие — по коду в самом списке, адрес — только тот, что даёт этот код
+                    codes = set(re.findall(r'"([a-p]{32})"', json.dumps(apps)))
+                    known = {webapp_code(u): u for u in urls}
+                    return {c: known.get(c) for c in codes}
+            time.sleep(0.25)
+        raise RuntimeError("Chromium не показал список веб-приложений")
+
+    def close(self):
+        try:
+            self.call("Browser.close", wait=10)
+        except RuntimeError:
+            pass
+        try:
+            self.p.wait(20)
+        except subprocess.TimeoutExpired:
+            self.p.terminate()
+            self.p.wait(10)
+        os.close(self.w)
+        os.close(self.r)
+
+
+def uninstall_webapp(item):
+    if chromium_running(item["profile_root"]):
+        raise RuntimeError("открыт Chromium, закройте его и повторите")
+    web = Chromium(item)
+    try:
+        apps = web.installed()
+        if item["id"] in apps:
+            if not apps[item["id"]]:
+                raise RuntimeError("не нашёл его адрес в Chromium. Удалите на странице chrome://apps")
+            web.call("PWA.uninstall", manifestId=apps[item["id"]])
+            # PWA.uninstall отвечает «успешно», даже если ничего не удалил, — смотрим список сами
+            for _i in range(10):
+                if item["id"] not in web.installed():
+                    break
+                time.sleep(0.5)
+            else:
+                raise RuntimeError("Chromium его не удалил (возможно, оно закреплено правилами)")
+    finally:
+        web.close()
+    # что Chromium мог не убрать за собой: значок в доке, ярлык, иконки
+    uri = Gio.File.new_for_path(item["desktop"]).get_uri()
+    for f in glob.glob(os.path.join(HOME, ".config", "plank", "*", "launchers", "*.dockitem")):
+        with open(f, encoding="utf-8", errors="replace") as fh:
+            ours = ("Launcher=" + uri) in fh.read().splitlines()
+        if ours:
+            os.remove(f)
+    base = os.path.basename(item["desktop"])[:-len(".desktop")]
+    for f in [item["desktop"]] + glob.glob(os.path.join(DATA, "icons", "hicolor", "*", "apps", glob.escape(base) + ".png")):
+        if os.path.exists(f):
+            os.remove(f)
 
 
 def install_appimage(src):
