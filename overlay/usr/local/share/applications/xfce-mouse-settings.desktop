@@ -1,0 +1,13 @@
+[Desktop Entry]
+# Заменяет одноимённый ярлык Xfce: /usr/local/share читается раньше /usr/share, файл пакета не меняется
+Type=Application
+Name=Mouse and Touchpad
+Name[ru]=Мышь и тачпад
+Comment=Scroll speed and direction, primary button, double click
+Comment[ru]=Скорость и направление прокрутки, основная кнопка, двойное нажатие
+Exec=avix-mouse
+Icon=input-mouse
+Terminal=false
+Categories=XFCE;GTK;Settings;DesktopSettings;X-XFCE-SettingsDialog;X-XFCE-HardwareSettings;
+Keywords=мышь;мышка;тачпад;трекпад;прокрутка;колесо;скролл;скорость;двойной щелчок;клик;левша;mouse;touchpad;scroll;wheel;click;
+StartupNotify=true
