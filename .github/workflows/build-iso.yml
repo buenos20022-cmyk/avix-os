@@ -171,7 +171,7 @@ jobs:
           for f in usr/local/bin/picom usr/local/bin/avix-compositor usr/local/bin/avix-apps-menu \
                    usr/local/bin/avix-dock usr/local/libexec/avix-remote-gate usr/local/libexec/avix-pw-xrdp etc/xrdp/reconnectwm.sh \
                    usr/libexec/xrdp/xrdp-sesexec etc/grub.d/31_avix_timeout \
-                   usr/local/bin/avix-password usr/local/bin/avix-users \
+                   usr/local/bin/avix-password usr/local/bin/avix-users usr/local/bin/avix-mouse \
                    usr/local/bin/avix-about usr/local/bin/avix-panel-about usr/local/bin/avix-desktop-shortcut usr/local/bin/video-compressor usr/local/bin/avix-gallery usr/local/bin/avix-next usr/local/bin/avix-fit-windows \
                    usr/bin/multidisk usr/bin/multidisk-send opt/multidisk/app.py; do
             grep -qE "^-rwxr-xr-x squashfs-root/$f\$" "$tmp/files" || { echo "Missing or not executable: $f"; exit 1; }
@@ -179,7 +179,8 @@ jobs:
           done
           for f in etc/xdg/picom.conf etc/xdg/autostart/pipewire-xrdp.desktop etc/sysctl.d/60-avix-remote.conf etc/xrdp/gfx.toml usr/lib/avix/thunar-avix.so \
                    usr/share/avix/widgets/avix_widgets.py usr/share/avix/widgets/desktop_place.py usr/share/avix/widgets/sticker.py \
-                   usr/share/avix/widgets/dock_progress.py usr/share/avix/next/app.py usr/share/applications/avix-next.desktop; do
+                   usr/share/avix/widgets/dock_progress.py usr/share/avix/next/app.py usr/share/applications/avix-next.desktop \
+                   usr/local/share/applications/xfce-mouse-settings.desktop; do
             grep -q " squashfs-root/$f\$" "$tmp/files" || { echo "Missing: $f"; exit 1; }
             echo "ok $f"
           done
