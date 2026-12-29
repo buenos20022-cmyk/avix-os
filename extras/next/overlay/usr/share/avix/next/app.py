@@ -21,7 +21,7 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
 import media  # noqa: E402
 import render  # noqa: E402
-from model import ASPECTS, CLIP, FILE, MEDIA, SOUND, TITLE, Project, data_home, free_name, library, make, projects  # noqa: E402
+from model import ASPECTS, CLIP, FILE, MEDIA, SOUND, TITLE, Project, aspect_of, data_home, free_name, library, make, projects, sides  # noqa: E402
 from player import Playback  # noqa: E402
 from timeline import TARGET, Timeline, clock  # noqa: E402
 
@@ -1336,7 +1336,7 @@ class Window(Gtk.ApplicationWindow):
 
     def _alike(self, info):
         """Форма картинки почти как у фильма."""
-        a, b = ASPECTS[self.project.data["aspect"]]
+        a, b = sides(self.project.data["aspect"])
         return abs(info["w"] / max(1, info["h"]) / (a / b) - 1) < 0.04
 
     def add_title(self, style, frame=None):
@@ -1515,7 +1515,8 @@ class Window(Gtk.ApplicationWindow):
     def _about_film(self, box):
         d = self.project.data
         self._section(box, "Фильм")
-        self._combo(box, "Форма кадра", {"16:9": "16:9 обычная", "9:16": "9:16 для телефона", "1:1": "1:1 квадрат", "4:5": "4:5 лента", "4:3": "4:3"},
+        own = {} if d["aspect"] in ASPECTS else {d["aspect"]: "По рамке обрезки"}
+        self._combo(box, "Форма кадра", {**own, "16:9": "16:9 обычная", "9:16": "9:16 для телефона", "1:1": "1:1 квадрат", "4:5": "4:5 лента", "4:3": "4:3"},
                     d["aspect"], lambda v: self._film(aspect=v))
         self._combo(box, "Кадров в секунду", {f: str(f) for f in sorted({24, 25, 30, 50, 60} | {d["fps"]})}, d["fps"], lambda v: self._film(fps=int(v)))
         self._section(box, "Подсказка")
@@ -1578,14 +1579,16 @@ class Window(Gtk.ApplicationWindow):
             box.add(b)
             if self.framing:
                 box.add(label("Камера плавно идёт от рамки «Начало» к рамке «Конец». Тяните рамки за середину и за углы." if c["fit"] == "move" else
-                              "Тяните рамку на экране за середину и за углы. В фильм войдёт то, что внутри.", "dim", wrap=True, max_width_chars=28))
+                              "Тяните любую сторону, угол или всю рамку за середину. В фильм войдёт то, что внутри, остальное отбросится. Угол с Shift сохраняет пропорции.", "dim", wrap=True, max_width_chars=28))
             row = Gtk.Box(spacing=6, homogeneous=True)
-            back = button(None, "Вернуть обычную рамку", lambda: self._change(c, crop=None, crop2=None), "Сбросить")
+            back = button(None, "Вернуть обычную рамку", lambda: self._reset_frame(c), "Сбросить")
             back.set_sensitive(bool(c["crop"] or c["crop2"]))
             row.add(back)
             if c["fit"] == "move":
                 row.add(button(None, "Поменять начало и конец: наезд станет отъездом", lambda: self._swap(c), "Наоборот"))
             box.add(row)
+            if c["fit"] == "fill" and len(c["crop"] or ()) == 4:
+                self._free_frame(box, c)
         self._section(box, "Поворот")
         row = Gtk.Box(spacing=6, homogeneous=True)
         row.add(button("rotate", "Повернуть на 90°", lambda: self._change(c, rotate=(c["rotate"] + 90) % 360, crop=None, crop2=None), "Повернуть"))
@@ -1601,6 +1604,44 @@ class Window(Gtk.ApplicationWindow):
             self._check(box, "Стабилизация", c["stab"], lambda v: self._change(c, stab=v))
             if c["stab"] and not media.stable(c["path"]):
                 box.add(label("Готовлю в фоне. Экспорт дождётся сам.", "dim", wrap=True, max_width_chars=28))
+
+    def _crop_aspect(self, c):
+        """Форма фильма, в которую рамка клипа войдёт без полей."""
+        sw, sh = render.turned(media.probe(c["path"]), c)
+        _, _, w, h = render.crop_rect(c["crop"], sw, sh, 1)
+        return aspect_of(sw * w, sh * h)
+
+    def _free_frame(self, box, c):
+        """Кнопки для свободной рамки, когда в фильме несколько клипов или его форму поменяли."""
+        try:
+            aspect = self._crop_aspect(c)
+        except ValueError:
+            return
+        if aspect != self.project.data["aspect"]:
+            box.add(button(None, "Фильм примет форму рамки: у этого клипа не будет полей", lambda: self._film(aspect=aspect), "Фильм по форме рамки"))
+        same = [x for x in self.project.clips if x["path"] == c["path"] and x["rotate"] == c["rotate"]]
+        if any((x["fit"], x["crop"]) != (c["fit"], c["crop"]) for x in same):
+            def apply():
+                self._finish_edit()
+                self.project.edit(lambda: [x.update(fit="fill", crop=list(c["crop"]), crop2=None) for x in self.project.clips
+                                           if x["path"] == c["path"] and x["rotate"] == c["rotate"]])
+                self.changed()
+            box.add(button(None, "Та же рамка у всех кусков этого видео", apply, "Ко всем кускам видео"))
+
+    def _reset_frame(self, c):
+        self._finish_edit()
+
+        def work():
+            item = self.project.find(c["id"])[2]
+            if len(item["crop"] or ()) == 4 and len(self.project.clips) == 1:  # форму фильма задала рамка: вернуть форму видео
+                w, h = render.turned(media.probe(c["path"]), c)
+                self.project.data["aspect"] = min(ASPECTS, key=lambda a: abs(ASPECTS[a][0] / ASPECTS[a][1] - w / h))
+            item.update(crop=None, crop2=None)
+        try:
+            self.project.edit(work)
+        except ValueError:
+            return self.say("Файл этого клипа не открывается")
+        self.changed()
 
     def _clip_look(self, box, c):
         self.look_areas = []
@@ -1642,7 +1683,7 @@ class Window(Gtk.ApplicationWindow):
         if self.sheet and self.sheet[:2] == (c["id"], key) or self.sheet_wait == (c["id"], key):
             return
         self.sheet_wait = id, _ = c["id"], key
-        clip, second = {**c, "look": "none", "crop": c["crop"] if c["fit"] in ("fill", "move") else None}, self._second(c)
+        clip, second = {**c, "look": "none", "crop": c["crop"] and c["crop"][:3] if c["fit"] in ("fill", "move") else None}, self._second(c)
 
         def done(surface):
             if self.sheet_wait == (id, key):
@@ -1765,8 +1806,8 @@ class Window(Gtk.ApplicationWindow):
         return max(32, int(sw * k / 2) * 2), max(32, int(sh * k / 2) * 2)
 
     def _rects(self, c, w, h):
-        a, b = ASPECTS[self.project.data["aspect"]]
-        return list(render.move_rects(c, w, h, a / b)) if c["fit"] == "move" else [render.frame_rect(c["crop"], w, h, a / b)]
+        a, b = sides(self.project.data["aspect"])
+        return list(render.move_rects(c, w, h, a / b)) if c["fit"] == "move" else [render.crop_rect(c["crop"], w, h, a / b)]
 
     def _whole_view(self):
         """Клип, левый верхний угол картинки, её размер и рамки — если они сейчас на экране."""
@@ -1814,6 +1855,14 @@ class Window(Gtk.ApplicationWindow):
                     cr.fill_preserve()
                     cr.set_source_rgb(1, 1, 1)
                     cr.stroke()
+        if c["fit"] == "fill":  # ручки на серединах сторон
+            x, y, rw, rh = rects[0][0] * w, rects[0][1] * h, rects[0][2] * w, rects[0][3] * h
+            for cx, cy, a, b in ((x, y + rh / 2, 6, 24), (x + rw, y + rh / 2, 6, 24), (x + rw / 2, y, 24, 6), (x + rw / 2, y + rh, 24, 6)):
+                cr.rectangle(cx - a / 2, cy - b / 2, a, b)
+                cr.set_source_rgb(0.30, 0.72, 0.50)
+                cr.fill_preserve()
+                cr.set_source_rgb(1, 1, 1)
+                cr.stroke()
         if len(rects) == 2:
             from gi.repository import PangoCairo
             for i, r in enumerate(rects):  # подписи поверх обеих рамок: одна на верхней кромке, другая на нижней
@@ -1831,8 +1880,8 @@ class Window(Gtk.ApplicationWindow):
 
     @staticmethod
     def _hit(view, x, y):
-        """(номер рамки, угол или None) под мышью. Меньшая рамка важнее: иначе её не взять."""
-        _, x0, y0, w, h, rects = view
+        """(номер рамки, угол, сторона или None) под мышью: у стороны вместо одной из координат None. Меньшая рамка важнее: иначе её не взять."""
+        c, x0, y0, w, h, rects = view
         order = sorted(range(len(rects)), key=lambda i: rects[i][2])
         for i in order:
             r = rects[i]
@@ -1840,15 +1889,50 @@ class Window(Gtk.ApplicationWindow):
                 for cy in (0, 1):
                     if abs(x0 + (r[0] + r[2] * cx) * w - x) < 14 and abs(y0 + (r[1] + r[3] * cy) * h - y) < 14:
                         return i, (cx, cy)
+        if c["fit"] == "fill":
+            r = rects[0]
+            left, top, right, bottom = x0 + r[0] * w, y0 + r[1] * h, x0 + (r[0] + r[2]) * w, y0 + (r[1] + r[3]) * h
+            if top <= y <= bottom:
+                side = min((0, 1), key=lambda k: abs((left, right)[k] - x))
+                if abs((left, right)[side] - x) < 10:
+                    return 0, (side, None)
+            if left <= x <= right:
+                side = min((0, 1), key=lambda k: abs((top, bottom)[k] - y))
+                if abs((top, bottom)[side] - y) < 10:
+                    return 0, (None, side)
         for i in order:
             r = rects[i]
             if 0 <= (x - x0) / w - r[0] <= r[2] and 0 <= (y - y0) / h - r[1] <= r[3]:
                 return i, None
         return None
 
-    def _pull(self, g, x, y):
+    def _pull_free(self, g, x, y):
+        """Свободная рамка: тянется только взятая сторона или угол, остальные стоят. Единственный клип задаёт и форму фильма."""
+        c, _, _, w, h, _ = g["view"]
+        rect = g["rects"][0]
+        edges = [[rect[0], rect[0] + rect[2]], [rect[1], rect[1] + rect[3]]]
+        for pair, side, d in zip(edges, g["corner"], ((x - g["at"][0]) / w, (y - g["at"][1]) / h)):
+            if side == 0:
+                pair[0] = max(0.0, min(pair[1] - 0.1, pair[0] + d))
+            elif side == 1:
+                pair[1] = min(1.0, max(pair[0] + 0.1, pair[1] + d))
+        (left, right), (top, bottom) = edges
+        self._set_free(c, [left, top, right - left, bottom - top])
+
+    def _set_free(self, c, rect):
+        item = self.project.find(c["id"])[2]
+
+        def work():
+            item.update(crop=[round(v, 5) for v in rect], crop2=None)
+            if len(self.project.clips) == 1:
+                self.project.data["aspect"] = self._crop_aspect(item)
+        self.tweak(work)
+
+    def _pull(self, g, x, y, keep=False):
         """Потянули рамку: середина двигает, угол меняет размер, противоположный угол стоит на месте."""
         c, _, _, w, h, _ = g["view"]
+        if c["fit"] == "fill" and g["corner"] and (None in g["corner"] or not keep):
+            return self._pull_free(g, x, y)
         rx, ry, rw, rh = g["rects"][g["i"]]
         dx, dy = (x - g["at"][0]) / w, (y - g["at"][1]) / h
         if g["corner"] is None:
@@ -1861,6 +1945,8 @@ class Window(Gtk.ApplicationWindow):
             grow = max((dx if cx else -dx), (dy if cy else -dy) / shape, key=abs)
             size = max(min(0.1, room), min(room, rw + grow))
             new = ax - (0 if cx else size), ay - (0 if cy else size * shape), size
+        if c["fit"] == "fill" and len(c["crop"] or ()) == 4:
+            return self._set_free(c, [*new, new[2] * rh / rw])
         rects = [list(r[:3]) for r in g["rects"]]
         rects[g["i"]] = [round(v, 5) for v in new]
         item = self.project.find(c["id"])[2]
@@ -1929,7 +2015,7 @@ class Window(Gtk.ApplicationWindow):
     # --- просмотр ---
     def _view_size(self):
         """Размер кадра под окно, не больше 960 точек: этого хватает глазам и процессору."""
-        a, b = ASPECTS[self.project.data["aspect"]]
+        a, b = sides(self.project.data["aspect"])
         w, h = max(64, self.screen.get_allocated_width()), max(64, self.screen.get_allocated_height())
         k = min(w / a, h / b, 960 / max(a, b))
         return max(32, int(a * k / 2) * 2), max(32, int(b * k / 2) * 2)
@@ -2037,7 +2123,7 @@ class Window(Gtk.ApplicationWindow):
         if not g:
             view = self._whole_view()
             hit = view and self._hit(view, e.x, e.y)
-            name = None if not hit else "move" if hit[1] is None else "nwse-resize" if hit[1][0] == hit[1][1] else "nesw-resize"
+            name = None if not hit else "move" if hit[1] is None else "ns-resize" if hit[1][0] is None else "ew-resize" if hit[1][1] is None else "nwse-resize" if hit[1][0] == hit[1][1] else "nesw-resize"
             if name != getattr(self, "_cursor", None):
                 self._cursor = name
                 area.get_window().set_cursor(Gdk.Cursor.new_from_name(area.get_display(), name) if name else None)
@@ -2045,7 +2131,7 @@ class Window(Gtk.ApplicationWindow):
         if "i" in g:
             if g["moved"] or abs(e.x - g["at"][0]) + abs(e.y - g["at"][1]) > 2:
                 g["moved"] = True
-                self._pull(g, e.x, e.y)
+                self._pull(g, e.x, e.y, bool(e.state & Gdk.ModifierType.SHIFT_MASK))
             return
         if not g["title"]:
             return

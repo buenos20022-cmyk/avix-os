@@ -12,6 +12,21 @@ import uuid
 from pathlib import Path
 
 ASPECTS = {"16:9": (16, 9), "9:16": (9, 16), "1:1": (1, 1), "4:3": (4, 3), "4:5": (4, 5)}
+
+
+def sides(aspect):
+    """Стороны кадра фильма. Кроме готовых форм бывает своя, по рамке обрезки: «1080:610»."""
+    return ASPECTS.get(aspect) or tuple(int(v) for v in aspect.split(":"))
+
+
+def aspect_of(w, h):
+    """Название формы кадра w × h: готовая, если почти совпадает, иначе своя."""
+    near = min(ASPECTS, key=lambda a: abs(ASPECTS[a][0] / ASPECTS[a][1] * h / w - 1))
+    if abs(ASPECTS[near][0] / ASPECTS[near][1] * h / w - 1) < 0.015:
+        return near
+    return f"{max(1, round(w))}:{max(1, round(h))}"
+
+
 SHORT = 0.1  # короче клип не сделать, секунды
 CLIP = {"kind": "video", "path": "", "start": 0.0, "end": 4.0, "speed": 1.0, "volume": 1.0, "mute": False, "fit": "fit",
         "rotate": 0, "flip": False, "brightness": 0.0, "contrast": 1.0, "saturation": 1.0, "look": "none", "burns": False,

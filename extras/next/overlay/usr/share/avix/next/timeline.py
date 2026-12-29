@@ -13,7 +13,7 @@ from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, Pango, PangoCairo  # noqa: 
 
 import media  # noqa: E402
 import render  # noqa: E402
-from model import ASPECTS, SHORT  # noqa: E402
+from model import SHORT, sides  # noqa: E402
 
 PAD, RULER, TITLE_H, CLIP_H, SOUND_H, GAP = 14, 24, 26, 78, 40, 5
 EDGE, SNAP = 10, 8  # точек: ширина края для протяжки, притяжение
@@ -449,7 +449,7 @@ class Timeline(Gtk.Box):
         else:
             cr.set_source_rgb(0.2, 0.2, 0.24)
             cr.paint()
-            aspect = ASPECTS[self.project.data["aspect"]]
+            aspect = sides(self.project.data["aspect"])
             aspect = aspect[0] / aspect[1]
             film = self.assets.film(c, aspect)
             if film:

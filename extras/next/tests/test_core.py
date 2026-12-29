@@ -15,7 +15,7 @@ os.environ["AVIX_NEXT_HOME"] = ROOT.name + "/films"
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "overlay/usr/share/avix/next"))
 import media  # noqa: E402
 import render  # noqa: E402
-from model import CLIP, SOUND, TITLE, Project, make, projects  # noqa: E402
+from model import CLIP, SOUND, TITLE, Project, aspect_of, make, projects, sides  # noqa: E402
 
 DIR = Path(ROOT.name)
 
@@ -423,6 +423,37 @@ class Core(unittest.TestCase):
         p.save()
         self.assertEqual((p.folder.name, f.exists(), f.with_suffix(".json.old").exists()), ("Старый", False, True))
         self.assertEqual([x[0] for x in projects() if x[1] == "Старый"], [p.file])
+
+    def test_free_crop(self):
+        """Середина вертикального видео становится горизонтальным фильмом: верх и низ отброшены, круг остаётся кругом."""
+        f = str(DIR / "tall3.mp4")
+        ff("-f", "lavfi", "-i", "color=red:s=360x640:r=30:d=1", "-vf", "drawbox=y=240:w=360:h=160:color=lime:t=fill,drawbox=y=400:w=360:h=240:color=blue:t=fill,"
+           "drawbox=x=130:y=270:w=100:h=100:color=white:t=fill", "-pix_fmt", "yuv420p", f)
+        rect = [0.0, 240 / 640, 1.0, 160 / 640]
+        p = self.project(clip(f, end=1.0, fit="fill", crop=rect))
+        p.data["aspect"] = aspect_of(360, 160)
+        self.assertEqual((p.data["aspect"], sides("9:16"), aspect_of(1920, 1080), aspect_of(1080, 1920)), ("360:160", (9, 16), "16:9", "9:16"))
+        w, h = render.size_of(p, 480)
+        self.assertAlmostEqual(w / h, 2.25, delta=0.02)
+        for name, s, w, h in (("кадр", render.still(p, 3, w, h), w, h), ("лента", render.film_look(p.clips[0], 40, 72, 2.25), 0, 0)):
+            if name == "лента":
+                self.assertEqual(s[1], 160)
+                continue
+            for x, y in ((0.02, 0.04), (0.98, 0.04), (0.02, 0.96), (0.98, 0.96)):
+                self.near(pixel(s, x, y), (0, 254, 0))
+            wide = sum(min(pixel(s, x / w, 0.5)) > 200 for x in range(w))
+            high = sum(min(pixel(s, 0.5, y / h)) > 200 for y in range(h))
+            self.assertAlmostEqual(wide / high, 1, delta=0.04)
+        s = render.still(self.project(clip(f, end=1.0, fit="fill", crop=[0, 0.375, 0.5, 0.25])), 3, 320, 180)  # фильм другой формы: поля, не растяжение
+        self.near(pixel(s, 0.02), (0, 0, 0)), self.near(pixel(s, 0.3), (0, 254, 0))
+        strip = self.project(clip(f))
+        for aspect in ("1000:100", "100:1000"):
+            strip.data["aspect"] = aspect
+            self.assertLessEqual(max(render.size_of(strip, 1080)), 1920)
+        out = DIR / "полоса.mp4"
+        q = self.project(clip(f, end=1.0, fit="fill", crop=rect), clip(self.red))
+        render.save_piece(q, "clips", q.clips[0], out)
+        self.assertEqual([info(out)["video"][k] for k in ("width", "height")], [360, 160])
 
     def test_piece(self):
         """Клип с ленты отдельным файлом."""

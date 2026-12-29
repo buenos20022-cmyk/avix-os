@@ -20,7 +20,7 @@ gi.require_version("PangoCairo", "1.0")
 from gi.repository import Pango, PangoCairo  # noqa: E402
 
 import media  # noqa: E402
-from model import ASPECTS, CLIP, SOUND, Project  # noqa: E402
+from model import CLIP, SOUND, Project, sides  # noqa: E402
 
 BURNS = 1.2  # запас размера фото, по которому едет камера
 LOOKS = {  # фильтр: (название, цепочка ffmpeg)
@@ -68,8 +68,8 @@ STYLES = {
 
 def size_of(project, short):
     """Размер кадра по короткой стороне, чётный."""
-    a, b = ASPECTS[project.data["aspect"]]
-    k = short / min(a, b)
+    a, b = sides(project.data["aspect"])
+    k = min(short / min(a, b), short * 16 / 9 / max(a, b))  # узкая полоса по рамке: длинная сторона не больше, чем у 16:9
     return round(a * k / 2) * 2, round(b * k / 2) * 2
 
 
@@ -91,10 +91,18 @@ def frame_rect(rect, sw, sh, aspect):
     """Рамка обрезки в долях исходника (x, y, ширина, высота) точно по форме фильма. None — самая большая."""
     shape = sw / sh / aspect  # высота рамки = ширина × shape
     top = min(1.0, 1 / shape)
-    x, y, w = rect if rect else ((1 - top) / 2, (1 - top * shape) / 2, top)
+    x, y, w = rect[:3] if rect else ((1 - top) / 2, (1 - top * shape) / 2, top)
     new = max(0.08 * top, min(top, w))
     x, y = x + (w - new) / 2, y + (w - new) * shape / 2
     return max(0.0, min(1 - new, x)), max(0.0, min(1 - new * shape, y)), new, new * shape
+
+
+def crop_rect(rect, sw, sh, aspect):
+    """Рамка «Обрезки рамкой»: из четырёх чисел — свободная, из трёх или None — по форме фильма."""
+    if not rect or len(rect) < 4:
+        return frame_rect(rect, sw, sh, aspect)
+    w, h = (max(0.02, min(1.0, v)) for v in rect[2:])
+    return max(0.0, min(1 - w, rect[0])), max(0.0, min(1 - h, rect[1])), w, h
 
 
 def move_rects(clip, sw, sh, aspect):
@@ -145,10 +153,10 @@ def film_look(clip, w, h, aspect):
     f, sw, sh = turns(clip), *((h, w) if clip["rotate"] % 180 else (w, h))
     shape = sw / sh
     if clip["fit"] == "fill":
-        x, y, cw, ch = frame_rect(clip["crop"], sw, sh, aspect)
+        x, y, cw, ch = crop_rect(clip["crop"], sw, sh, aspect)
         if min(cw, ch) < 0.98:  # разницу в точку-другую не видно
             f.append(f"crop=w=iw*{cw:.5f}:h=ih*{ch:.5f}:x=iw*{x:.5f}:y=ih*{y:.5f}")
-            shape = aspect
+            shape = cw * sw / (ch * sh)
     out = w if shape == w / h else max(16, min(240, round(h * shape / 2) * 2))
     if f:
         f.append(f"scale={out}:{h}")
@@ -178,8 +186,15 @@ def chain(clip, info, w, h, fps, lead=0.0):
     f += turns(clip)
     matrix = "" if photo or info.get("matrix") or info["h"] < 720 else ":in_color_matrix=bt709"
     if clip["fit"] == "fill" and clip["crop"]:
-        x, y, cw, ch = frame_rect(clip["crop"], *turned(info, clip), w / h)
-        scale = f"crop=w=iw*{cw:.5f}:h=ih*{ch:.5f}:x=iw*{x:.5f}:y=ih*{y:.5f},scale={w}:{h}{matrix}"
+        sw, sh = turned(info, clip)
+        x, y, cw, ch = crop_rect(clip["crop"], sw, sh, w / h)
+        scale = f"crop=w=iw*{cw:.5f}:h=ih*{ch:.5f}:x=iw*{x:.5f}:y=ih*{y:.5f},"
+        if len(clip["crop"]) < 4:
+            scale += f"scale={w}:{h}{matrix}"
+        elif abs(cw * sw / (ch * sh) / (w / h) - 1) < 0.03:  # форма та же, разница от округления: без полосок по краям
+            scale += f"scale={w}:{h}:force_original_aspect_ratio=increase{matrix},crop={w}:{h}"
+        else:  # фильм другой формы: рамка целиком, пропорции не меняются
+            scale += f"scale={w}:{h}:force_original_aspect_ratio=decrease{matrix},pad={w}:{h}:-1:-1"
     elif clip["fit"] in ("move", "whole"):  # картинка целиком, рамку по ней ведёт cairo
         scale = f"scale={w}:{h}{matrix}"
     elif clip["fit"] == "fill":
@@ -949,6 +964,11 @@ def save_piece(project, kind, item, out, progress=lambda done, total: None, stop
         k = min(1.0, 1920 / max(sw, sh))
         size = max(2, round(sw * k / 2) * 2), max(2, round(sh * k / 2) * 2)
         single.clips[0]["fit"] = "fit"
+    elif item["kind"] != "color" and item["fit"] == "fill" and len(item["crop"] or ()) == 4:  # форма рамки
+        sw, sh = turned(media.probe(item["path"]), item)
+        _, _, cw, ch = crop_rect(item["crop"], sw, sh, 1)
+        k = min(1.0, 1920 / max(sw * cw, sh * ch))
+        size = max(16, round(sw * cw * k / 2) * 2), max(16, round(sh * ch * k / 2) * 2)
     if item["kind"] == "photo":
         single.clips[0]["burns"] = False
         part = out.with_name(f".{media.new_part()}.png")
