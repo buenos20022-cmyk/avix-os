@@ -120,10 +120,56 @@ def file_size(path):
         return None
 
 
-def run_ffmpeg(cmd, total_seconds, progress_cb, text, scale=1.0):
-    """ffmpeg с ходом работы (0–100 × scale). Ошибка — RuntimeError с хвостом вывода ffmpeg."""
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1,
-                            encoding="utf-8", errors="replace")
+class Stopped(Exception):
+    """Работу остановил пользователь."""
+
+
+class Job:
+    """Одна работа (сжатие или раскадровка), которую можно остановить из другого потока."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._proc = None
+        self._stopped = False
+
+    @property
+    def stopped(self):
+        return self._stopped
+
+    def check(self):
+        if self._stopped:
+            raise Stopped()
+
+    def start(self, cmd):
+        # Если программу убьют или она упадёт, ядро само завершит ffmpeg: иначе он работает дальше без окна
+        if sys.platform.startswith("linux") and shutil.which("setpriv"):
+            cmd = ["setpriv", "--pdeathsig", "KILL", "--"] + cmd
+        with self._lock:        # «Остановить» не проскочит между проверкой и запуском
+            self.check()
+            self._proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                          stderr=subprocess.PIPE, text=True, bufsize=1,
+                                          encoding="utf-8", errors="replace")
+            return self._proc
+
+    def stop(self):
+        """Завершает ffmpeg принудительно (SIGKILL); подпись кадров и упаковка прервутся на ближайшем кадре."""
+        with self._lock:
+            self._stopped = True
+            if self._proc is not None and self._proc.poll() is None:
+                self._proc.kill()
+
+
+def remove_file(path):
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def run_ffmpeg(cmd, total_seconds, progress_cb, text, scale=1.0, job=None):
+    """ffmpeg с ходом работы (0–100 × scale). Ошибка — RuntimeError с хвостом вывода ffmpeg, остановка — Stopped."""
+    job = job or Job()
+    proc = job.start(cmd)
     err = []
     t = threading.Thread(target=lambda: err.extend(proc.stderr.readlines()), daemon=True)
     t.start()
@@ -140,21 +186,34 @@ def run_ffmpeg(cmd, total_seconds, progress_cb, text, scale=1.0):
         proc.wait()
         t.join(5)
     finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
         proc.stdout.close()
         proc.stderr.close()
+    job.check()
     if proc.returncode != 0:
         raise RuntimeError("ffmpeg вернул ошибку:\n" + "".join(err[-15:]))
 
 
-def compress_video(input_path, output_path, compression_pct, progress_cb=None):
+def compress_video(input_path, output_path, compression_pct, progress_cb=None, job=None):
+    if os.path.exists(output_path) and os.path.samefile(input_path, output_path):
+        raise RuntimeError("Выходное видео совпадает с входным. Укажите другой путь.")
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
+    # Пишем во временный файл рядом: недоделанное видео не останется и прежний результат не испортит
+    base, ext = os.path.splitext(output_path)
+    part_path = f"{base}.part{ext}"
     crf = VIDEO_COMPRESSION_PRESETS.get(compression_pct, "23")
     cmd = [FFMPEG_PATH or "ffmpeg", "-y", "-i", input_path,
            "-c:v", "libx264", "-crf", crf,
            "-c:a", "aac", "-b:a", "128k",
            "-progress", "pipe:1", "-nostats",
-           output_path]
-    run_ffmpeg(cmd, get_media_duration(input_path), progress_cb, "Сжимаю видео…")
+           part_path]
+    try:
+        run_ffmpeg(cmd, get_media_duration(input_path), progress_cb, "Сжимаю видео…", job=job)
+        os.replace(part_path, output_path)
+    finally:
+        remove_file(part_path)
     if progress_cb:
         progress_cb(100, "Готово")
 
@@ -189,11 +248,13 @@ def stamp_text(index, t_seconds, step_ms, cyrillic):
     return f"#{index:04d}   {format_duration(t_seconds)}   step {step_ms} ms"
 
 
-def stamp_frames(files, start_ms, step_ms, quality, progress_cb=None):
+def stamp_frames(files, start_ms, step_ms, quality, progress_cb=None, job=None):
     """Подписывает кадры: номер, время от начала видео, шаг. Сверху слева, на полупрозрачной плашке."""
     font = None
     q = int(quality) if str(quality).isdigit() else 90
     for i, path in enumerate(files, 1):
+        if job:
+            job.check()
         with Image.open(path) as im:
             im = im.convert("RGB")
             w, h = im.size
@@ -218,7 +279,7 @@ def frames_zip_path(input_path, step_ms):
 
 
 def extract_frames_zip(input_path, step_ms, start_ms=0, end_ms=None, jpeg_quality="90", stamp=True,
-                       progress_cb=None):
+                       progress_cb=None, job=None):
     """Кадр каждые step_ms мс в ZIP. Возвращает сведения: путь ZIP, число кадров, размеры, длительности."""
     if not check_ffmpeg():
         raise RuntimeError("Не найден ffmpeg (PATH, Homebrew, MacPorts).")
@@ -227,6 +288,7 @@ def extract_frames_zip(input_path, step_ms, start_ms=0, end_ms=None, jpeg_qualit
     if end_ms is not None and end_ms <= start_ms:
         raise RuntimeError("«До» должно быть больше «С».")
 
+    job = job or Job()
     video_seconds = get_media_duration(input_path)
     total_seconds = video_seconds
     if total_seconds is not None:
@@ -246,13 +308,14 @@ def extract_frames_zip(input_path, step_ms, start_ms=0, end_ms=None, jpeg_qualit
         qv = JPEG_QUALITY_PRESETS.get(str(jpeg_quality), "3")
         cmd += ["-an", "-vf", f"fps=1000/{step_ms}", "-fps_mode", "vfr", "-q:v", qv,
                 "-progress", "pipe:1", "-nostats", os.path.join(tmpdir, "frame_%04d.jpg")]
-        run_ffmpeg(cmd, total_seconds, progress_cb, "Извлекаю кадры…", scale=0.8 if stamp else 0.95)
+        run_ffmpeg(cmd, total_seconds, progress_cb, "Извлекаю кадры…", scale=0.8 if stamp else 0.95,
+                   job=job)
 
         files = sorted(os.path.join(tmpdir, f) for f in os.listdir(tmpdir) if f.endswith(".jpg"))
         if not files:
             raise RuntimeError("ffmpeg не выдал ни одного кадра (проверьте «С» и «До»).")
         if stamp:
-            stamp_frames(files, start_ms, step_ms, jpeg_quality, progress_cb)
+            stamp_frames(files, start_ms, step_ms, jpeg_quality, progress_cb, job)
 
         video_size = file_size(input_path)
         info = [
@@ -268,10 +331,17 @@ def extract_frames_zip(input_path, step_ms, start_ms=0, end_ms=None, jpeg_qualit
         if progress_cb:
             progress_cb(96, "Упаковываю ZIP…")
         zip_path = frames_zip_path(input_path, step_ms)
-        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
-            zf.writestr("info.txt", "\n".join(info) + "\n")
-            for path in files:
-                zf.write(path, arcname=os.path.basename(path))
+        part_path = zip_path + ".part"
+        try:
+            with zipfile.ZipFile(part_path, "w", zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("info.txt", "\n".join(info) + "\n")
+                for path in files:
+                    job.check()
+                    zf.write(path, arcname=os.path.basename(path))
+            job.check()
+            os.replace(part_path, zip_path)
+        finally:
+            remove_file(part_path)
         if progress_cb:
             progress_cb(100, "Готово")
         return {"zip": zip_path, "frames": len(files), "zip_size": file_size(zip_path),
@@ -329,23 +399,26 @@ def compressed_output_path(input_path):
     return os.path.join(folder, f"PR{name}.mp4")
 
 
-def create_progress_window(title, text):
+def create_progress_window(title, text, on_stop):
     win = tk.Toplevel(root)
     win.title(title)
     win.resizable(False, False)
     win.transient(root)
     win.grab_set()
-    win.geometry("390x130")
+    win.geometry("390x170")
     win.update_idletasks()
     x = root.winfo_rootx() + (root.winfo_width() - 390) // 2
-    y = root.winfo_rooty() + (root.winfo_height() - 130) // 2
-    win.geometry(f"390x130+{max(x, 0)}+{max(y, 0)}")
+    y = root.winfo_rooty() + (root.winfo_height() - 170) // 2
+    win.geometry(f"390x170+{max(x, 0)}+{max(y, 0)}")
     ttk.Label(win, text=text).pack(pady=(16, 6))
     bar = ttk.Progressbar(win, mode="determinate", maximum=100, length=320)
     bar.pack(padx=20, pady=(0, 6))
     status = ttk.Label(win, text="0%")
     status.pack()
-    return win, bar, status
+    btn_stop = ttk.Button(win, text="Остановить", command=on_stop)
+    btn_stop.pack(pady=(10, 0))
+    win.protocol("WM_DELETE_WINDOW", on_stop)      # крестик окна хода — то же, что «Остановить»
+    return win, bar, status, btn_stop
 
 
 def update_sizes(input_path=None, output_path=None):
@@ -421,26 +494,64 @@ combo_video_quality.set("30%")
 combo_video_quality.grid(row=4, column=1, sticky="w", padx=5, pady=5)
 
 
-def run_in_background(title, text, button, job, on_done):
+_stop_current = None        # остановка идущей работы; None — ничего не идёт
+_closing = False
+
+
+def close_app():
+    """Закрытие программы: идущая работа останавливается, ffmpeg не остаётся в фоне."""
+    global _closing
+    if _stop_current is not None:
+        if not messagebox.askyesno("Закрыть программу?", "Работа ещё идёт. Остановить её и закрыть программу?"):
+            return
+    if _stop_current is None:       # работы нет или она закончилась, пока висел вопрос
+        root.destroy()
+        return
+    _closing = True                 # окно закроет finish(), когда поток уберёт временные файлы
+    _stop_current()
+
+
+root.protocol("WM_DELETE_WINDOW", close_app)
+
+
+def run_in_background(title, text, button, work, on_done):
     """Работа в потоке с окном хода; окна и сообщения — только из главного потока Tk."""
-    progress, bar, status = create_progress_window(title, text)
+    global _stop_current
+    job = Job()
+
+    def stop():
+        btn_stop.config(state="disabled")
+        status.config(text="Останавливаю…")
+        job.stop()
+
+    progress, bar, status, btn_stop = create_progress_window(title, text, stop)
     button.config(state="disabled")
+    _stop_current = stop
 
     def set_progress(pct, msg):
         def _update():
+            if job.stopped:
+                return
             bar["value"] = pct
             status.config(text=msg)
         root.after(0, _update)
 
     def worker():
         try:
-            result, error = job(set_progress), None
+            result, error = work(set_progress, job), None
         except Exception as e:      # ошибка ffmpeg, диска, Pillow
             result, error = None, e
 
         def finish():
+            global _stop_current
+            _stop_current = None
+            if _closing:
+                root.destroy()
+                return
             button.config(state="normal")
             progress.destroy()
+            if isinstance(error, Stopped):
+                return
             if error is not None:
                 messagebox.showerror("Ошибка", str(error))
             else:
@@ -471,7 +582,7 @@ def do_compress():
                                       f"До: {format_size(file_size(inp))}\nПосле: {format_size(file_size(out))}")
 
     run_in_background("Сжатие видео", "Сжимаю видео…", btn_compress,
-                      lambda cb: compress_video(inp, out, compression_pct, progress_cb=cb), done)
+                      lambda cb, job: compress_video(inp, out, compression_pct, progress_cb=cb, job=job), done)
 
 
 btn_compress = ttk.Button(frame_compress, text="Сжать", command=do_compress)
@@ -598,8 +709,8 @@ def do_extract():
                                       f"ZIP: {format_size(r['zip_size'])}")
 
     run_in_background("Извлечение кадров", "Извлекаю кадры…", btn_extract,
-                      lambda cb: extract_frames_zip(vid, step, start_ms_val, end_ms_val, jpeg_quality, stamp,
-                                                    progress_cb=cb), done)
+                      lambda cb, job: extract_frames_zip(vid, step, start_ms_val, end_ms_val, jpeg_quality, stamp,
+                                                         progress_cb=cb, job=job), done)
 
 
 btn_extract = ttk.Button(frame_frames, text="Извлечь кадры в ZIP", command=do_extract)
